@@ -57,11 +57,11 @@ the deployment pass — check first. Settings:
 | Install Command | default (`npm install`) — installs the `api/` functions' dependencies (`@libsql/client`, `drizzle-orm`, `zod`) |
 | Node.js Version | 20.x or newer |
 
-`vercel.json` in the repository root carries the rewrites, cron
-schedules, function `maxDuration` (60s default, 300s for the cron
-endpoints — 300s needs the Pro plan; on the free plan Vercel caps at
-60s, which the refresh fits because feeds are fetched in parallel) and
-the security/cache headers, so nothing else needs configuring by hand.
+`vercel.json` in the repository root carries the rewrites, the daily
+cron schedule, function `maxDuration` (60s — the Hobby cap; the
+refresh fits because feeds are fetched in parallel, and the cron
+handlers export a 300s request that takes effect on Pro) and the
+security/cache headers, so nothing else needs configuring by hand.
 
 ## 3. Environment variables
 
