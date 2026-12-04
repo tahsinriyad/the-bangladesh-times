@@ -216,3 +216,84 @@
     display: none;
   }
 }
+
+/* Reaction breakdown panel: smooth open/close (grid-rows trick, so
+   the height animates instead of snapping), animated share bars, and
+   a gentle pop on the selected reaction icon. All still under
+   reduced-motion. */
+.reaction-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 0.45s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.3s ease,
+    margin-top 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  margin-top: 0;
+}
+
+.reaction-panel.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  margin-top: 0.625rem;
+}
+
+.reaction-panel-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.reaction-bar-fill {
+  transition: width 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.reaction-chevron {
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.reaction-chevron.open {
+  transform: rotate(180deg);
+}
+
+@keyframes reaction-pop {
+  0% {
+    transform: scale(0.7);
+  }
+  55% {
+    transform: scale(1.25);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.reaction-pop {
+  animation: reaction-pop 0.35s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes reaction-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.reaction-panel.open .reaction-panel-card {
+  animation: reaction-panel-in 0.4s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reaction-panel,
+  .reaction-bar-fill,
+  .reaction-chevron {
+    transition: none;
+  }
+  .reaction-pop,
+  .reaction-panel.open .reaction-panel-card {
+    animation: none;
+  }
+}

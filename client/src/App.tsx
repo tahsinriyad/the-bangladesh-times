@@ -492,12 +492,51 @@ function ShareButton({ article }: { article: Article }) {
 
 type ReactionKind = "like" | "love" | "care" | "angry";
 
-const REACTION_META: { kind: ReactionKind }[] = [
-  { kind: "like" },
-  { kind: "love" },
-  { kind: "care" },
-  { kind: "angry" },
+const REACTION_META: { kind: ReactionKind; tone: "green" | "red" }[] = [
+  { kind: "like", tone: "green" },
+  { kind: "love", tone: "red" },
+  { kind: "care", tone: "green" },
+  { kind: "angry", tone: "red" },
 ];
+
+// Eases a displayed count toward its new value instead of snapping,
+// so reaction totals glide when someone reacts. Reduced-motion
+// readers get the new value immediately.
+function useAnimatedCount(value: number): number {
+  const [display, setDisplay] = useState(value);
+  const prevRef = useRef(value);
+  useEffect(() => {
+    const from = prevRef.current;
+    if (from === value) {
+      setDisplay(value);
+      return;
+    }
+    if (
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      prevRef.current = value;
+      setDisplay(value);
+      return;
+    }
+    let raf = 0;
+    const start = performance.now();
+    const duration = 500;
+    const tick = (t: number) => {
+      const p = Math.min(1, (t - start) / duration);
+      const eased = 1 - Math.pow(1 - p, 3);
+      setDisplay(Math.round(from + (value - from) * eased));
+      if (p < 1) {
+        raf = requestAnimationFrame(tick);
+      } else {
+        prevRef.current = value;
+      }
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [value]);
+  return display;
+}
 
 const COMMENT_TEXT = {
   en: {
@@ -510,6 +549,8 @@ const COMMENT_TEXT = {
     totalReactions: "{count} reactions",
     noReactions: "No reactions yet.",
     reactionsAnonymous: "Reactions are anonymous — only counts are shown.",
+    mostReacted: "is the most popular reaction",
+    reactFailed: "That reaction could not be saved — please try again.",
     commentsTitle: "Comments",
     noComments: "No comments yet — be the first to share your thoughts.",
     newest: "Newest",
@@ -542,6 +583,8 @@ const COMMENT_TEXT = {
     totalReactions: "{count}টি রিঅ্যাকশন",
     noReactions: "এখনো কোনো রিঅ্যাকশন নেই।",
     reactionsAnonymous: "রিঅ্যাকশন বেনামে দেওয়া হয় — শুধু সংখ্যা দেখানো হয়।",
+    mostReacted: "সবচেয়ে বেশি পাওয়া রিঅ্যাকশন",
+    reactFailed: "রিঅ্যাকশনটি সংরক্ষণ করা যায়নি — আবার চেষ্টা করুন।",
     commentsTitle: "মন্তব্য",
     noComments: "এখনো কোনো মন্তব্য নেই — প্রথম মন্তব্যটি আপনিই করুন।",
     newest: "নতুন আগে",
@@ -633,47 +676,141 @@ type Engagement = ApiResponse<typeof api, "getStoryEngagement">;
 type EngagementComment = Engagement["comments"][number];
 type ReactionCounts = Engagement["storyReactions"];
 
+function ReactionBreakdownRow({
+  kind,
+  tone,
+  label,
+  count,
+  total,
+}: {
+  kind: ReactionKind;
+  tone: "green" | "red";
+  label: string;
+  count: number;
+  total: number;
+}) {
+  const animated = useAnimatedCount(count);
+  const pct = total > 0 ? Math.round((count / total) * 100) : 0;
+  const barClass =
+    tone === "green"
+      ? "bg-gradient-to-r from-[#095220] to-[#2f9e5f]"
+      : "bg-gradient-to-r from-[#dd080c] to-[#f43a40]";
+  const chipClass =
+    tone === "green"
+      ? "bg-[#e6f2ea] dark:bg-[#14301f]"
+      : "bg-[var(--accent-soft)]";
+  return (
+    <li>
+      <div className="flex items-center gap-3">
+        <span
+          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${chipClass}`}
+        >
+          <ReactionIcon kind={kind} className="h-5 w-5" />
+        </span>
+        <span className="w-14 shrink-0 text-sm font-semibold text-[var(--text)]">
+          {label}
+        </span>
+        <span className="h-2.5 min-w-0 flex-1 overflow-hidden rounded-full bg-[var(--border)]/50">
+          <span
+            className={`reaction-bar-fill block h-full rounded-full ${barClass}`}
+            style={{ width: `${pct}%`, minWidth: count > 0 ? 6 : 0 }}
+          />
+        </span>
+        <span className="w-10 shrink-0 text-right text-sm font-bold tabular-nums text-[var(--text)]">
+          {animated}
+        </span>
+        <span className="w-9 shrink-0 text-right text-xs tabular-nums text-[var(--dim)]">
+          {pct}%
+        </span>
+      </div>
+    </li>
+  );
+}
+
 function ReactionRow({
   counts,
   myReaction,
   onReact,
   small,
   strings,
+  actionError,
 }: {
   counts: ReactionCounts;
   myReaction: ReactionKind | null;
   onReact: (kind: ReactionKind) => void;
   small?: boolean;
   strings: CommentStrings;
+  actionError?: string | null;
 }) {
-  // Reaction breakdown viewer: tapping the total opens a small panel
-  // with the real per-type counts from the database (never invented).
-  // Reactions are anonymous — no names are stored for them, so the
-  // panel shows counts only, never who reacted.
+  // Reaction breakdown chart: tapping the total opens a polished
+  // panel with the real per-type counts from the database (never
+  // invented), each with its share bar. Reactions are anonymous — no
+  // names are stored for them, so the panel shows counts only.
   const [breakdownOpen, setBreakdownOpen] = useState(false);
   const total = REACTION_META.reduce((sum, { kind }) => sum + counts[kind], 0);
+  const animatedTotal = useAnimatedCount(total);
+  const sorted = [...REACTION_META].sort(
+    (a, b) => counts[b.kind] - counts[a.kind],
+  );
+  const top = total > 0 ? sorted[0] : null;
+  const shownIcons = REACTION_META.filter(({ kind }) => counts[kind] > 0).slice(
+    0,
+    3,
+  );
   return (
     <div>
-      <div className="flex flex-wrap items-center gap-1.5" role="group">
-        {REACTION_META.map(({ kind }) => {
+      <div
+        className="flex flex-wrap items-center gap-x-4 gap-y-2"
+        role="group"
+        aria-label={strings.reactionsTitle}
+      >
+        {REACTION_META.map(({ kind, tone }) => {
           const active = myReaction === kind;
           return (
             <button
               key={kind}
               type="button"
               aria-pressed={active}
-              aria-label={`${kind} (${counts[kind]})`}
+              aria-label={`${strings[kind]} (${counts[kind]})`}
               onClick={() => onReact(kind)}
-              className={`inline-flex min-h-8 items-center gap-1 border px-2 text-xs font-semibold transition-all active:scale-95 ${
-                small ? "py-0.5" : "py-1.5"
-              } ${
-                active
-                  ? "border-[var(--accent)] bg-[var(--accent)] text-white"
-                  : "border-[var(--border)] text-[var(--text)] hover:border-[var(--accent)]"
+              className={`group inline-flex min-h-11 items-center gap-1.5 bg-transparent p-1 transition-transform duration-200 ease-out hover:scale-110 active:scale-90 ${
+                active ? "scale-110" : ""
               }`}
             >
-              <ReactionIcon kind={kind} className="h-[18px] w-[18px]" />
-              <span>{counts[kind]}</span>
+              <span
+                className={`inline-flex flex-col items-center ${
+                  active ? "reaction-pop" : ""
+                }`}
+              >
+                <ReactionIcon
+                  kind={kind}
+                  className={`${
+                    small ? "h-6 w-6" : "h-7 w-7"
+                  } drop-shadow-[0_1px_1px_rgba(0,0,0,0.15)] transition-transform duration-200 group-hover:scale-110`}
+                />
+                <span
+                  aria-hidden="true"
+                  className={`mt-0.5 h-1.5 w-1.5 rounded-full transition-opacity duration-200 ${
+                    active
+                      ? tone === "green"
+                        ? "bg-[#095220] opacity-100"
+                        : "bg-[#dd080c] opacity-100"
+                      : "opacity-0"
+                  }`}
+                />
+              </span>
+              <span
+                className={`text-sm font-bold tabular-nums transition-colors ${
+                  active
+                    ? tone === "green"
+                      ? "text-[#095220] dark:text-[#2f9e5f]"
+                      : "text-[#dd080c] dark:text-[#f43a40]"
+                    : "text-[var(--dim)]"
+                }`}
+              >
+                {counts[kind]}
+              </span>
+              <span className="sr-only">{strings[kind]}</span>
             </button>
           );
         })}
@@ -681,44 +818,98 @@ function ReactionRow({
           type="button"
           aria-expanded={breakdownOpen}
           onClick={() => setBreakdownOpen((v) => !v)}
-          className="inline-flex min-h-8 items-center gap-1 border border-[var(--border)] px-2 py-1.5 text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)]"
+          className="ml-auto inline-flex min-h-11 items-center gap-2 bg-transparent px-1 text-xs font-semibold text-[var(--dim)] transition-colors hover:text-[var(--text)]"
         >
-          {fill(strings.totalReactions, { count: total })}
-          <span aria-hidden="true">{breakdownOpen ? "▴" : "▾"}</span>
+          <span className="flex items-center" aria-hidden="true">
+            {shownIcons.length > 0 ? (
+              shownIcons.map(({ kind }, i) => (
+                <span
+                  key={kind}
+                  className="flex h-5 w-5 items-center justify-center rounded-full bg-[var(--surface)] shadow-[0_0_0_1px_var(--border)]"
+                  style={{ marginLeft: i === 0 ? 0 : -6, zIndex: 3 - i }}
+                >
+                  <ReactionIcon kind={kind} className="h-3.5 w-3.5" />
+                </span>
+              ))
+            ) : (
+              <span className="text-[var(--dim)]">—</span>
+            )}
+          </span>
+          {fill(strings.totalReactions, { count: animatedTotal })}
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            className={`reaction-chevron ${breakdownOpen ? "open" : ""}`}
+          >
+            <path d="m6 9 6 6 6-6" />
+          </svg>
         </button>
       </div>
-      {breakdownOpen ? (
-        <div className="mt-2 border border-[var(--border)] bg-[var(--surface)] p-3">
-          <p className="text-xs font-bold uppercase tracking-wider text-[var(--text)]">
-            {strings.viewBreakdown}
-          </p>
-          {total === 0 ? (
-            <p className="mt-2 text-sm text-[var(--dim)]">{strings.noReactions}</p>
-          ) : (
-            <ul className="mt-2 space-y-1">
-              {REACTION_META.map(({ kind }) => (
-                <li
-                  key={kind}
-                  className="flex items-center justify-between text-sm text-[var(--text)]"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <ReactionIcon kind={kind} className="h-5 w-5" />
-                    {strings[kind]}
-                  </span>
-                  <span className="font-bold">{counts[kind]}</span>
-                </li>
-              ))}
-              <li className="flex items-center justify-between border-t border-[var(--border)] pt-1 text-sm font-bold text-[var(--text)]">
-                <span>{fill(strings.totalReactions, { count: total })}</span>
-                <span>{total}</span>
-              </li>
-            </ul>
-          )}
-          <p className="mt-2 text-[11px] text-[var(--dim)]">
-            {strings.reactionsAnonymous}
-          </p>
-        </div>
+      {actionError ? (
+        <p className="mt-1 text-xs font-semibold text-red-700" role="alert">
+          {actionError}
+        </p>
       ) : null}
+      <div
+        className={`reaction-panel ${breakdownOpen ? "open" : ""}`}
+        aria-hidden={!breakdownOpen}
+      >
+        <div className="reaction-panel-inner">
+          <div className="reaction-panel-card rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 shadow-[0_10px_28px_rgba(0,0,0,0.09)] sm:p-5">
+            <div className="flex items-baseline justify-between gap-3">
+              <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-[var(--dim)]">
+                {strings.viewBreakdown}
+              </p>
+              <p className="text-sm font-bold tabular-nums text-[var(--text)]">
+                {fill(strings.totalReactions, { count: animatedTotal })}
+              </p>
+            </div>
+            {total === 0 ? (
+              <div className="mt-3 rounded-xl border border-dashed border-[var(--border)] px-4 py-5 text-center">
+                <p className="flex items-center justify-center gap-2 opacity-50">
+                  {REACTION_META.map(({ kind }) => (
+                    <ReactionIcon key={kind} kind={kind} className="h-6 w-6" />
+                  ))}
+                </p>
+                <p className="mt-2 text-sm text-[var(--dim)]">
+                  {strings.noReactions}
+                </p>
+              </div>
+            ) : (
+              <ul className="mt-4 space-y-3.5">
+                {sorted.map(({ kind, tone }) => (
+                  <ReactionBreakdownRow
+                    key={kind}
+                    kind={kind}
+                    tone={tone}
+                    label={strings[kind]}
+                    count={counts[kind]}
+                    total={total}
+                  />
+                ))}
+              </ul>
+            )}
+            {total > 0 && top ? (
+              <p className="mt-4 flex items-center gap-2 text-xs text-[var(--dim)]">
+                <ReactionIcon kind={top.kind} className="h-4 w-4" />
+                <span>
+                  {strings[top.kind]} — {strings.mostReacted}
+                </span>
+              </p>
+            ) : null}
+            <p className="mt-2 text-[11px] leading-relaxed text-[var(--dim)]">
+              {strings.reactionsAnonymous}
+            </p>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -783,7 +974,7 @@ function CommentForm({
         setError(null);
         post.mutate();
       }}
-      className="border border-[var(--border)] bg-[var(--surface)] p-3"
+      className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 shadow-[0_6px_20px_rgba(0,0,0,0.06)]"
     >
       {replyToName ? (
         <p className="mb-2 flex items-center justify-between text-xs font-semibold text-[var(--accent-2)]">
@@ -796,7 +987,7 @@ function CommentForm({
         </p>
       ) : null}
       {saved.name && !editingIdentity ? (
-        <p className="flex items-center justify-between gap-2 text-sm text-[var(--text)]">
+        <p className="flex items-center justify-between gap-2 rounded-xl bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)]">
           <span>
             {fill(strings.commentingAs, {
               name: name.trim() || saved.name,
@@ -821,7 +1012,7 @@ function CommentForm({
               placeholder={strings.yourName}
               maxLength={50}
               required
-              className="w-full border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] outline-none focus:border-[var(--accent)]"
+              className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] outline-none transition focus:border-[var(--accent-2)] focus:ring-2 focus:ring-[#09522033]"
             />
           </label>
           <label className="block">
@@ -832,7 +1023,7 @@ function CommentForm({
               onChange={(e) => setEmail(e.target.value)}
               placeholder={`${strings.yourEmail} (${strings.optionalLabel})`}
               maxLength={254}
-              className="w-full border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] outline-none focus:border-[var(--accent)]"
+              className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] outline-none transition focus:border-[var(--accent-2)] focus:ring-2 focus:ring-[#09522033]"
             />
           </label>
         </div>
@@ -846,7 +1037,7 @@ function CommentForm({
           maxLength={1000}
           rows={3}
           required
-          className="w-full resize-y border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] outline-none focus:border-[var(--accent)]"
+          className="w-full resize-y rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] outline-none transition focus:border-[var(--accent-2)] focus:ring-2 focus:ring-[#09522033]"
         />
       </label>
       <p className="mt-1 text-[11px] text-[var(--dim)]">{strings.emailNote}</p>
@@ -862,7 +1053,7 @@ function CommentForm({
         <button
           type="submit"
           disabled={post.isPending || !name.trim() || !body.trim()}
-          className="min-h-10 bg-[var(--text)] px-5 text-xs font-bold uppercase tracking-wider text-[var(--bg)] disabled:opacity-40"
+          className="min-h-10 rounded-full bg-[var(--accent-2)] px-6 text-xs font-bold uppercase tracking-wider text-white shadow-[0_4px_12px_rgba(9,82,32,0.30)] transition hover:brightness-110 disabled:opacity-40"
         >
           {post.isPending ? strings.posting : strings.post}
         </button>
@@ -899,7 +1090,43 @@ function CommentNode({
         reaction: kind,
         clientId,
       }),
-    onSuccess: () => {
+    onMutate: async (kind) => {
+      await queryClient.cancelQueries({
+        queryKey: ["story-engagement", articleId],
+      });
+      const prev = queryClient.getQueryData<Engagement>([
+        "story-engagement",
+        articleId,
+      ]);
+      if (prev) {
+        const comments = prev.comments.map((c) => {
+          if (c.id !== comment.id) return c;
+          const counts = { ...c.reactions };
+          const old = c.myReaction;
+          if (old) counts[old] = Math.max(0, counts[old] - 1);
+          if (old !== kind) counts[kind] += 1;
+          return {
+            ...c,
+            reactions: counts,
+            myReaction: old === kind ? null : kind,
+          };
+        });
+        queryClient.setQueryData<Engagement>(["story-engagement", articleId], {
+          ...prev,
+          comments,
+        });
+      }
+      return { prev };
+    },
+    onError: (_err, _kind, context) => {
+      if (context?.prev) {
+        queryClient.setQueryData(
+          ["story-engagement", articleId],
+          context.prev,
+        );
+      }
+    },
+    onSettled: () => {
       void queryClient.invalidateQueries({
         queryKey: ["story-engagement", articleId],
       });
@@ -919,18 +1146,18 @@ function CommentNode({
   });
   const isMine = loadMyCommentIds().has(comment.id);
   return (
-    <article className={depth > 0 ? "border-l-2 border-[var(--accent-2)] pl-3" : ""}>
+    <article className={depth > 0 ? "rounded-r-2xl border-l-2 border-[var(--accent-2)] bg-[var(--surface)]/60 p-3" : "rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 shadow-[0_2px_10px_rgba(0,0,0,0.04)]"}>
       <div className="flex items-start gap-2.5">
         {comment.isVerified ? (
           <img
             src={ownerPhoto}
             alt=""
-            className="h-8 w-8 shrink-0 rounded-full object-cover"
+            className="h-9 w-9 shrink-0 rounded-full object-cover ring-2 ring-[var(--surface)] shadow"
           />
         ) : (
           <span
             aria-hidden="true"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-sm font-bold text-white"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-sm font-bold text-white ring-2 ring-[var(--surface)] shadow"
           >
             {(comment.authorName.trim()[0] ?? "?").toUpperCase()}
           </span>
@@ -974,7 +1201,7 @@ function CommentNode({
               onClick={() =>
                 onReply(replyingTo === comment.id ? null : comment.id)
               }
-              className="text-xs font-bold uppercase tracking-wider text-[var(--accent-2)]"
+              className="rounded-full px-2 py-1 text-xs font-bold uppercase tracking-wider text-[var(--accent-2)] transition hover:bg-[var(--accent-soft)]"
             >
               {strings.reply}
             </button>
@@ -1036,10 +1263,43 @@ function CommentsSection({ articleId }: { articleId: number }) {
       queryKey: ["story-engagement", articleId],
     });
   };
+  // Optimistic reactions: tapping shows the reaction as selected and
+  // bumps the count immediately, even before the server answers. If
+  // the request fails, the previous counts come back and a note is
+  // shown — the tap is never silently swallowed.
   const storyReact = useMutation({
     mutationFn: (kind: ReactionKind) =>
       api.setStoryReaction({ articleId, reaction: kind, clientId }),
-    onSuccess: refresh,
+    onMutate: async (kind) => {
+      await queryClient.cancelQueries({
+        queryKey: ["story-engagement", articleId],
+      });
+      const prev = queryClient.getQueryData<Engagement>([
+        "story-engagement",
+        articleId,
+      ]);
+      if (prev) {
+        const counts = { ...prev.storyReactions };
+        const old = prev.myStoryReaction;
+        if (old) counts[old] = Math.max(0, counts[old] - 1);
+        if (old !== kind) counts[kind] += 1;
+        queryClient.setQueryData<Engagement>(["story-engagement", articleId], {
+          ...prev,
+          storyReactions: counts,
+          myStoryReaction: old === kind ? null : kind,
+        });
+      }
+      return { prev };
+    },
+    onError: (_err, _kind, context) => {
+      if (context?.prev) {
+        queryClient.setQueryData(
+          ["story-engagement", articleId],
+          context.prev,
+        );
+      }
+    },
+    onSettled: refresh,
   });
   const data = engagement.data;
   const comments = data?.comments ?? [];
@@ -1067,7 +1327,7 @@ function CommentsSection({ articleId }: { articleId: number }) {
   }, [byParent, sort]);
   const renderTree = (list: EngagementComment[], depth: number): ReactNode =>
     list.map((c) => (
-      <div key={c.id} className={depth === 0 ? "border-t border-[var(--border)] pt-4" : "mt-4"}>
+      <div key={c.id} className={depth === 0 ? "" : "mt-4"}>
         <CommentNode
           comment={c}
           articleId={articleId}
@@ -1102,6 +1362,7 @@ function CommentsSection({ articleId }: { articleId: number }) {
             counts={data.storyReactions}
             myReaction={data.myStoryReaction}
             strings={strings}
+            actionError={storyReact.isError ? strings.reactFailed : null}
             onReact={(kind) => storyReact.mutate(kind)}
           />
         ) : (
@@ -1115,32 +1376,34 @@ function CommentsSection({ articleId }: { articleId: number }) {
         {strings.commentsTitle}
         {data ? ` (${data.totalComments})` : ""}
       </h2>
-      <div className="mt-3 flex items-center gap-2">
-        <button
-          type="button"
-          aria-pressed={sort === "newest"}
-          onClick={() => setSort("newest")}
-          className={`min-h-8 border px-3 text-xs font-semibold ${
-            sort === "newest"
-              ? "border-[var(--text)] bg-[var(--text)] text-[var(--bg)]"
-              : "border-[var(--border)] text-[var(--text)]"
-          }`}
-        >
-          {strings.newest}
-        </button>
-        <button
-          type="button"
-          aria-pressed={sort === "oldest"}
-          onClick={() => setSort("oldest")}
-          className={`min-h-8 border px-3 text-xs font-semibold ${
-            sort === "oldest"
-              ? "border-[var(--text)] bg-[var(--text)] text-[var(--bg)]"
-              : "border-[var(--border)] text-[var(--text)]"
-          }`}
-        >
-          {strings.oldest}
-        </button>
-      </div>
+      {data && data.totalComments > 0 ? (
+        <div className="mt-3 flex items-center gap-2">
+          <button
+            type="button"
+            aria-pressed={sort === "newest"}
+            onClick={() => setSort("newest")}
+            className={`min-h-8 border px-3 text-xs font-semibold ${
+              sort === "newest"
+                ? "border-[var(--text)] bg-[var(--text)] text-[var(--bg)]"
+                : "border-[var(--border)] text-[var(--text)]"
+            }`}
+          >
+            {strings.newest}
+          </button>
+          <button
+            type="button"
+            aria-pressed={sort === "oldest"}
+            onClick={() => setSort("oldest")}
+            className={`min-h-8 border px-3 text-xs font-semibold ${
+              sort === "oldest"
+                ? "border-[var(--text)] bg-[var(--text)] text-[var(--bg)]"
+                : "border-[var(--border)] text-[var(--text)]"
+            }`}
+          >
+            {strings.oldest}
+          </button>
+        </div>
+      ) : null}
       <div className="mt-3">
         <CommentForm
           articleId={articleId}
