@@ -47,16 +47,27 @@ async function callAction(action: string, args: unknown): Promise<unknown> {
   // The server's error envelope is { ok: false, error: string }.
   // (A few actions legitimately return { ok: true, ... } — only the
   // ok:false shape is an error, never a success payload.)
+  // The HTTP status rides on the thrown error: the admin panel tells
+  // a 401 (dead session — log in again) apart from a 500 (the server
+  // failed), instead of showing the same bare message for both.
   if (
     body &&
     typeof body === "object" &&
     (body as { ok?: unknown }).ok === false &&
     typeof (body as { error?: unknown }).error === "string"
   ) {
-    throw new Error((body as { error: string }).error);
+    const err = new Error((body as { error: string }).error) as Error & {
+      status?: number;
+    };
+    err.status = res.status;
+    throw err;
   }
   if (!res.ok) {
-    throw new Error(`Request failed with HTTP ${res.status}`);
+    const err = new Error(
+      `Request failed with HTTP ${res.status}`,
+    ) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
   }
   return body;
 }

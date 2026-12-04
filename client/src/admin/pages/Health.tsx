@@ -1,6 +1,7 @@
 // Admin — System Health (worker D).
 // Database, article counts, subscribers, last refresh and configured
-// flags for R2 / Resend / GA4. Action is the spec's exact name from
+// flags for R2 / Resend / GA4 / Translations, plus the admin's forced
+// feed refresh (adminRefreshFeed). Action is the spec's exact name from
 // ADMIN-PLAN.md (server/src/admin-actions.ts, worker A).
 
 import { useCallback, useEffect, useState } from "react";
@@ -33,8 +34,30 @@ interface SystemHealth {
   uptimeNote?: string | null;
 }
 
+/** Translation coverage from the public getFeedStatus action (the
+ *  admin Health page reads it here so the panel shows the real
+ *  translation state instead of a hardcoded one). */
+interface FeedStatus {
+  totalArticles: number;
+  translatedEn: number;
+  translatedBn: number;
+  translationConfigured: boolean;
+  translationStatus: "configured" | "not_configured";
+  lastUpdated: string | null;
+}
+
+interface RefreshResult {
+  refreshed: boolean;
+  added: number;
+  total: number;
+  lastUpdated: string | null;
+  failedFeeds: string[];
+}
+
 interface AdminApi {
   adminSystemHealth(args: { token: string }): Promise<SystemHealth>;
+  getFeedStatus(args: Record<string, never>): Promise<FeedStatus>;
+  adminRefreshFeed(args: { token: string }): Promise<RefreshResult>;
 }
 
 const adminApi = api as unknown as AdminApi;
@@ -83,8 +106,12 @@ function Flag({ on, label }: { on: boolean; label: string }) {
 export default function HealthPage({ token: tokenProp }: { token?: string }) {
   const token = getToken(tokenProp);
   const [health, setHealth] = useState<SystemHealth | null>(null);
+  const [feedStatus, setFeedStatus] = useState<FeedStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshMsg, setRefreshMsg] = useState<string | null>(null);
+  const [refreshOk, setRefreshOk] = useState<boolean | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -97,11 +124,51 @@ export default function HealthPage({ token: tokenProp }: { token?: string }) {
     } finally {
       setLoading(false);
     }
+    // Translation status is public feed data, not a secret: a
+    // missing key shows as not_configured with the fix below.
+    try {
+      const status = await adminApi.getFeedStatus({});
+      setFeedStatus(status);
+    } catch {
+      setFeedStatus(null);
+    }
   }, [token]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  // The admin's forced feed refresh: the same refresh the 15-minute
+  // cron runs, triggered now and always forced. The result is the
+  // server's honest report (stories added, cache size, failed
+  // feeds) — never a claimed success.
+  async function handleForceRefresh() {
+    setRefreshing(true);
+    setRefreshMsg(null);
+    setRefreshOk(null);
+    try {
+      const res = await adminApi.adminRefreshFeed({ token });
+      setRefreshOk(true);
+      setRefreshMsg(
+        res.refreshed
+          ? `Refresh done: ${res.added.toLocaleString("en-US")} new ${res.added === 1 ? "story" : "stories"} added, ${res.total.toLocaleString("en-US")} in the cache${res.failedFeeds.length > 0 ? ` — ${res.failedFeeds.length} ${res.failedFeeds.length === 1 ? "feed" : "feeds"} failed: ${res.failedFeeds.join(", ")}` : "."}`
+          : "Refresh ran but fetched nothing (the site is not in Normal mode, so no new news is fetched).",
+      );
+      await load();
+    } catch (e) {
+      setRefreshOk(false);
+      // A 401 is a dead admin session, not a refresh failure.
+      setRefreshMsg(
+        (e as { status?: unknown } | null)?.status === 401
+          ? "Your admin session has expired — please log in again."
+          : e instanceof Error
+            ? e.message
+            : "Force refresh failed.",
+      );
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   return (
     <div className="space-y-4">
@@ -117,7 +184,27 @@ export default function HealthPage({ token: tokenProp }: { token?: string }) {
         </div>
       )}
 
-      <div className="flex justify-end">
+      {refreshMsg && (
+        <div
+          className={`rounded-xl border px-4 py-3 text-sm font-semibold ${
+            refreshOk
+              ? "border-[#095220] bg-[#e6f2ea] text-[#095220] dark:bg-[#14301f] dark:text-[#2f9e5f]"
+              : "border-[#dd080c] bg-[#fdecec] text-[#dd080c] dark:bg-[#2e1416]"
+          }`}
+        >
+          {refreshMsg}
+        </div>
+      )}
+
+      <div className="flex justify-end gap-2">
+        <button
+          type="button"
+          className={btnGhost}
+          onClick={() => void handleForceRefresh()}
+          disabled={refreshing}
+        >
+          {refreshing ? "Refreshing…" : "Force refresh now"}
+        </button>
         <button type="button" className={btnGhost} onClick={() => void load()}>
           Refresh
         </button>
@@ -319,6 +406,27 @@ export default function HealthPage({ token: tokenProp }: { token?: string }) {
             <Flag on={health.r2Configured} label="Cloudflare R2 (media uploads)" />
             <Flag on={health.resendConfigured} label="Resend (email: briefing & contact replies)" />
             <Flag on={health.ga4Configured} label="GA4 (analytics Measurement ID set)" />
+            {feedStatus ? (
+              <>
+                <Flag
+                  on={feedStatus.translationConfigured}
+                  label={`Translations (English ${feedStatus.translatedEn.toLocaleString("en-US")} · Bangla ${feedStatus.translatedBn.toLocaleString("en-US")})`}
+                />
+                {!feedStatus.translationConfigured && (
+                  <p className="mt-2 text-xs text-[var(--dim)]">
+                    Translations are not configured: stories are served in
+                    their original language and nothing is translated. Add{" "}
+                    <code>OPENAI_API_KEY</code> to the Vercel project{" "}
+                    <code>the-bangladesh-times</code> (Production) and
+                    redeploy — no key value belongs in code.
+                  </p>
+                )}
+              </>
+            ) : (
+              <p className="mt-2 text-xs text-[var(--dim)]">
+                Translation status could not be loaded.
+              </p>
+            )}
             {!health.r2Configured && (
               <p className="mt-2 text-xs text-[var(--dim)]">
                 R2 needs R2_ACCOUNT_ID, R2_ACCESS_KEY_ID,

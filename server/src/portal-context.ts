@@ -65,6 +65,13 @@ export interface PortalCtx {
    *  never a fake or empty stand-in. */
   db(): PortalDb;
   inference: {
+    /** Whether a translation provider is actually configured on
+     *  this deployment. False when no API key is set: callers must
+     *  not attempt translations (they would only fail), must not
+     *  hide untranslated stories, and must report not_configured
+     *  instead of faking translations. Always true in the Muse
+     *  runtime, where the model is built in. */
+    configured: boolean;
     /** Ask the translation model for a JSON answer matching `schema`.
      *  Throws TranslationUnavailableError when no translation provider
      *  is configured, and a plain Error when the provider fails. */
@@ -159,9 +166,19 @@ export function createDispatcher(
       return { status: 200, body: def.response.parse(result) };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      // Auth failures are the caller's session, not a server failure:
+      // 401 for a dead/unknown session (the admin panel answers by
+      // sending the admin back to log in), 403 for a live session
+      // without the permission. Anything else keeps the old mapping
+      // (503 for a missing database, 500 for a handler failure).
       const status = message.startsWith("No database configured")
         ? 503
-        : 500;
+        : message === "Invalid or expired admin session."
+          ? 401
+          : message === "This admin account is suspended." ||
+              message === "You do not have permission to do that."
+            ? 403
+            : 500;
       return { status, body: { ok: false, error: message } };
     }
   };

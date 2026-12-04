@@ -1,0 +1,606 @@
+// GET /api/prerender — server-rendered HTML for crawlers and AI
+// assistants (Googlebot, GPTBot, ClaudeBot, …).
+//
+// The portal is a JavaScript app: a crawler that does not run
+// JavaScript sees the static shell — the generic front-page title
+// and description, no story, no headlines. The sitemap already
+// lists every story as ?story=<id>, so crawlers DO arrive at story
+// URLs; this endpoint is what they get instead of the shell, via
+// the vercel.json rewrites (bot user-agent on "/" → /api/prerender):
+// the same shell, but with the story's (or section's) real title,
+// description, canonical URL, Open Graph / Twitter tags and a
+// NewsArticle JSON-LD block in <head>, and the headlines rendered
+// as plain HTML in the body.
+//
+// Humans never get this page: the rewrite only fires for crawler
+// user-agents, and the client removes the #prerendered block on
+// mount if it ever sees one. Nothing here changes the app, the
+// admin, GTM, ads or the refresh schedule. All text comes from the
+// story cache (the publishers' own headlines and summaries); nothing
+// is invented, and a story the admin hid or archived is never
+// rendered. When the database or the shell fetch fails, the endpoint
+// still answers 200 with the generic front-page shell — a crawler
+// gets something readable instead of an error.
+
+import { getDb } from "../deploy/db.js";
+import * as schema from "../server/src/schema.js";
+import { desc, eq, inArray } from "drizzle-orm";
+import { siteOrigin, type VercelReq, type VercelRes } from "./_lib.js";
+
+const ORIGIN = siteOrigin();
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function escapeAttr(value: string): string {
+  return escapeHtml(value).replace(/'/g, "&#39;");
+}
+
+function clamp(value: string, max: number): string {
+  const text = value.trim();
+  return text.length > max ? `${text.slice(0, max).trimEnd()}…` : text;
+}
+
+/** Section / trust-page titles and descriptions (same words the
+ *  client head manager uses in client/src/seo.ts). */
+const VIEWS: Record<string, { title: string; description: string }> = {
+  front: {
+    title: "The Bangladesh Times",
+    description:
+      "Breaking news from Bangladesh and the world — politics, business, technology, sports, entertainment, health and science from more than fifty publishers, including the BBC, Al Jazeera, The New York Times, Prothom Alo and the Dhaka Tribune. Refreshed every 15 minutes, with a live blog updated every minute, in ten languages.",
+  },
+  live: {
+    title: "Live News Blog — Latest Updates as They Happen",
+    description:
+      "The Bangladesh Times live blog: the last twelve hours of news from Bangladesh and the world, timestamped and updated as new stories arrive from the wires.",
+  },
+  world: {
+    title: "World News — International Headlines",
+    description:
+      "World news and international headlines from the BBC, Al Jazeera, The New York Times, The Guardian and more — gathered by The Bangladesh Times and refreshed every 15 minutes.",
+  },
+  bangladesh: {
+    title: "Bangladesh News — Latest Headlines from Dhaka & Beyond",
+    description:
+      "The latest Bangladesh news: politics, society, business and sport from Prothom Alo, the Dhaka Tribune, The Daily Star and BBC Bangla, refreshed every 15 minutes.",
+  },
+  opinion: {
+    title: "Opinion — Comment & Analysis",
+    description:
+      "Opinion, comment and analysis from The New York Times, the Dhaka Tribune, The Daily Star and more, gathered by The Bangladesh Times.",
+  },
+  business: {
+    title: "Business News — Markets, Trade & the Economy",
+    description:
+      "Business news from Bangladesh and the world: markets, trade, banking and the economy, from the BBC, The New York Times, The Guardian and the Dhaka Tribune.",
+  },
+  technology: {
+    title: "Technology News — Gadgets, AI & the Internet",
+    description:
+      "Technology news: gadgets, artificial intelligence, startups and the internet, from the BBC, The Guardian, TechCrunch, Ars Technica and Wired.",
+  },
+  sports: {
+    title: "Sports News — Cricket, Football & More",
+    description:
+      "Sports news from Bangladesh and the world — cricket, football and more, from the BBC, ESPN, The Guardian and the Dhaka Tribune, refreshed every 15 minutes.",
+  },
+  entertainment: {
+    title: "Entertainment News — Film, Music & Culture",
+    description:
+      "Entertainment news: film, music, television and culture from the BBC, The New York Times, The Guardian and the Dhaka Tribune's Showtime.",
+  },
+  health: {
+    title: "Health News — Medicine & Wellbeing",
+    description:
+      "Health news and medical reporting from the BBC and the world's wires, gathered by The Bangladesh Times and refreshed every 15 minutes.",
+  },
+  science: {
+    title: "Science News — Space, Climate & Discovery",
+    description:
+      "Science news: space, climate, the environment and new discoveries, from the BBC, The Guardian and ScienceDaily, refreshed every 15 minutes.",
+  },
+  bangla: {
+    title: "বাংলা খবর — সর্বশেষ সংবাদ",
+    description:
+      "বাংলায় সর্বশেষ খবর: প্রথম আলো, বিবিসি বাংলা, আজকের পত্রিকা, সামকাল ও যুগান্তরের প্রতিবেদন — প্রতি ঘণ্টায় হালনাগাদ, দ্য বাংলাদেশ টাইমসে।",
+  },
+  photos: {
+    title: "Photo of the Day — News in Pictures",
+    description:
+      "The day's news in pictures: the most-read photographed stories from Bangladesh and the world, on The Bangladesh Times.",
+  },
+  archive: {
+    title: "News Archive — Past Editions by Date",
+    description:
+      "Browse The Bangladesh Times archive by date: every story the portal has gathered, day by day, from more than fifty publishers.",
+  },
+  about: {
+    title: "About The Bangladesh Times",
+    description:
+      "What The Bangladesh Times is: an online news portal bringing the day's reporting from more than fifty publishers together in one calm, readable front page, in ten languages. Developed by Tahsinullah Riyad. News refreshed every 15 minutes.",
+  },
+  faq: {
+    title: "FAQ — Frequently Asked Questions | The Bangladesh Times",
+    description:
+      "Frequently asked questions about The Bangladesh Times: what the portal is, who developed it (Tahsinullah Riyad), how often news is updated (every 15 minutes), which ten languages it reads in, and how to subscribe to The Morning Briefing.",
+  },
+  privacy: {
+    title: "Privacy Policy",
+    description:
+      "The Bangladesh Times privacy policy: what the portal stores about its readers, why, and the choices readers have.",
+  },
+  contact: {
+    title: "Contact The Bangladesh Times",
+    description:
+      "Corrections, tips and questions for The Bangladesh Times — write to the team through the contact form.",
+  },
+  terms: {
+    title: "Terms of Use",
+    description:
+      "The terms of use for reading and using The Bangladesh Times.",
+  },
+  disclaimer: {
+    title: "Disclaimer",
+    description:
+      "The Bangladesh Times disclaimer: headlines, summaries and photographs belong to their publishers; every story links to the full report at its source.",
+  },
+  cookies: {
+    title: "Cookie Policy",
+    description:
+      "The Bangladesh Times cookie policy: the portal sets no advertising or tracking cookies; language and theme preferences stay in the reader's own browser.",
+  },
+};
+
+type Story = {
+  id: number | string;
+  url: string;
+  title: string;
+  description: string;
+  source: string;
+  section: string;
+  language: string;
+  author: string | null;
+  imageUrl: string | null;
+  publishedAt: string;
+  portalUrl: string;
+};
+
+/** The story's own page (?story=<id> or ?story=original-<id>), or
+ *  null when it is not in the cache, is an original that is not
+ *  published, or the admin hid/archived it. */
+async function loadStory(
+  raw: string,
+): Promise<Story | null> {
+  try {
+    const db = getDb();
+    const original = raw.match(/^original-(\d+)$/);
+    if (original) {
+      const rows = await db
+        .select()
+        .from(schema.originalArticles)
+        .where(eq(schema.originalArticles.id, Number(original[1])))
+        .limit(1);
+      const row = rows[0];
+      if (!row || row.status !== "published") return null;
+      return {
+        id: `original-${row.id}`,
+        url: `${ORIGIN}/?story=original-${row.id}`,
+        title: row.title,
+        description: row.summary,
+        source: "The Bangladesh Times",
+        section: row.section,
+        language: row.language,
+        author: row.authorName,
+        imageUrl: row.imageUrl,
+        publishedAt: (row.publishedAt ?? row.createdAt).toISOString(),
+        portalUrl: `${ORIGIN}/?story=original-${row.id}`,
+      };
+    }
+    const id = Number(raw);
+    if (!Number.isInteger(id) || id <= 0) return null;
+    const rows = await db
+      .select()
+      .from(schema.articles)
+      .where(eq(schema.articles.id, id))
+      .limit(1);
+    const row = rows[0];
+    if (!row) return null;
+    const overrides = await db
+      .select()
+      .from(schema.articleOverrides)
+      .where(eq(schema.articleOverrides.articleId, id))
+      .limit(1);
+    const flag = overrides[0];
+    if (flag && (flag.hidden === 1 || flag.archived === 1)) return null;
+    return {
+      id: row.id,
+      url: row.url,
+      title: row.title,
+      description: row.description,
+      source: row.source,
+      section: row.section,
+      language: row.language,
+      author: row.author,
+      imageUrl: row.imageUrl,
+      publishedAt: row.publishedAt.toISOString(),
+      portalUrl: `${ORIGIN}/?story=${row.id}`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** The newest headlines for a section (front = every section),
+ *  hidden/archived stories excluded. */
+async function loadHeadlines(
+  section: string | null,
+  limit: number,
+): Promise<Story[]> {
+  try {
+    const db = getDb();
+    const rows = section
+      ? await db
+          .select()
+          .from(schema.articles)
+          .where(eq(schema.articles.section, section))
+          .orderBy(desc(schema.articles.publishedAt))
+          .limit(limit * 2)
+      : await db
+          .select()
+          .from(schema.articles)
+          .orderBy(desc(schema.articles.publishedAt))
+          .limit(limit * 2);
+    if (rows.length === 0) return [];
+    // The hidden/archived flags live on the same rows; a hidden or
+    // archived story never renders here.
+    const flags = await db
+      .select()
+      .from(schema.articleOverrides)
+      .where(
+        inArray(
+          schema.articleOverrides.articleId,
+          rows.map((r) => r.id),
+        ),
+      );
+    const blocked = new Set(
+      flags
+        .filter((f) => f.hidden === 1 || f.archived === 1)
+        .map((f) => f.articleId),
+    );
+    return rows
+      .filter((r) => !blocked.has(r.id))
+      .slice(0, limit)
+      .map((row) => ({
+        id: row.id,
+        url: row.url,
+        title: row.title,
+        description: row.description,
+        source: row.source,
+        section: row.section,
+        language: row.language,
+        author: row.author,
+        imageUrl: row.imageUrl,
+        publishedAt: row.publishedAt.toISOString(),
+        portalUrl: `${ORIGIN}/?story=${row.id}`,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+/** The live static shell (client/dist/index.html), fetched from the
+ *  site itself with a non-bot user-agent so the rewrite does not
+ *  loop. Falls back to a minimal shell carrying the same head when
+ *  the fetch fails — the crawler still gets title, meta and the
+ *  rendered headlines. */
+async function loadShell(): Promise<string> {
+  try {
+    const res = await fetch(`${ORIGIN}/`, {
+      headers: {
+        "user-agent": "TBT-Prerender/1.0",
+        accept: "text/html",
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.ok) {
+      const text = await res.text();
+      if (text.includes("<title>")) return text;
+    }
+  } catch {
+    // Fall through to the minimal shell.
+  }
+  return [
+    "<!doctype html>",
+    '<html lang="en">',
+    "  <head>",
+    '    <meta charset="utf-8" />',
+    '    <meta name="viewport" content="width=device-width, initial-scale=1" />',
+    "    <title>The Bangladesh Times</title>",
+    '    <meta name="description" content="" />',
+    `    <link rel="canonical" href="${ORIGIN}/" />`,
+    '    <meta property="og:type" content="website" />',
+    '    <meta property="og:site_name" content="The Bangladesh Times" />',
+    '    <meta property="og:title" content="The Bangladesh Times" />',
+    '    <meta property="og:description" content="" />',
+    `    <meta property="og:url" content="${ORIGIN}/" />`,
+    `    <meta property="og:image" content="${ORIGIN}/favicon.png" />`,
+    '    <meta name="twitter:card" content="summary_large_image" />',
+    '    <meta name="twitter:title" content="The Bangladesh Times" />',
+    '    <meta name="twitter:description" content="" />',
+    `    <meta name="twitter:image" content="${ORIGIN}/favicon.png" />`,
+    "  </head>",
+    "  <body>",
+    '    <div data-generated-space-root=""></div>',
+    "  </body>",
+    "</html>",
+  ].join("\n");
+}
+
+/** Sets one <meta name|property> tag's content, or inserts the tag
+ *  before </head> when the shell has no such tag. */
+function setMeta(
+  html: string,
+  attr: "name" | "property",
+  key: string,
+  content: string,
+): string {
+  const tagRe = new RegExp(
+    `<meta[^>]*${attr}="${key}"[^>]*>`,
+    "i",
+  );
+  const found = html.match(tagRe);
+  if (found) {
+    const replaced = found[0].replace(
+      /content="[^"]*"/i,
+      `content="${escapeAttr(content)}"`,
+    );
+    return html.replace(found[0], replaced);
+  }
+  const tag = `    <meta ${attr}="${key}" content="${escapeAttr(content)}" />\n  </head>`;
+  return html.replace("</head>", tag);
+}
+
+function setTitle(html: string, title: string): string {
+  const full = `${title} — The Bangladesh Times`;
+  if (/<title>[^<]*<\/title>/i.test(html)) {
+    return html.replace(/<title>[^<]*<\/title>/i, `<title>${escapeHtml(full)}</title>`);
+  }
+  return html.replace("</head>", `    <title>${escapeHtml(full)}</title>\n  </head>`);
+}
+
+function setCanonical(html: string, url: string): string {
+  const tagRe = /<link[^>]*rel="canonical"[^>]*>/i;
+  const found = html.match(tagRe);
+  if (found) {
+    const replaced = found[0].replace(
+      /href="[^"]*"/i,
+      `href="${escapeAttr(url)}"`,
+    );
+    return html.replace(found[0], replaced);
+  }
+  return html.replace(
+    "</head>",
+    `    <link rel="canonical" href="${escapeAttr(url)}" />\n  </head>`,
+  );
+}
+
+/** Rewrites every hreflang alternate to this view's URL (each
+ *  language keeps its own ?lang= code; x-default is the plain URL). */
+function setHreflangs(html: string, url: string): string {
+  return html.replace(
+    /<link[^>]*rel="alternate"[^>]*hreflang="([^"]+)"[^>]*>/gi,
+    (tag, code: string) => {
+      const href =
+        code === "en" || code === "x-default"
+          ? url
+          : `${url}${url.includes("?") ? "&" : "?"}lang=${code}`;
+      return tag.replace(/href="[^"]*"/i, `href="${escapeAttr(href)}"`);
+    },
+  );
+}
+
+function storyJsonLd(story: Story): string {
+  const data: Record<string, unknown> = {
+    "@context": "https://schema.org",
+    "@type": "NewsArticle",
+    headline: story.title,
+    description: story.description,
+    datePublished: story.publishedAt,
+    dateModified: story.publishedAt,
+    inLanguage: story.language,
+    articleSection: story.section,
+    mainEntityOfPage: story.portalUrl,
+    isBasedOn: story.url,
+    author: story.author
+      ? { "@type": "Person", name: story.author }
+      : { "@type": "Organization", name: story.source },
+    publisher: {
+      "@type": "NewsMediaOrganization",
+      name: "The Bangladesh Times",
+      url: `${ORIGIN}/`,
+    },
+  };
+  if (story.imageUrl) data.image = [story.imageUrl];
+  return `<script type="application/ld+json">\n${JSON.stringify(data)}\n    </script>\n  </head>`;
+}
+
+function fmtDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleDateString("en-GB", {
+    timeZone: "Asia/Dhaka",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
+
+function headlineListHtml(stories: Story[]): string {
+  const items = stories
+    .map((s) => {
+      const date = fmtDate(s.publishedAt);
+      return [
+        "        <li>",
+        "          <article>",
+        `            <h2><a href="${escapeAttr(s.portalUrl)}">${escapeHtml(s.title)}</a></h2>`,
+        s.description
+          ? `            <p>${escapeHtml(clamp(s.description, 240))}</p>`
+          : "",
+        `            <p><small>${escapeHtml(s.source)}${date ? ` · ${escapeHtml(date)}` : ""}</small></p>`,
+        "          </article>",
+        "        </li>",
+      ]
+        .filter(Boolean)
+        .join("\n");
+    })
+    .join("\n");
+  return ["      <ul>", items, "      </ul>"].join("\n");
+}
+
+export default async function handler(req: VercelReq, res: VercelRes) {
+  if (req.method !== "GET") {
+    res.status(405).json({ ok: false, error: "Method not allowed." });
+    return;
+  }
+  const url = new URL(req.url ?? "/", "http://localhost");
+  const storyParam = url.searchParams.get("story");
+  const sectionParam = url.searchParams.get("section");
+  const pageParam = url.searchParams.get("page");
+
+  let shell = await loadShell();
+  let title = VIEWS.front!.title;
+  let description = VIEWS.front!.description;
+  let canonical = `${ORIGIN}/`;
+  let ogType = "website";
+  let image: string | null = null;
+  let publishedAt: string | null = null;
+  let body = "";
+  let jsonLd = "";
+
+  if (storyParam) {
+    const story = await loadStory(storyParam);
+    if (story) {
+      title = story.title;
+      description = clamp(story.description || story.title, 300);
+      canonical = story.portalUrl;
+      ogType = "article";
+      image = story.imageUrl;
+      publishedAt = story.publishedAt;
+      jsonLd = storyJsonLd(story);
+      const related = await loadHeadlines(story.section, 5);
+      const others = related.filter(
+        (r) => String(r.id) !== String(story.id),
+      );
+      body = [
+        '      <main id="prerendered">',
+        `        <h1>${escapeHtml(story.title)}</h1>`,
+        story.description
+          ? `        <p>${escapeHtml(story.description)}</p>`
+          : "",
+        `        <p><small>${escapeHtml(story.source)}${publishedAt ? ` · ${escapeHtml(fmtDate(publishedAt))}` : ""}</small></p>`,
+        `        <p><a href="${escapeAttr(story.url)}">Read the full report at ${escapeHtml(story.source)}</a></p>`,
+        others.length > 0
+          ? "        <h2>More from The Bangladesh Times</h2>\n" +
+            headlineListHtml(others)
+          : "",
+        "      </main>",
+      ]
+        .filter(Boolean)
+        .join("\n");
+    } else {
+      // Unknown, hidden or removed story: the shell's front-page
+      // head stays, and the body says so plainly instead of
+      // inventing a story.
+      body = [
+        '      <main id="prerendered">',
+        "        <h1>The Bangladesh Times</h1>",
+        "        <p>This story is no longer available.</p>",
+        "      </main>",
+      ].join("\n");
+    }
+  } else {
+    const key = pageParam ?? sectionParam ?? "front";
+    const view = VIEWS[key] ?? VIEWS.front!;
+    title = view.title;
+    description = view.description;
+    const qs = new URLSearchParams();
+    if (sectionParam) qs.set("section", sectionParam);
+    if (pageParam) qs.set("page", pageParam);
+    const query = qs.toString();
+    canonical = query ? `${ORIGIN}/?${query}` : `${ORIGIN}/`;
+    const headlines = await loadHeadlines(
+      sectionParam && !pageParam ? sectionParam : null,
+      20,
+    );
+    body = [
+      '      <main id="prerendered">',
+      `        <h1>${escapeHtml(title)}</h1>`,
+      `        <p>${escapeHtml(description)}</p>`,
+      headlines.length > 0 ? headlineListHtml(headlines) : "",
+      "      </main>",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  // Head: story/section title, description, canonical, hreflangs,
+  // Open Graph / Twitter cards and (for stories) NewsArticle data.
+  // The front-page title stays bare; every other view takes the
+  // site name as a suffix, matching the client head manager.
+  shell = title === VIEWS.front!.title
+    ? shell.replace(
+        /<title>[^<]*<\/title>/i,
+        `<title>${escapeHtml(VIEWS.front!.title)}</title>`,
+      )
+    : setTitle(shell, title);
+  shell = setMeta(shell, "name", "description", description);
+  shell = setCanonical(shell, canonical);
+  shell = setHreflangs(shell, canonical);
+  shell = setMeta(shell, "property", "og:type", ogType);
+  shell = setMeta(shell, "property", "og:title", title === VIEWS.front!.title ? title : `${title} — The Bangladesh Times`);
+  shell = setMeta(shell, "property", "og:description", description);
+  shell = setMeta(shell, "property", "og:url", canonical);
+  shell = setMeta(
+    shell,
+    "property",
+    "og:image",
+    image ?? `${ORIGIN}/favicon.png`,
+  );
+  shell = setMeta(shell, "name", "twitter:card", "summary_large_image");
+  shell = setMeta(shell, "name", "twitter:title", title === VIEWS.front!.title ? title : `${title} — The Bangladesh Times`);
+  shell = setMeta(shell, "name", "twitter:description", description);
+  shell = setMeta(
+    shell,
+    "name",
+    "twitter:image",
+    image ?? `${ORIGIN}/favicon.png`,
+  );
+  if (publishedAt) {
+    shell = setMeta(shell, "property", "article:published_time", publishedAt);
+  }
+  if (jsonLd) {
+    shell = shell.replace("</head>", jsonLd);
+  }
+  // Body: the rendered headlines go right after the app root, so
+  // the raw HTML carries them; the client removes this block on
+  // mount (see client/src/main.tsx).
+  const rootRe = /<div\s+data-generated-space-root=""\s*><\/div>/;
+  if (rootRe.test(shell)) {
+    shell = shell.replace(rootRe, (m) => `${m}\n${body}`);
+  } else {
+    shell = shell.replace("</body>", `${body}\n  </body>`);
+  }
+
+  res.setHeader("content-type", "text/html; charset=utf-8");
+  // News moves fast: crawlers may cache this for five minutes, no
+  // longer. Vary on User-Agent so a cache never serves the
+  // crawler page to a human reader (or the reverse).
+  res.setHeader("Cache-Control", "public, max-age=300");
+  res.setHeader("Vary", "User-Agent");
+  res.status(200).send(shell);
+}
