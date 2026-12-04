@@ -157,6 +157,7 @@ export function createVercelCtx(req?: VercelReq): PortalCtx {
     clientIp: req ? clientIpFromHeaders(req) : null,
     userAgent: req ? userAgentFromHeaders(req) : null,
     inference: {
+      configured: Boolean(process.env.OPENAI_API_KEY?.trim()),
       complete: (prompt, { schema }) =>
         completeWithOpenAI(prompt, schema),
     },

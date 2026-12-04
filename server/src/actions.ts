@@ -24,6 +24,7 @@
 import { z } from "zod";
 import {
   definePortalAction as defineAction,
+  TranslationUnavailableError,
   type PortalCtx as Ctx,
 } from "./portal-context.js";
 import { and, asc, desc, eq, gte, inArray, like, lt, lte, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
@@ -31,7 +32,7 @@ import type { BatchItem } from "drizzle-orm/batch";
 
 import * as schema from "./schema.js";
 import { adminActions } from "./admin-actions.js";
-import { getSetting, getSiteMode, type SiteMode } from "./admin-auth.js";
+import { auditLog, getSetting, getSiteMode, requireAdmin, type SiteMode } from "./admin-auth.js";
 import { sanitizeAdHtml, safeAdUrl } from "./ad-sanitize.js";
 import {
   issueBotChallenge,
@@ -314,7 +315,11 @@ function tagText(block: string, tag: string): string | null {
 }
 
 function attrValue(tag: string, attr: string): string | null {
-  const match = tag.match(new RegExp(`${attr}="([^"]*)"`));
+  // Feeds and publisher pages quote attributes both ways; accept
+  // double or single quotes so a single-quoted url is not missed.
+  const match =
+    tag.match(new RegExp(`${attr}="([^"]*)"`)) ??
+    tag.match(new RegExp(`${attr}='([^']*)'`));
   return match?.[1] ?? null;
 }
 
@@ -364,19 +369,25 @@ function extractImage(block: string): string | null {
     const big = usable.find((c) => c.width <= 1600) ?? usable[0];
     return big ? upgradeImageUrl(big.url) : null;
   }
+  // An enclosure with no type (or a type some other feed omitted)
+  // is still a photo when its URL ends in an image extension.
   for (const m of block.matchAll(/<enclosure[^>]*>/g)) {
     const type = attrValue(m[0], "type") ?? "";
     const url = attrValue(m[0], "url");
-    if (url && type.startsWith("image")) {
-      const decoded = decodeEntities(url);
-      if (usableImageUrl(decoded)) return upgradeImageUrl(decoded);
+    if (!url) continue;
+    const decoded = decodeEntities(url);
+    const looksImage = /\.(?:jpe?g|png|webp|gif)(?:[?#]|$)/i.test(
+      decoded.split(/[?#]/)[0] ?? "",
+    );
+    if ((type.startsWith("image") || (!type && looksImage)) && usableImageUrl(decoded)) {
+      return upgradeImageUrl(decoded);
     }
   }
   const body =
     tagText(block, "content:encoded") ?? tagText(block, "description") ?? "";
-  const img = body.match(/<img[^>]+src="([^"]+)"/);
-  if (img?.[1]) {
-    const decoded = decodeEntities(img[1]);
+  const img = body.match(/<img[^>]+src=(?:"([^"]+)"|'([^']+)')/);
+  if (img?.[1] ?? img?.[2]) {
+    const decoded = decodeEntities((img[1] ?? img[2]) as string);
     if (usableImageUrl(decoded)) return upgradeImageUrl(decoded);
   }
   return null;
@@ -1464,6 +1475,13 @@ async function translateAndCache(
 // silently skipped; a translation problem must still never fail the
 // refresh itself.
 async function preTranslateRecent(ctx: Ctx): Promise<void> {
+  // No translation provider on this deployment: there is nothing
+  // to pre-translate, and attempting every batch would only burn
+  // the refresh on retries that can never succeed. Stories stay
+  // in their original language and the next refresh retries
+  // nothing — the admin Health page reports not_configured with
+  // the exact variable to add.
+  if (!ctx.inference.configured) return;
   const db = ctx.db();
   const directions = [
     ["bn", "en"],
@@ -1627,12 +1645,73 @@ function bodyFromJsonLd(html: string): string[] | null {
   return null;
 }
 
+// Publishers wrap the story in one of a small set of containers —
+// the class/id/name markers below cover the wires this portal
+// reads (BBC, Al Jazeera, NYT, Guardian, Reuters, Prothom Alo,
+// Daily Star, Dhaka Tribune, BBC Bangla and the rest), each of which
+// names its body container some variant of article/story/post/
+// entry/content-body. A candidate matches when its opening tag
+// carries one of these markers in class, id, itemprop or
+// data-gu-name / name attributes.
+const BODY_CONTAINER_MARKERS =
+  /(article[-_ ]?body|articlebody|story[-_ ]?body|story[-_ ]?content|post[-_ ]?content|entry[-_ ]?content|content[-_ ]?body|article[-_ ]?content|story[-_ ]?text|field[-_ ]?body|main[-_ ]?content|article__body|story__body|wysiwyg)/i;
+
+// Image paths that are never the story's lead photo: site chrome,
+// logos, icons, avatars and tracking pixels.
+const NON_LEAD_IMAGE = /(logo|icon|avatar|sprite|pixel|1x1|blank|placeholder|favicon)/i;
+
+// <p> texts of one HTML scope, cleaned.
+function extractParagraphsFromScope(scope: string): string[] {
+  return [...scope.matchAll(/<p(?:\s[^>]*)?>([\s\S]*?)<\/p>/gi)].map((m) =>
+    cleanText(m[1] ?? ""),
+  );
+}
+
+// Leaf-<div> texts of one scope: a div whose text holds no nested
+// <div>, so a paragraph is not counted once per ancestor as well as
+// itself. Some Bangla wires put each paragraph in its own <div>
+// instead of a <p>; this is their fallback.
+function extractDivParagraphs(scope: string): string[] {
+  const out: string[] = [];
+  for (const m of scope.matchAll(
+    /<div(?:\s[^>]*)?>((?:(?!<div[\s>])[\s\S])*?)<\/div>/gi,
+  )) {
+    const text = cleanText(m[1] ?? "");
+    if (text.length >= 80 && text.includes(" ")) out.push(text);
+  }
+  return out;
+}
+
+// How much story-like paragraph text a candidate holds: the score
+// a container is judged by. Raw HTML length is not used —
+// related-story blocks are link-heavy and long but carry little
+// <p> text.
+function scoreParagraphs(paras: string[], title: string): number {
+  let total = 0;
+  const titleLower = title.trim().toLowerCase();
+  for (const p of paras) {
+    if (p.length < 40) continue;
+    const lower = p.toLowerCase();
+    if (titleLower && lower === titleLower) continue;
+    if (/^(read more|also read|related|advertisement)\b/.test(lower)) continue;
+    if (BODY_JUNK.some((junk) => lower.includes(junk))) continue;
+    total += p.length;
+  }
+  return total;
+}
+
 // Extracts the story's paragraphs from a publisher page: the JSON-LD
-// body when the publisher provides one, otherwise the <p> text of the
-// largest <article> block (or of the whole page when there is none),
-// with scripts, styles and comments stripped first. Furniture
-// paragraphs, duplicates and the repeated headline are dropped, and
-// the result is capped so one page cannot flood the cache.
+// body when the publisher provides one, otherwise the <p> text of
+// the best-scoring body container — a named container
+// (itemprop="articleBody", a class/id marker above, the NYT
+// section[name="articleBody"], the Guardian data-gu-name="body"),
+// else the <article> block with the most paragraph text, else the
+// whole page — with scripts, styles and comments stripped first.
+// Furniture paragraphs, duplicates and the repeated headline are
+// dropped, and the result is capped so one page cannot flood the
+// cache. Returns [] when nothing on the page reads as the story —
+// the caller then reports the story unavailable instead of
+// inventing text.
 function extractBodyParagraphs(html: string, title: string): string[] {
   let raw = bodyFromJsonLd(html);
   if (!raw) {
@@ -1640,17 +1719,62 @@ function extractBodyParagraphs(html: string, title: string): string[] {
       .replace(/<script[\s\S]*?<\/script>/gi, " ")
       .replace(/<style[\s\S]*?<\/style>/gi, " ")
       .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
-      .replace(/<!--[\s\S]*?-->/g, " ");
-    const blocks = [...work.matchAll(/<article(?:\s[^>]*)?>([\s\S]*?)<\/article>/gi)].map(
-      (m) => m[1] ?? "",
-    );
-    const scope =
-      blocks.length > 0
-        ? (blocks.sort((a, b) => b.length - a.length)[0] ?? work)
-        : work;
-    raw = [...scope.matchAll(/<p(?:\s[^>]*)?>([\s\S]*?)<\/p>/gi)].map((m) =>
-      cleanText(m[1] ?? ""),
-    );
+      .replace(/<!--[\s\S]*?-->/g, " ")
+      .replace(/<aside[\s>][\s\S]*?<\/aside>/gi, " ")
+      .replace(/<(?:nav|footer)[\s>][\s\S]*?<\/(?:nav|footer)>/gi, " ");
+    // Candidate containers: named body containers first, then
+    // <article> blocks. The whole page is only a last resort.
+    const candidates: string[] = [];
+    for (const m of work.matchAll(
+      /<(?:div|section|article|main)[^>]*(?:itemprop="articleBody"|data-gu-name="body"|name="articleBody")[^>]*>([\s\S]*?)<\/(?:div|section|article|main)>/gi,
+    )) {
+      if (m[1]) candidates.push(m[1]);
+    }
+    for (const m of work.matchAll(
+      /<(?:div|section|article|main)[^>]*(?:class|id)="([^"]*)"[^>]*>([\s\S]*?)<\/(?:div|section|article|main)>/gi,
+    )) {
+      if (m[2] && BODY_CONTAINER_MARKERS.test(m[1] ?? "")) {
+        candidates.push(m[2]);
+      }
+    }
+    for (const m of work.matchAll(
+      /<article(?:\s[^>]*)?>([\s\S]*?)<\/article>/gi,
+    )) {
+      if (m[1]) candidates.push(m[1]);
+    }
+    let best: string[] | null = null;
+    let bestScore = 0;
+    for (const scope of candidates) {
+      const paras = extractParagraphsFromScope(scope);
+      const score = scoreParagraphs(paras, title);
+      if (score > bestScore) {
+        bestScore = score;
+        best = paras;
+      }
+      // A <div>-per-paragraph page scores ~0 on <p> text: try its
+      // leaf divs before moving on to a weaker container.
+      if (score < BODY_MIN_CHARS) {
+        const divParas = extractDivParagraphs(scope);
+        const divScore = scoreParagraphs(divParas, title);
+        if (divScore > bestScore) {
+          bestScore = divScore;
+          best = divParas;
+        }
+      }
+    }
+    if (best && bestScore >= BODY_MIN_CHARS) {
+      raw = best;
+    } else {
+      // No container read as the story: fall back to the whole
+      // page's paragraphs (the junk filter below still applies).
+      raw = extractParagraphsFromScope(work);
+      if (scoreParagraphs(raw, title) < BODY_MIN_CHARS) {
+        const divParas = extractDivParagraphs(work);
+        if (scoreParagraphs(divParas, title) > scoreParagraphs(raw, title)) {
+          raw = divParas;
+        }
+      }
+    }
   }
   const seen = new Set<string>();
   const paras: string[] = [];
@@ -1680,6 +1804,73 @@ function extractBodyParagraphs(html: string, title: string): string[] {
   while (end > 0 && headlineLike(paras[end - 1] ?? "")) end--;
   if (paras.length - end >= 2) paras.length = end;
   return paras;
+}
+
+// The story's lead photo from its own page, for stories whose feed
+// carried no image (most non-BBC wires): the page's og:image first,
+// then twitter:image, then the first usable <img> inside the story
+// body (the lead photo, not site chrome — logos, icons, avatars and
+// tracking pixels are excluded). Relative URLs are resolved against
+// the article URL. Returns null when the page carries no usable
+// photo — the reader then shows no photo instead of a broken-image
+// icon, and the story's image stays null.
+function extractPageImage(html: string, articleUrl: string): string | null {
+  const resolve = (src: string): string | null => {
+    try {
+      const abs = new URL(src, articleUrl).toString();
+      return usableImageUrl(abs) ? abs : null;
+    } catch {
+      return null;
+    }
+  };
+  for (const m of html.matchAll(
+    /<meta[^>]+property=["']og:image["'][^>]*>/gi,
+  )) {
+    const content = attrValue(m[0], "content");
+    if (content) {
+      const url = resolve(decodeEntities(content));
+      if (url) return upgradeImageUrl(url);
+    }
+  }
+  for (const m of html.matchAll(
+    /<meta[^>]+(?:name|property)=["']twitter:image["'][^>]*>/gi,
+  )) {
+    const content = attrValue(m[0], "content");
+    if (content) {
+      const url = resolve(decodeEntities(content));
+      if (url) return upgradeImageUrl(url);
+    }
+  }
+  const work = html
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ");
+  const scopes: string[] = [];
+  for (const m of work.matchAll(
+    /<(?:div|section|article|main)[^>]*(?:itemprop="articleBody"|data-gu-name="body"|name="articleBody")[^>]*>([\s\S]*?)<\/(?:div|section|article|main)>/gi,
+  )) {
+    if (m[1]) scopes.push(m[1]);
+  }
+  for (const m of work.matchAll(
+    /<(?:div|section|article|main)[^>]*(?:class|id)="([^"]*)"[^>]*>([\s\S]*?)<\/(?:div|section|article|main)>/gi,
+  )) {
+    if (m[2] && BODY_CONTAINER_MARKERS.test(m[1] ?? "")) scopes.push(m[2]);
+  }
+  for (const m of work.matchAll(/<article(?:\s[^>]*)?>([\s\S]*?)<\/article>/gi)) {
+    if (m[1]) scopes.push(m[1]);
+  }
+  scopes.push(work);
+  for (const scope of scopes) {
+    for (const m of scope.matchAll(/<img[^>]+>/gi)) {
+      const tag = m[0];
+      const src =
+        attrValue(tag, "src") ?? attrValue(tag, "data-src") ?? null;
+      if (!src) continue;
+      if (NON_LEAD_IMAGE.test(src)) continue;
+      const url = resolve(decodeEntities(src));
+      if (url) return upgradeImageUrl(url);
+    }
+  }
+  return null;
 }
 
 // Story URLs come from feed data, which the portal does not control:
@@ -1716,24 +1907,46 @@ function isFetchableArticleUrl(raw: string): boolean {
   return true;
 }
 
-// Fetches one publisher page and extracts its story paragraphs.
-// Returns null whenever the page cannot be read or what comes back is
-// not clearly the full story (too few paragraphs, or no longer than
-// the wire summary the portal already has) — the caller then caches
-// the failure and the reader shows the summary plus the source link.
-async function fetchPublisherBody(article: ArticleRow): Promise<string[] | null> {
+// Fetches one publisher page and extracts its story paragraphs plus
+// its lead photo (og:image / first body image — see
+// extractPageImage). Returns null whenever the page cannot be read or
+// what comes back is not clearly the full story (too few paragraphs,
+// or no longer than the wire summary the portal already has) — the
+// caller then caches the failure and the reader shows the summary
+// plus the source link. A page that reads but carries no usable
+// photo still returns its paragraphs, with imageUrl null.
+async function fetchPublisherBody(
+  article: ArticleRow,
+): Promise<{ paragraphs: string[]; imageUrl: string | null } | null> {
   if (!isFetchableArticleUrl(article.url)) return null;
-  try {
+  const CHROME_UA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+  const FIREFOX_UA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:127.0) Gecko/20100101 Firefox/127.0";
+  const fetchOnce = async (ua: string) => {
     const res = await fetch(article.url, {
       headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "User-Agent": ua,
         Accept: "text/html,application/xhtml+xml",
         "Accept-Language": "en-US,en;q=0.9,bn;q=0.8",
       },
       signal: AbortSignal.timeout(20000),
       redirect: "follow",
     });
+    return res;
+  };
+  try {
+    let res = await fetchOnce(CHROME_UA);
+    // Some publishers refuse the first user-agent with 403/429 but
+    // serve the same page to another ordinary browser: one retry
+    // with a different desktop browser before giving up.
+    if (res.status === 403 || res.status === 429) {
+      try {
+        res = await fetchOnce(FIREFOX_UA);
+      } catch {
+        return null;
+      }
+    }
     if (!res.ok) return null;
     if (res.url && res.url !== article.url && !isFetchableArticleUrl(res.url)) {
       return null;
@@ -1751,7 +1964,7 @@ async function fetchPublisherBody(article: ArticleRow): Promise<string[] | null>
     if (article.description && total <= article.description.length) {
       return null;
     }
-    return paras;
+    return { paragraphs: paras, imageUrl: extractPageImage(html, article.url) };
   } catch {
     return null;
   }
@@ -1854,7 +2067,8 @@ async function ensureOriginalBody(
     return null;
   }
   return dedupeBodyWork(`body:${article.id}`, async () => {
-    const paras = await fetchPublisherBody(article);
+    const fetched = await fetchPublisherBody(article);
+    const paras = fetched?.paragraphs ?? null;
     await storeBodyRow(
       ctx,
       article.id,
@@ -1862,6 +2076,23 @@ async function ensureOriginalBody(
       paras ?? [],
       paras ? "ok" : "failed",
     );
+    // A story whose feed carried no photo gets its lead photo from
+    // the page it was just read from (og:image / first body image),
+    // so the card, the reader and the briefing stop showing it
+    // photo-less after one open. Only fills a missing photo — never
+    // overwrites the feed's own image.
+    if (paras && fetched?.imageUrl && !article.imageUrl) {
+      try {
+        await ctx
+          .db()
+          .update(schema.articles)
+          .set({ imageUrl: fetched.imageUrl })
+          .where(eq(schema.articles.id, article.id));
+      } catch {
+        // The backfill is a bonus, not the read: a failed update
+        // must never fail the reader.
+      }
+    }
     return paras;
   });
 }
@@ -2542,6 +2773,75 @@ const OWNER_EMAIL = "t.riyad.2k9@gmail.com";
 const isOwnerEmail = (email: string | null | undefined): boolean =>
   typeof email === "string" && email.trim().toLowerCase() === OWNER_EMAIL;
 
+// The feed refresh itself, shared by the public refreshFeed action
+// (cron, on-open staleness check, the reader's Refresh button) and
+// the admin's forced refresh (adminRefreshFeed): in Normal mode
+// only, the wires are fetched unless the cache is fresh and the
+// call is not forced. Returns the same honest result shape both
+// callers report: whether anything was fetched, how many stories
+// were added, the cache size, the last fetch time, and which feeds
+// failed. Scheduled originals whose time has come go live on this
+// run too — publishDueOriginals runs before the mode gate below
+// (that gate is about fetching outside news; a timed publish of the
+// team's own story is not a fetch).
+async function refreshFeedCore(
+  ctx: Ctx,
+  force: boolean,
+): Promise<{
+  refreshed: boolean;
+  added: number;
+  total: number;
+  lastUpdated: string | null;
+  failedFeeds: string[];
+}> {
+  const db = ctx.db();
+  // Scheduled originals whose time has come go live on this run
+  // too — the 15-minute cron is the auto-publish trigger, and it
+  // runs before the mode gate below.
+  await publishDueOriginals(ctx);
+  // In maintenance, under-attack and freeze modes no new news is
+  // fetched from any source — the cached edition stays as it is.
+  const mode = await getSiteMode(ctx);
+  const stateRows0 = await db
+    .select()
+    .from(schema.feedState)
+    .where(eq(schema.feedState.id, 1))
+    .limit(1);
+  const last0 = stateRows0[0]?.lastFetchedAt ?? null;
+  if (mode !== "normal") {
+    return {
+      refreshed: false,
+      added: 0,
+      total: await articleCount(ctx),
+      lastUpdated: last0 ? last0.toISOString() : null,
+      failedFeeds: [],
+    };
+  }
+  const last = last0;
+  const total = await articleCount(ctx);
+  const stale = !last || Date.now() - last.getTime() > STALE_MS || total === 0;
+
+  if (!force && !stale) {
+    return {
+      refreshed: false,
+      added: 0,
+      total,
+      lastUpdated: last ? last.toISOString() : null,
+      failedFeeds: [],
+    };
+  }
+
+  const { added, failedFeeds } = await runRefreshOnce(ctx);
+  ctx.invalidateQueries();
+  return {
+    refreshed: true,
+    added,
+    total: await articleCount(ctx),
+    lastUpdated: await lastUpdatedIso(ctx),
+    failedFeeds,
+  };
+}
+
 export const Actions = {
   siteBotChallenge: defineAction({
     description:
@@ -2569,67 +2869,44 @@ export const Actions = {
       failedFeeds: z.array(z.string()),
     }),
     async handler(ctx, args) {
-      const db = ctx.db();
-      // Scheduled originals whose time has come go live on this run
-      // too — the 15-minute cron is the auto-publish trigger, and it
-      // runs before the mode gate below (that gate is about fetching
-      // outside news; a timed publish of the team's own story is not
-      // a fetch, and while the site is in maintenance the public
-      // notice hides the lists anyway).
-      await publishDueOriginals(ctx);
-      // In maintenance, under-attack and freeze modes no new news is
-      // fetched from any source — the cached edition stays as it is.
-      // This covers the hourly cron and the on-open staleness check.
-      const mode = await getSiteMode(ctx);
-      const stateRows0 = await db
-        .select()
-        .from(schema.feedState)
-        .where(eq(schema.feedState.id, 1))
-        .limit(1);
-      const last0 = stateRows0[0]?.lastFetchedAt ?? null;
-      if (mode !== "normal") {
-        return {
-          refreshed: false,
-          added: 0,
-          total: await articleCount(ctx),
-          lastUpdated: last0 ? last0.toISOString() : null,
-          failedFeeds: [],
-        };
-      }
-      const last = last0;
-      const total = await articleCount(ctx);
-      const stale = !last || Date.now() - last.getTime() > STALE_MS || total === 0;
+      return refreshFeedCore(ctx, args.force);
+    },
+  }),
 
-      if (!args.force && !stale) {
-        return {
-          refreshed: false,
-          added: 0,
-          total,
-          lastUpdated: last ? last.toISOString() : null,
-          failedFeeds: [],
-        };
-      }
-
-      const { added, failedFeeds } = await runRefreshOnce(ctx);
-      ctx.invalidateQueries();
-      return {
-        refreshed: true,
-        added,
-        total: await articleCount(ctx),
-        lastUpdated: await lastUpdatedIso(ctx),
-        failedFeeds,
-      };
+  adminRefreshFeed: defineAction({
+    description:
+      "The admin panel's forced feed refresh: the same refresh the 15-minute cron runs, but triggered now by a logged-in admin and always forced (never a no-op for a fresh cache). Requires an admin session token with the news.* permission — this is the admin's only forced-refresh route; the public refreshFeed stays unprivileged for readers. Reports the honest result: whether anything was fetched, how many stories were added, the cache size, the last fetch time, and which feeds failed. In Maintenance / Under Attack / Freeze mode nothing is fetched and refreshed is false.",
+    request: z.object({ token: z.string().min(1, "Admin session token is required.") }),
+    response: z.object({
+      refreshed: z.boolean(),
+      added: z.number(),
+      total: z.number(),
+      lastUpdated: z.string().nullable(),
+      failedFeeds: z.array(z.string()),
+    }),
+    async handler(ctx, args) {
+      const admin = await requireAdmin(ctx, args.token, "news.*");
+      const result = await refreshFeedCore(ctx, true);
+      await auditLog(ctx, admin.id, "admin_refresh_feed", "feed", null, {
+        refreshed: result.refreshed,
+        added: result.added,
+        total: result.total,
+        failedFeeds: result.failedFeeds,
+      });
+      return result;
     },
   }),
 
   getFeedStatus: defineAction({
     description:
-      "Reports the story cache's health for audits: how many stories are cached, how many carry an English and a Bangla translation, and each RSS feed's last success time, last item count and most recent error.",
+      "Reports the story cache's health for audits: how many stories are cached, how many carry an English and a Bangla translation, whether translations are configured on this deployment at all (translationConfigured / translationStatus — false / not_configured when OPENAI_API_KEY is not set, in which case stories are served in their original language and nothing is translated), and each RSS feed's last success time, last item count and most recent error.",
     request: z.object({}),
     response: z.object({
       totalArticles: z.number(),
       translatedEn: z.number(),
       translatedBn: z.number(),
+      translationConfigured: z.boolean(),
+      translationStatus: z.enum(["configured", "not_configured"]),
       lastUpdated: z.string().nullable(),
       feeds: z.array(
         z.object({
@@ -2661,6 +2938,10 @@ export const Actions = {
         totalArticles,
         translatedEn: enRows[0]?.n ?? 0,
         translatedBn: bnRows[0]?.n ?? 0,
+        translationConfigured: ctx.inference.configured,
+        translationStatus: ctx.inference.configured
+          ? ("configured" as const)
+          : ("not_configured" as const),
         lastUpdated: await lastUpdatedIso(ctx),
         feeds: statusRows.map((r) => ({
           source: r.source,
@@ -4463,6 +4744,14 @@ export const Actions = {
       const wanted = rows.filter((r) => r.language !== args.lang);
       if (wanted.length === 0) return { translations: [] };
 
+      // No translation provider on this deployment: return the
+      // (empty) honest answer instead of throwing — the reader
+      // shows these stories in their original words (see the
+      // client's translationConfigured gate) rather than failing
+      // the language switch, and nothing here is a fake
+      // translation.
+      if (!ctx.inference.configured) return { translations: [] };
+
       const cached = await db
         .select()
         .from(schema.articleTranslations)
@@ -4498,7 +4787,7 @@ export const Actions = {
 
   getArticleBody: defineAction({
     description:
-      "Returns the full text of one story for the reader view: the article's own paragraphs fetched from the publisher's page (cached after the first fetch, and translated into the reader's language on demand), or status \"unavailable\" when the page cannot be read — the reader then shows the wire summary plus the link to the story at its source. In a non-English language a body that could not be translated falls back to the original paragraphs instead of \"unavailable\"; English keeps the strict rule (no Bangla body). Also returns related stories: more from the same publisher first, then the same topic, then the same section.",
+      "Returns the full text of one story for the reader view: the article's own paragraphs fetched from the publisher's page (cached after the first fetch, and translated into the reader's language on demand), or status \"unavailable\" when the page cannot be read — the reader then shows the wire summary plus the link to the story at its source. In a non-English language a body that could not be translated falls back to the original paragraphs instead of \"unavailable\"; when translations are not configured on this deployment at all, the original paragraphs are shown in every language including English, so a missing key never empties the reader. Also returns related stories: more from the same publisher first, then the same topic, then the same section.",
     request: z.object({
       articleId: z.number().int().positive(),
       lang: z.enum(["en", "bn", "hi", "ur", "ar", "es", "fr", "de", "ru", "zh"]),
@@ -4642,15 +4931,33 @@ export const Actions = {
         if (!paragraphs && !recentFailure) {
           const original = await ensureOriginalBody(ctx, article);
           if (original) {
+            let translationNotConfigured = false;
             try {
               paragraphs = await dedupeBodyWork(
                 `body:${article.id}:${args.lang}`,
                 () => translateBodyAndCache(ctx, article, args.lang, original),
               );
-            } catch {
-              paragraphs = null;
+            } catch (err) {
+              // Translations are not configured on this deployment
+              // at all (no key): the story still reads, in its
+              // original words, in every language including English
+              // — hiding it would leave the reader with nothing
+              // when no translation can ever arrive. A merely
+              // failed translation stays unavailable so the next
+              // open retries it.
+              if (err instanceof TranslationUnavailableError) {
+                translationNotConfigured = true;
+                paragraphs = original;
+              } else {
+                paragraphs = null;
+              }
             }
-            if (!paragraphs) {
+            if (!paragraphs && !translationNotConfigured) {
+              // A merely failed translation is cached as failed so
+              // the next open retries it after the six-hour window.
+              // A missing key is not cached: the failure belongs to
+              // the deployment, not the story, and caching it would
+              // delay translation for six hours after the key lands.
               await storeBodyRow(ctx, article.id, args.lang, [], "failed");
             }
           }

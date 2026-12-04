@@ -16,5 +16,9 @@
   // which only resolve inside the Muse runtime (the SDK package is
   // not installable outside it). It is bundled, not typechecked, by
   // `bun run build:server`; see the header comment in that file.
-  "exclude": ["src/actions.muse.ts"]
+  // privileged.ts is the same story: the Muse-runtime privileged
+  // handlers, importing @hatch/space-sdk — it cannot typecheck
+  // outside the runtime either, and the Vercel build never loads
+  // it (the Vercel Resend send lives in api/_ctx.ts).
+  "exclude": ["src/actions.muse.ts", "src/privileged.ts"]
 }

@@ -44,7 +44,12 @@ import * as schema from "./schema.js";
 function adaptCtx(ctx: Ctx): PortalCtx {
   return {
     db: () => ctx.db<typeof schema>(),
-    inference: ctx.inference,
+    inference: {
+      // The Muse runtime always has its model: translations are
+      // configured there by construction.
+      configured: true,
+      complete: (prompt, opts) => ctx.inference.complete(prompt, opts),
+    },
     executePrivileged: (_contract, args) =>
       ctx.executePrivileged(privileged.sendBriefingEmail, args),
     invalidateQueries: () => ctx.invalidateQueries(),

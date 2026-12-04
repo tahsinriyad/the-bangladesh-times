@@ -79,8 +79,8 @@ commit real values.
 | `TURSO_AUTH_TOKEN` | **Yes, for live data** | The Turso database token (see §4). |
 | `CRON_SECRET` | **Yes** | Any long random string (`openssl rand -hex 32`). Vercel Cron sends it automatically; external schedulers send it as a Bearer header. The value set during the deployment pass is stored only in Vercel — it is not in this repository. |
 | `ACTIONS_ENDPOINT` | **Yes, for cron** | This deployment's own actions URL: `https://<production-domain>/api/actions` (the vercel.app URL first, the custom domain after DNS is live). |
-| `OPENAI_API_KEY` | For translations on Vercel | The Muse runtime translates with `ctx.inference`; the Vercel adapter uses an OpenAI-compatible API instead (see §7). |
-| `RESEND_API_KEY` | For the briefing email on Vercel | Resend API key (sending access, restricted to thebangladeshtimes.asf.run). The briefing now sends from info@thebangladeshtimes.asf.run via Resend, not Gmail — the old `GMAIL_*` variables are no longer used by the briefing. |
+| `OPENAI_API_KEY` | For translations on Vercel | The Muse runtime translates with `ctx.inference`; the Vercel adapter uses an OpenAI-compatible API instead (see §7). Without it, translations are honestly `not_configured` (System Health shows "Not configured" with this step), no story is hidden, and every story reads in its original language until the key lands — no key value belongs in code. |
+| `RESEND_API_KEY` | For the briefing email on Vercel | Resend API key (sending access, restricted to thebangladeshtimes.asf.run). The briefing now sends from info@thebangladeshtimes.asf.run via Resend, not Gmail — the old `GMAIL_*` variables are no longer used by the briefing. Without it, an admin send reports `not_configured` with this step and nothing is claimed sent; the send works unchanged once the key is set and the deployment redeploys. |
 
 ## 4. Database — free Turso (libSQL)
 

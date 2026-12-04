@@ -378,9 +378,18 @@ export default function NewsletterPage({
         );
       } else if (res.status === "no_stories") {
         setNotice("No stories to send right now — nothing was sent.");
+      } else if (res.status === "not_configured") {
+        // Resend is not configured on this deployment yet: the
+        // server's error names the exact Vercel step (set
+        // RESEND_API_KEY in Production and redeploy) — nothing was
+        // sent, and nothing is claimed sent.
+        setError(
+          res.error ??
+            "Resend is not configured. Set RESEND_API_KEY in the Vercel project the-bangladesh-times (Production) and redeploy.",
+        );
       } else {
-        // "failed": show the server's real reason (e.g. RESEND_API_KEY
-        // not set in Vercel) instead of a bare "not sent", so the
+        // "failed": show the server's real reason (e.g. Resend
+        // rejected the send) instead of a bare "not sent", so the
         // admin knows exactly what to fix.
         setError(
           res.error ??
@@ -388,7 +397,14 @@ export default function NewsletterPage({
         );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to send briefing.");
+      // A 401 is a dead admin session, not a send failure: say so
+      // plainly so the admin logs in again instead of retrying a
+      // send that can never go out on this session.
+      if ((err as { status?: unknown } | null)?.status === 401) {
+        setError("Your admin session has expired — please log in again.");
+      } else {
+        setError(err instanceof Error ? err.message : "Failed to send briefing.");
+      }
     } finally {
       setSending(false);
     }

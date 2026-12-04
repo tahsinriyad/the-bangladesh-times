@@ -4675,14 +4675,45 @@ export function App() {
   // page reads through the Ui context.
   const [txMap, setTxMap] = useState<Map<string, ArticleText>>(new Map());
   const txRequested = useRef<Set<string>>(new Set());
+  // Whether translations are configured on this deployment at all
+  // (OPENAI_API_KEY on the server). Unknown until the first check
+  // lands (null) — while unknown the strict English rule below
+  // still applies, so a configured deployment never flashes
+  // original-language text. When the check says not configured, no
+  // translation can ever arrive: English stops hiding untranslated
+  // stories and shows them in their original words, exactly like
+  // every other language, and no translation request is made.
+  const [translationConfigured, setTranslationConfigured] = useState<
+    boolean | null
+  >(null);
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getFeedStatus({})
+      .then((res) => {
+        if (!cancelled) setTranslationConfigured(res.translationConfigured);
+      })
+      .catch(() => {
+        /* the check failed: stay unknown and keep the strict rule */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   // A story "reads ready" in the chosen language. English is the
   // strict edition: only when it was published in English or its
-  // English translation has already arrived. In every other language
-  // a story is always ready — it shows in its original words until
-  // its translation arrives, so switching language can never empty
+  // English translation has already arrived — unless translations
+  // are not configured on this deployment at all, in which case
+  // every story is ready in its original words (nothing can ever
+  // arrive to hide behind). In every other language a story is
+  // always ready — it shows in its original words until its
+  // translation arrives, so switching language can never empty
   // the site.
   const isReady = (a: Article) =>
-    lang !== "en" || a.language === lang || txMap.has(`${lang}:${a.id}`);
+    lang !== "en" ||
+    translationConfigured === false ||
+    a.language === lang ||
+    txMap.has(`${lang}:${a.id}`);
 
   // Until a story reads ready (English edition only — see above) it
   // is not shown anywhere on the page: every rendered list below
@@ -4844,6 +4875,11 @@ export function App() {
   // (The translation map itself is declared above, with the hero, so
   // the high-visibility slots can be gated on it.)
   useEffect(() => {
+    // Translations are not configured on this deployment: there is
+    // nothing to request, and the stories already show in their
+    // original words (see isReady above) — requesting would only
+    // fail every time.
+    if (translationConfigured === false) return;
     const ordered: Article[] = [];
     const seen = new Set<number>();
     for (const a of [
@@ -4929,7 +4965,7 @@ export function App() {
         await Promise.all(chunks.slice(i, i + 3).map(runChunk));
       }
     })();
-  }, [lang, articles, headlines.data, top5.data, trending.data, photosFront.data, extraArticles, txMap]);
+  }, [lang, articles, headlines.data, top5.data, trending.data, photosFront.data, extraArticles, txMap, translationConfigured]);
 
   const uiValue = useMemo<UiValue>(
     () => ({
@@ -4959,12 +4995,15 @@ export function App() {
         // of every list before it can render, and this fallback is
         // empty text as a second line of defence — never the original
         // words in the wrong language, and no placeholder either.
+        // That strict rule does not apply when translations are not
+        // configured at all: then the original words are all there
+        // is, and the story shows in them (see isReady above).
         // In every other language the story shows in its original
         // words (almost always English) until its translation
         // arrives — a language switch must never empty the site.
         // A Bangla-script byline never prints outside the Bangla
         // edition, same as in the translated branch.
-        if (lang === "en") {
+        if (lang === "en" && translationConfigured !== false) {
           return { title: "", description: "", topic: null, author: null };
         }
         return {
@@ -4978,14 +5017,19 @@ export function App() {
         };
       },
       // English: only stories published in English or already
-      // translated into English may show. Every other language:
-      // every story shows, in its original words until translated.
+      // translated into English may show — unless translations are
+      // not configured at all, in which case every story shows in
+      // its original words. Every other language: every story
+      // shows, in its original words until translated.
       ready: (a) =>
-        lang !== "en" || a.language === lang || txMap.has(`${lang}:${a.id}`),
+        lang !== "en" ||
+        translationConfigured === false ||
+        a.language === lang ||
+        txMap.has(`${lang}:${a.id}`),
       source: (name) => sourceLabel(name, lang),
       siteMode,
     }),
-    [lang, t, txMap, siteMode],
+    [lang, t, txMap, siteMode, translationConfigured],
   );
 
   // Maintenance mode: the public site is replaced entirely by the

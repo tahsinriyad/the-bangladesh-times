@@ -292,9 +292,16 @@ export default function ShortcutsPage({
           res.error ? `${s.briefingFailed} ${res.error}` : s.briefingFailed,
         );
       }
-    } catch {
+    } catch (err) {
       setBriefingOk(false);
-      setBriefingMsg(s.briefingFailed);
+      // A 401 is a dead admin session, not a send failure: say so
+      // plainly so the admin logs in again instead of retrying a
+      // send that can never go out on this session.
+      setBriefingMsg(
+        (err as { status?: unknown } | null)?.status === 401
+          ? "Your admin session has expired — please log in again."
+          : s.briefingFailed,
+      );
     } finally {
       setSending(false);
     }

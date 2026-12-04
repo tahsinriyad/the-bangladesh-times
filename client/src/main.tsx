@@ -10,6 +10,13 @@ if (!rootEl) {
   throw new Error("missing generated space root element");
 }
 
+// A crawler that reached the prerendered page (see api/prerender.ts)
+// got its headlines as plain HTML in a #prerendered block next to
+// the app root. Once the app mounts, that block is redundant —
+// remove it so a reader who landed on the crawler page sees only
+// the live app, never a duplicated list above it.
+document.getElementById("prerendered")?.remove();
+
 // The app uses its own QueryClient now (the Muse runtime's shared
 // spaceQueryClient belonged to @hatch/space-sdk, which the client no
 // longer imports — the app invalidates its own queries after
