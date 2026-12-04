@@ -940,13 +940,13 @@ function CommentNode({
               {comment.authorName}
             </span>
             {comment.isVerified ? (
-              <span
+              <img
+                src="/verified-badge.png"
+                alt=""
                 title={strings.verified}
                 aria-label={strings.verified}
-                className="inline-flex h-4 w-4 translate-y-px items-center justify-center rounded-full bg-blue-500 text-[10px] font-bold leading-none text-white"
-              >
-                ✓
-              </span>
+                className="h-4 w-4 shrink-0 self-center"
+              />
             ) : null}
             <span className="text-xs text-[var(--dim)]">
               {timeAgo(comment.createdAt, t)}
