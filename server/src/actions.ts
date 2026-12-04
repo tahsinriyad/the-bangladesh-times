@@ -1861,6 +1861,50 @@ async function fetchMarkets(): Promise<Markets> {
 
 /* ---------------------------- morning briefing ---------------------------- */
 
+// The briefing's topic choices: the site's real sections, minus
+// "front" (the front page itself is not a topic). A subscriber picks
+// any of these in the newsletter box; an empty pick means all topics.
+const BRIEFING_TOPICS = [
+  "world",
+  "bangladesh",
+  "opinion",
+  "business",
+  "technology",
+  "sports",
+  "entertainment",
+  "health",
+  "science",
+  "bangla",
+] as const;
+type BriefingTopic = (typeof BRIEFING_TOPICS)[number];
+
+function normalizeTopics(value: unknown): BriefingTopic[] {
+  if (!Array.isArray(value)) return [];
+  const allowed = new Set<string>(BRIEFING_TOPICS);
+  const picked: BriefingTopic[] = [];
+  for (const item of value) {
+    if (typeof item === "string" && allowed.has(item)) {
+      const topic = item as BriefingTopic;
+      if (!picked.includes(topic)) picked.push(topic);
+    }
+  }
+  return picked;
+}
+
+function parseStoredTopics(stored: string | null): BriefingTopic[] {
+  if (!stored) return [];
+  try {
+    return normalizeTopics(JSON.parse(stored));
+  } catch {
+    return [];
+  }
+}
+
+// Every "Read the full story" link in the briefing goes to our own
+// reader — never to the publisher's site.
+const PORTAL_STORY_URL = (id: number) =>
+  `https://thebangladeshtimes.asf.run/?story=${id}`;
+
 // The briefing is dated by the Asia/Dhaka calendar: dateKey (YYYY-MM-DD)
 // keys the once-a-day send log, label ("Friday, 4 December 2026") dates
 // the email itself.
@@ -1914,7 +1958,10 @@ function composeBriefingBody(args: {
           : story.description;
       lines.push(summary);
     }
-    lines.push(`Read: ${story.url}`);
+    if (story.imageUrl) {
+      lines.push(`Photo: ${story.imageUrl}`);
+    }
+    lines.push(`Read: ${PORTAL_STORY_URL(story.id)}`);
     lines.push("");
   });
 
@@ -1942,6 +1989,9 @@ function composeBriefingBody(args: {
   );
   lines.push(
     "To stop these emails, open The Bangladesh Times and use Unsubscribe in the newsletter box.",
+  );
+  lines.push(
+    "To change which topics your briefing covers, open The Bangladesh Times and update your topics in the same newsletter box.",
   );
   return lines.join("\n");
 }
@@ -1980,9 +2030,12 @@ function composeBriefingHtml(args: {
           : (story.description ?? "");
       return [
         `<p style="margin:0 0 16px 0;font-family:Georgia,serif;font-size:16px;line-height:1.5;color:#1a1a1a;">`,
+        story.imageUrl
+          ? `<a href="${PORTAL_STORY_URL(story.id)}"><img src="${escapeHtml(story.imageUrl)}" alt="" style="display:block;width:100%;max-width:560px;height:auto;border:0;margin:0 0 8px 0;"></a>`
+          : "",
         `<strong>${i + 1}. ${escapeHtml(story.title)}</strong> — ${escapeHtml(story.source)}<br>`,
         summary ? `${escapeHtml(summary)}<br>` : "",
-        `<a href="${escapeHtml(story.url)}" style="color:#095220;">Read the full story</a>`,
+        `<a href="${PORTAL_STORY_URL(story.id)}" style="color:#095220;">Read the full story</a>`,
         `</p>`,
       ].join("");
     })
@@ -2016,7 +2069,7 @@ function composeBriefingHtml(args: {
     storyRows,
     factsHtml,
     `<hr style="border:0;border-top:1px solid #ddd;margin:28px 0 12px 0;">`,
-    `<p style="font-family:Georgia,serif;font-size:12px;line-height:1.5;color:#888;">You are receiving The Morning Briefing because you subscribed to The Bangladesh Times. To stop these emails, open The Bangladesh Times and use Unsubscribe in the newsletter box.</p>`,
+    `<p style="font-family:Georgia,serif;font-size:12px;line-height:1.5;color:#888;">You are receiving The Morning Briefing because you subscribed to The Bangladesh Times. To stop these emails, open The Bangladesh Times and use Unsubscribe in the newsletter box. To change which topics your briefing covers, update your topics in the same newsletter box.</p>`,
     `</div>`,
   ].join("\n");
 }
@@ -2041,6 +2094,52 @@ function runRefreshOnce(
     });
   }
   return refreshInFlight;
+}
+
+
+// The briefing's stories for one topic group: the most-read of the
+// last 24 hours inside those sections, topped up with the newest
+// stories in those sections when the day has been quiet so the email
+// is never thin. `sections` null means every topic. Returns [] when
+// the cache holds nothing in those sections at all.
+async function pickBriefingStories(
+  db: ReturnType<Ctx["db"]>,
+  sections: string[] | null,
+): Promise<ArticleRow[]> {
+  const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const recent = sections
+    ? and(
+        gte(schema.articles.publishedAt, since),
+        inArray(schema.articles.section, sections),
+      )
+    : gte(schema.articles.publishedAt, since);
+  const top = await db
+    .select()
+    .from(schema.articles)
+    .where(recent)
+    .orderBy(desc(schema.articles.views), desc(schema.articles.publishedAt))
+    .limit(8);
+  let stories = top;
+  if (stories.length < 5) {
+    const seenIds = new Set(stories.map((s) => s.id));
+    const newest = sections
+      ? await db
+          .select()
+          .from(schema.articles)
+          .where(inArray(schema.articles.section, sections))
+          .orderBy(desc(schema.articles.publishedAt))
+          .limit(12)
+      : await db
+          .select()
+          .from(schema.articles)
+          .orderBy(desc(schema.articles.publishedAt))
+          .limit(12);
+    stories = [
+      ...stories,
+      ...newest.filter((s) => !seenIds.has(s.id)),
+    ].slice(0, 8);
+  }
+  return stories;
 }
 
 
@@ -2922,7 +3021,7 @@ export const Actions = {
 
   sendMorningBriefing: defineAction({
     description:
-      "Emails The Morning Briefing — the day's most-read stories — to every newsletter subscriber from info@thebangladeshtimes.asf.run via Resend. Runs on the daily 7:00 AM Asia/Dhaka schedule and can also be triggered from the signup box. A no-op when today's briefing already went out or when nobody is subscribed.",
+      "Emails The Morning Briefing — the day's most-read stories — to every newsletter subscriber from info@thebangladeshtimes.asf.run via Resend. Each subscriber gets only the topics they picked (empty choice means every topic). Runs on the daily 7:00 AM Asia/Dhaka schedule and can also be triggered from the signup box. A no-op when today's briefing already went out or when nobody is subscribed.",
     request: z.object({}),
     response: z.object({
       status: z.enum(["sent", "already_sent", "no_subscribers"]),
@@ -2970,11 +3069,13 @@ export const Actions = {
       }
 
       const subscriberRows = await db
-        .select({ email: schema.newsletterSubscribers.email })
+        .select({
+          email: schema.newsletterSubscribers.email,
+          topics: schema.newsletterSubscribers.topics,
+        })
         .from(schema.newsletterSubscribers)
         .orderBy(schema.newsletterSubscribers.id);
-      const recipients = subscriberRows.map((r) => r.email);
-      if (recipients.length === 0) {
+      if (subscriberRows.length === 0) {
         return {
           status: "no_subscribers" as const,
           recipients: 0,
@@ -2983,33 +3084,19 @@ export const Actions = {
         };
       }
 
-      // The briefing's stories: the most-read of the last 24 hours (the
-      // Today's Top 5 ranking), topped up with the newest stories when
-      // the day has been quiet so the email is never thin.
-      const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
-      const top = await db
-        .select()
-        .from(schema.articles)
-        .where(gte(schema.articles.publishedAt, since))
-        .orderBy(desc(schema.articles.views), desc(schema.articles.publishedAt))
-        .limit(8);
-      let stories = top;
-      if (stories.length < 5) {
-        const seenIds = new Set(stories.map((s) => s.id));
-        const newest = await db
-          .select()
-          .from(schema.articles)
-          .orderBy(desc(schema.articles.publishedAt))
-          .limit(12);
-        stories = [
-          ...stories,
-          ...newest.filter((s) => !seenIds.has(s.id)),
-        ].slice(0, 8);
-      }
-      if (stories.length === 0) {
-        throw new Error(
-          "There are no stories in the cache to send yet — refresh the feed first.",
-        );
+      // Group subscribers by their topic choice: one email per group,
+      // each with only that group's topics. An empty choice (or a
+      // stored NULL from before topics existed) means every topic.
+      const groups = new Map<string, { topics: string[] | null; emails: string[] }>();
+      for (const row of subscriberRows) {
+        const picked = parseStoredTopics(row.topics);
+        const key = picked.length === 0 ? "" : picked.join(",");
+        const group = groups.get(key) ?? {
+          topics: picked.length === 0 ? null : picked,
+          emails: [],
+        };
+        group.emails.push(row.email);
+        groups.set(key, group);
       }
 
       const [weather, prayers] = await Promise.all([
@@ -3018,18 +3105,36 @@ export const Actions = {
           () => ({ cities: [] as CityPrayers[], hijriDate: null }),
         ),
       ]);
-      const body = composeBriefingBody({
-        dateLabel,
-        stories,
-        weather,
-        prayers: prayers.cities,
-      });
-      const htmlBody = composeBriefingHtml({
-        dateLabel,
-        stories,
-        weather,
-        prayers: prayers.cities,
-      });
+
+      // One composed mail per group; a group with no stories in its
+      // topics at all is skipped (an empty briefing helps nobody).
+      const mailings: { emails: string[]; body: string; htmlBody: string; storyCount: number }[] = [];
+      for (const group of groups.values()) {
+        const stories = await pickBriefingStories(db, group.topics);
+        if (stories.length === 0) continue;
+        mailings.push({
+          emails: group.emails,
+          body: composeBriefingBody({
+            dateLabel,
+            stories,
+            weather,
+            prayers: prayers.cities,
+          }),
+          htmlBody: composeBriefingHtml({
+            dateLabel,
+            stories,
+            weather,
+            prayers: prayers.cities,
+          }),
+          storyCount: stories.length,
+        });
+      }
+      if (mailings.length === 0) {
+        throw new Error(
+          "There are no stories in the cache to send yet — refresh the feed first.",
+        );
+      }
+      const totalStories = mailings.reduce((n, m) => n + m.storyCount, 0);
 
       // Claim the day BEFORE sending: the sends-log row goes in first
       // (recipients 0 = "in flight"), atomically — if this insert
@@ -3058,27 +3163,31 @@ export const Actions = {
       // The mail handler accepts at most 500 recipients per send, so
       // a list larger than that goes out in chunks — previously the
       // whole list went in one call, and past 500 subscribers the
-      // briefing would simply have failed every day.
+      // briefing would simply have failed every day. Each topic group
+      // goes out as its own mail, chunked the same way.
       let sentTotal = 0;
       let sendError: string | null = null;
-      for (let i = 0; i < recipients.length; i += 500) {
-        const chunk = recipients.slice(i, i + 500);
-        const result = await ctx.executePrivileged(
-          "sendBriefingEmail",
-          {
-            recipients: chunk,
-            subject: `The Morning Briefing — ${dateLabel}`,
-            body,
-            htmlBody,
-          },
-        );
-        if (!result.ok) {
-          sendError =
-            result.error ??
-            "The briefing email could not be sent. Please try again later.";
-          break;
+      for (const mailing of mailings) {
+        if (sendError !== null) break;
+        for (let i = 0; i < mailing.emails.length; i += 500) {
+          const chunk = mailing.emails.slice(i, i + 500);
+          const result = await ctx.executePrivileged(
+            "sendBriefingEmail",
+            {
+              recipients: chunk,
+              subject: `The Morning Briefing — ${dateLabel}`,
+              body: mailing.body,
+              htmlBody: mailing.htmlBody,
+            },
+          );
+          if (!result.ok) {
+            sendError =
+              result.error ??
+              "The briefing email could not be sent. Please try again later.";
+            break;
+          }
+          sentTotal += result.sentCount;
         }
-        sentTotal += result.sentCount;
       }
       if (sendError !== null) {
         if (sentTotal > 0) {
@@ -3093,7 +3202,7 @@ export const Actions = {
           return {
             status: "sent" as const,
             recipients: sentTotal,
-            stories: stories.length,
+            stories: totalStories,
             dateKey,
           };
         }
@@ -3112,7 +3221,7 @@ export const Actions = {
       return {
         status: "sent" as const,
         recipients: sentTotal,
-        stories: stories.length,
+        stories: totalStories,
         dateKey,
       };
     },
@@ -3120,7 +3229,64 @@ export const Actions = {
 
   subscribeNewsletter: defineAction({
     description:
-      "Adds a reader's email to the newsletter list; reports whether the address was already on it.",
+      "Adds a reader's email to the newsletter list, with their chosen briefing topics (empty means every topic); reports whether the address was already on it. Subscribing again with new topics updates the stored choice.",
+    request: z.object({
+      email: z
+        .string()
+        .trim()
+        .min(3, "Please enter your email address.")
+        .max(254)
+        .email("Please enter a valid email address."),
+      topics: z.array(z.string()).max(10).default([]),
+    }),
+    response: z.object({
+      ok: z.literal(true),
+      alreadySubscribed: z.boolean(),
+      topics: z.array(z.string()),
+    }),
+    async handler(
+      ctx,
+      args,
+    ): Promise<{ ok: true; alreadySubscribed: boolean; topics: string[] }> {
+      const db = ctx.db();
+      const email = args.email.toLowerCase();
+      const topics = normalizeTopics(args.topics);
+      const existing = await db
+        .select({ id: schema.newsletterSubscribers.id })
+        .from(schema.newsletterSubscribers)
+        .where(eq(schema.newsletterSubscribers.email, email))
+        .limit(1);
+      if (existing[0]) {
+        // Re-subscribing is how a reader changes their topics: keep
+        // the stored choice unless a new one came with the request.
+        if (args.topics.length > 0) {
+          await db
+            .update(schema.newsletterSubscribers)
+            .set({ topics: JSON.stringify(topics) })
+            .where(eq(schema.newsletterSubscribers.email, email));
+        }
+        const stored = await db
+          .select({ topics: schema.newsletterSubscribers.topics })
+          .from(schema.newsletterSubscribers)
+          .where(eq(schema.newsletterSubscribers.email, email))
+          .limit(1);
+        return {
+          ok: true,
+          alreadySubscribed: true,
+          topics: parseStoredTopics(stored[0]?.topics ?? null),
+        };
+      }
+      await db.insert(schema.newsletterSubscribers).values({
+        email,
+        topics: topics.length > 0 ? JSON.stringify(topics) : null,
+      });
+      return { ok: true, alreadySubscribed: false, topics };
+    },
+  }),
+
+  getNewsletterPreferences: defineAction({
+    description:
+      "Reports whether an email is on the newsletter list and which briefing topics it chose (an empty list means every topic).",
     request: z.object({
       email: z
         .string()
@@ -3130,26 +3296,59 @@ export const Actions = {
         .email("Please enter a valid email address."),
     }),
     response: z.object({
-      ok: z.literal(true),
-      alreadySubscribed: z.boolean(),
+      subscribed: z.boolean(),
+      topics: z.array(z.string()),
     }),
-    async handler(
-      ctx,
-      args,
-    ): Promise<{ ok: true; alreadySubscribed: boolean }> {
+    async handler(ctx, args) {
       const db = ctx.db();
       const email = args.email.toLowerCase();
+      const rows = await db
+        .select({ topics: schema.newsletterSubscribers.topics })
+        .from(schema.newsletterSubscribers)
+        .where(eq(schema.newsletterSubscribers.email, email))
+        .limit(1);
+      if (!rows[0]) return { subscribed: false, topics: [] as string[] };
+      return {
+        subscribed: true,
+        topics: parseStoredTopics(rows[0].topics),
+      };
+    },
+  }),
+
+  updateNewsletterTopics: defineAction({
+    description:
+      "Changes which topics a subscriber's Morning Briefing covers (empty means every topic). The address must already be on the list.",
+    request: z.object({
+      email: z
+        .string()
+        .trim()
+        .min(3, "Please enter your email address.")
+        .max(254)
+        .email("Please enter a valid email address."),
+      topics: z.array(z.string()).max(10).default([]),
+    }),
+    response: z.object({
+      ok: z.literal(true),
+      updated: z.boolean(),
+      topics: z.array(z.string()),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const email = args.email.toLowerCase();
+      const topics = normalizeTopics(args.topics);
       const existing = await db
         .select({ id: schema.newsletterSubscribers.id })
         .from(schema.newsletterSubscribers)
         .where(eq(schema.newsletterSubscribers.email, email))
         .limit(1);
-      if (existing[0]) return { ok: true, alreadySubscribed: true };
+      if (!existing[0]) {
+        return { ok: true as const, updated: false, topics: [] as string[] };
+      }
       await db
-        .insert(schema.newsletterSubscribers)
-        .values({ email })
-        .onConflictDoNothing();
-      return { ok: true, alreadySubscribed: false };
+        .update(schema.newsletterSubscribers)
+        .set({ topics: topics.length > 0 ? JSON.stringify(topics) : null })
+        .where(eq(schema.newsletterSubscribers.email, email));
+      return { ok: true as const, updated: true, topics };
     },
   }),
 

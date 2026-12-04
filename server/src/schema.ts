@@ -76,6 +76,10 @@ export const feedState = sqliteTable("feed_state", {
 export const newsletterSubscribers = sqliteTable("newsletter_subscribers", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   email: text("email").notNull().unique(),
+  // JSON array of section slugs the reader wants in The Morning
+  // Briefing (e.g. ["world","sports"]). NULL or empty means every
+  // topic — the original behaviour, kept for existing subscribers.
+  topics: text("topics"),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
