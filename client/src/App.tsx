@@ -145,6 +145,17 @@ function initialPage(): PageKey | null {
 function initialStoryId(): number | null {
   const raw = INITIAL_PARAMS.get("story");
   if (!raw) return null;
+  // Original articles share ?story=original-<id> links (sitemap,
+  // article URLs) with the numeric offset id the lists carry
+  // (real id + 1,000,000,000): both spellings resolve to the same
+  // public id, so a shared original link opens the right story
+  // instead of landing on nothing.
+  if (raw.startsWith("original-")) {
+    const id = Number(raw.slice("original-".length));
+    return Number.isInteger(id) && id > 0
+      ? id + 1_000_000_000
+      : null;
+  }
   const id = Number(raw);
   return Number.isInteger(id) && id > 0 ? id : null;
 }

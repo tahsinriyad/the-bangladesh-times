@@ -127,7 +127,10 @@ const siteSettingsInput = z.object({
   contactAddress: z.string().max(1000).optional(),
   ga4Id: z.string().max(100).optional(),
   maintenanceMode: z.boolean().optional(),
-  maintenanceMessage: z.string().max(500).optional(),
+  // Nullable: adminGetSettings returns null when no message is set,
+  // so a get → save round-trip sends null — flattenSettings coerces
+  // that to "" instead of writing null into a NOT NULL column.
+  maintenanceMessage: z.string().max(500).nullable().optional(),
   siteMode: z.enum(["normal", "maintenance", "under_attack", "freeze"]).optional(),
 });
 
@@ -183,6 +186,17 @@ function structuredSettings(flat: Record<string, string>): SiteSettingsOut {
   if (flat["social_twitter"]) socialLinks["x"] = flat["social_twitter"];
   if (flat["social_youtube"]) socialLinks["youtube"] = flat["social_youtube"];
   if (flat["social_instagram"]) socialLinks["instagram"] = flat["social_instagram"];
+  // Single source of truth: site_mode. maintenanceMode is derived
+  // from it (true exactly when the mode is "maintenance") and the
+  // flat keys echo the same pair — reading the legacy
+  // maintenance_mode flag directly let the two disagree whenever a
+  // write left the pair out of sync (a stale Settings save could
+  // show maintenance ON while the mode was Under Attack, or turn
+  // maintenance OFF by saving a stale "normal" mode over it).
+  const mode = parseSiteMode(
+    flat["site_mode"] ??
+      (flat["maintenance_mode"] === "1" ? "maintenance" : null),
+  );
   return {
     siteName: pick("site_name"),
     logoUrl: pick("logo_url"),
@@ -192,12 +206,9 @@ function structuredSettings(flat: Record<string, string>): SiteSettingsOut {
     contactPhone: pick("contact_phone"),
     contactAddress: pick("contact_address"),
     ga4Id: pick("ga4_id"),
-    maintenanceMode: flat["maintenance_mode"] === "1",
+    maintenanceMode: mode === "maintenance",
     maintenanceMessage: flat["maintenance_message"] ?? null,
-    siteMode: parseSiteMode(
-      flat["site_mode"] ??
-        (flat["maintenance_mode"] === "1" ? "maintenance" : null),
-    ),
+    siteMode: mode,
     seoTitle: pick("seo_default_title"),
     seoDescription: pick("seo_default_description"),
     seoOgImage: pick("seo_og_image"),
@@ -212,16 +223,20 @@ function structuredSettings(flat: Record<string, string>): SiteSettingsOut {
     contact_phone: pick("contact_phone"),
     contact_address: pick("contact_address"),
     ga4_id: pick("ga4_id"),
-    maintenance_mode: pick("maintenance_mode"),
+    maintenance_mode: mode === "maintenance" ? "1" : "0",
     maintenance_message: pick("maintenance_message"),
-    site_mode: pick("site_mode"),
+    site_mode: mode,
     seo_default_title: pick("seo_default_title"),
     seo_default_description: pick("seo_default_description"),
     seo_og_image: pick("seo_og_image"),
   };
 }
 
-/** Translates a structured settings object to flat stored keys. */
+/** Translates a structured settings object to flat stored keys.
+ *  site_mode is the single source of truth: an explicit siteMode
+ *  always wins and sets maintenance_mode from itself, and a lone
+ *  maintenanceMode boolean maps onto a mode too — so no save can
+ *  leave the pair disagreeing, whatever the caller sent. */
 function flattenSettings(
   input: z.infer<typeof siteSettingsInput>,
 ): Record<string, string> {
@@ -249,15 +264,17 @@ function flattenSettings(
     out["contact_address"] = input.contactAddress;
   }
   if (input.ga4Id !== undefined) out["ga4_id"] = input.ga4Id;
-  if (input.maintenanceMode !== undefined) {
-    out["maintenance_mode"] = input.maintenanceMode ? "1" : "0";
-  }
   if (input.siteMode !== undefined) {
     out["site_mode"] = input.siteMode;
     out["maintenance_mode"] = input.siteMode === "maintenance" ? "1" : "0";
+  } else if (input.maintenanceMode !== undefined) {
+    out["site_mode"] = input.maintenanceMode ? "maintenance" : "normal";
+    out["maintenance_mode"] = input.maintenanceMode ? "1" : "0";
   }
   if (input.maintenanceMessage !== undefined) {
-    out["maintenance_message"] = input.maintenanceMessage;
+    // Null means "no message" (that is what the read side returns);
+    // writing null would fail the NOT NULL value column, so store "".
+    out["maintenance_message"] = input.maintenanceMessage ?? "";
   }
   return out;
 }
@@ -1299,10 +1316,10 @@ export const opsAdminActions = {
 
   adminSendBriefingNow: definePortalAction({
     description:
-      "Sends The Morning Briefing to all newsletter subscribers right now, composed from the current top stories with the site logo, story images and own-site reader links. This is an explicit admin send: it sends once per call even when the daily briefing already went out, but it only logs a row in briefing_sends when it is the day's first send.",
+      "Sends The Morning Briefing to all newsletter subscribers right now, composed from the current top stories with the site logo, story images and own-site reader links. This is an explicit admin send: it sends once per call even when the daily briefing already went out, but it only logs a row in briefing_sends when it is the day's first send. When RESEND_API_KEY is not set on this deployment the send is reported as not_configured with the exact Vercel step to fix it — never as sent.",
     request: z.object({ ...tokenField }),
     response: z.object({
-      status: z.enum(["sent", "partial", "failed", "no_subscribers", "no_stories"]),
+      status: z.enum(["sent", "partial", "failed", "no_subscribers", "no_stories", "not_configured"]),
       recipients: z.number(),
       stories: z.number(),
       dateKey: z.string(),
@@ -1445,6 +1462,31 @@ export const opsAdminActions = {
       ].join("\n");
 
       const emails = subscriberRows.map((r) => r.email);
+      const todayRows = await db
+        .select()
+        .from(schema.briefingSends)
+        .where(eq(schema.briefingSends.dateKey, dateKey))
+        .limit(1);
+      const alreadyLogged = todayRows.length > 0;
+      // Resend is not configured on this deployment yet: report
+      // not_configured with the exact fix instead of attempting a
+      // send that cannot go out (and never log it as sent). The
+      // same send works unchanged once RESEND_API_KEY lands in
+      // Vercel — nothing else about this action is gated on the key.
+      if (!process.env.RESEND_API_KEY?.trim()) {
+        return {
+          status: "not_configured" as const,
+          recipients: 0,
+          stories: stories.length,
+          dateKey,
+          loggedToday: alreadyLogged,
+          error:
+            "Resend is not configured for this deployment — set " +
+            "RESEND_API_KEY in the Vercel project the-bangladesh-times " +
+            "(Production) and redeploy. Nothing was sent.",
+          sent: false,
+        };
+      }
       let sentTotal = 0;
       let sendError: string | null = null;
       for (let i = 0; i < emails.length; i += 500) {
@@ -1468,13 +1510,6 @@ export const opsAdminActions = {
           break;
         }
       }
-
-      const todayRows = await db
-        .select()
-        .from(schema.briefingSends)
-        .where(eq(schema.briefingSends.dateKey, dateKey))
-        .limit(1);
-      const alreadyLogged = todayRows.length > 0;
 
       if (sendError !== null && sentTotal === 0) {
         return {
@@ -2068,10 +2103,13 @@ export const opsAdminActions = {
       "Saves admin-controlled site settings. Accepts the Settings page's structured object (siteName, socialLinks, maintenanceMode boolean, ...) or a flat key/value record; both are stored under the flat keys. Unknown flat keys are rejected with their names; maintenance_mode must be \"1\" or \"0\".",
     request: z.object({
       ...tokenField,
-      settings: z.union([
-        siteSettingsInput,
-        z.record(z.string(), z.union([z.string().max(5000), z.boolean()])),
-      ]),
+      // A single open record: the handler decides whether the payload
+      // is the Settings page's structured object or a flat key/value
+      // record. (A z.union([siteSettingsInput, z.record(...)]) cannot
+      // do this job: the object variant is non-strict and all-optional,
+      // so it matches every object first and silently strips the flat
+      // snake_case keys — flat saves arrived as {} and stored nothing.)
+      settings: z.record(z.string(), z.unknown()),
     }),
     response: z.object({
       settings: siteSettingsResponse,
@@ -2089,9 +2127,19 @@ export const opsAdminActions = {
           "maintenanceMode" in args.settings ||
           "siteMode" in args.settings)
       ) {
-        flat = flattenSettings(
-          args.settings as z.infer<typeof siteSettingsInput>,
-        );
+        // The request schema is an open record (it must not strip the
+        // flat keys), so validate the structured shape here — a wrong
+        // type used to be a 400 from the union, and must still be one
+        // instead of reaching setSetting as null or an object.
+        const parsed = siteSettingsInput.safeParse(args.settings);
+        if (!parsed.success) {
+          throw new Error(
+            `Invalid settings: ${parsed.error.issues
+              .map((i) => `${i.path.join(".")}: ${i.message}`)
+              .join("; ")}.`,
+          );
+        }
+        flat = flattenSettings(parsed.data);
       } else {
         const record = args.settings as Record<string, string | boolean>;
         const unknown = Object.keys(record).filter(
@@ -2116,9 +2164,6 @@ export const opsAdminActions = {
               );
             }
             flat[key] = value;
-            // Keep the legacy maintenance flag in sync with the mode.
-            flat["maintenance_mode"] =
-              value === "maintenance" ? "1" : "0";
           } else if (key === "maintenance_mode") {
             if (value !== "1" && value !== "0" && value !== true && value !== false) {
               throw new Error('maintenance_mode must be "1" (on) or "0" (off).');
@@ -2126,9 +2171,25 @@ export const opsAdminActions = {
             flat[key] = value === true || value === "1" ? "1" : "0";
           } else if (typeof value === "boolean") {
             throw new Error(`Setting "${key}" must be a string.`);
+          } else if (typeof value !== "string") {
+            throw new Error(`Setting "${key}" must be a string.`);
           } else {
             flat[key] = value;
           }
+        }
+        // Reconcile the pair regardless of the payload's key order:
+        // site_mode is the single source of truth and the legacy
+        // flag always follows it; a lone maintenance_mode maps onto
+        // a mode the same way. Without this, a payload carrying both
+        // keys stored whichever came last and could leave the site
+        // in "under_attack" with maintenance_mode "1" (or the
+        // reverse) — the exact conflict the two controls showed.
+        if (flat["site_mode"] !== undefined) {
+          flat["maintenance_mode"] =
+            flat["site_mode"] === "maintenance" ? "1" : "0";
+        } else if (flat["maintenance_mode"] !== undefined) {
+          flat["site_mode"] =
+            flat["maintenance_mode"] === "1" ? "maintenance" : "normal";
         }
       }
       for (const [key, value] of Object.entries(flat)) {
@@ -2269,7 +2330,7 @@ export const opsAdminActions = {
 
   adminBackup: definePortalAction({
     description:
-      "Exports the admin data as one JSON document (format tbt-admin-backup v1). Password hashes, TOTP secrets, recovery codes and session token hashes are excluded. The export is returned as a JSON string for download; no file is written to disk.",
+      "Exports the portal data as one JSON document (format tbt-admin-backup v1): every restorable table — original articles, categories, tags, pages, menus, media, ads, settings, the RSS story cache, bookmarks, reading history, feed state, translations, bodies, overrides, revisions, assignments, notes, comments, contacts, subscribers, briefing log and push data — so a restore of this file is complete and lossless. Password hashes, TOTP secrets, recovery codes, session token hashes and audit/login history are never exported (they cannot be restored). The export is returned as a JSON string for download; no file is written to disk.",
     request: z.object({ ...tokenField }),
     response: z.object({
       exportedAt: z.string(),
@@ -2281,38 +2342,23 @@ export const opsAdminActions = {
       const { user: actor } = await requireAdmin(ctx, args.token, "backup.*");
       const db = ctx.db();
       const tables: Record<string, unknown[]> = {};
-      tables["admin_users"] = (
-        await db.select().from(schema.adminUsers)
-      ).map((r) => ({
-        id: r.id,
-        email: r.email,
-        username: r.username,
-        name: r.name,
-        role: r.role,
-        permissions: r.permissions,
-        totpEnabled: r.totpEnabled,
-        suspended: r.suspended,
-        lastLoginAt: r.lastLoginAt,
-        createdAt: r.createdAt,
-        updatedAt: r.updatedAt,
-      }));
-      tables["admin_sessions"] = (
-        await db.select().from(schema.adminSessions)
-      ).map((r) => ({
-        id: r.id,
-        userId: r.userId,
-        userAgent: r.userAgent,
-        ip: r.ip,
-        createdAt: r.createdAt,
-        lastSeenAt: r.lastSeenAt,
-        expiresAt: r.expiresAt,
-      }));
-      tables["admin_login_history"] = await db
+      // The export holds exactly the tables adminRestore accepts:
+      // exporting a table that cannot be restored made every backup
+      // unrestorable (the restore rejected the file for containing
+      // it). Admin users, sessions, login history and audit logs are
+      // deliberately absent — they carry secrets and audit trails
+      // that must never be re-imported.
+      tables["articles"] = await db.select().from(schema.articles);
+      tables["bookmarks"] = await db.select().from(schema.bookmarks);
+      tables["read_history"] = await db.select().from(schema.readHistory);
+      tables["feed_state"] = await db.select().from(schema.feedState);
+      tables["feed_status"] = await db.select().from(schema.feedStatus);
+      tables["article_bodies"] = await db
         .select()
-        .from(schema.adminLoginHistory);
-      tables["admin_audit_logs"] = await db
+        .from(schema.articleBodies);
+      tables["article_translations"] = await db
         .select()
-        .from(schema.adminAuditLogs);
+        .from(schema.articleTranslations);
       tables["original_articles"] = await db
         .select()
         .from(schema.originalArticles);
@@ -2383,7 +2429,7 @@ export const opsAdminActions = {
 
   adminRestore: definePortalAction({
     description:
-      "Restores a tbt-admin-backup v1 JSON export. Only original articles, categories, tags, pages, menus, media, ads and settings are imported; any other table in the file is rejected. Rows are upserted by their unique key (slug / name / key); explicit ids are never reused, so a restore can never overwrite an unrelated row.",
+      "Restores a tbt-admin-backup v1 JSON export. Every table adminBackup exports is imported, losslessly: rows are upserted by their unique key (slug / name / key / URL) and every field is restored — original articles keep their original status (published stays published) and their featured/breaking flags, categories keep their Bangla names and parents, menus keep their location, media keep their folders, ads keep their placement fields and counters, and tag links, revisions, overrides, bodies, translations, bookmarks, history, comments, assignments, notes, contacts, subscribers, briefing log and push data all come back. Explicit ids are never reused, so a restore can never overwrite an unrelated row; backup ids are remapped to the live rows they land on, so links between tables survive. Admin users, sessions, login history and audit logs are never imported (they carry secrets and audit trails) — a backup containing them has those tables skipped and listed, not rejected, so backups exported before this fix still restore. A file with a table that is neither restorable nor one of those known tables is rejected.",
     request: z.object({
       ...tokenField,
       // The Backup page sends the parsed JSON object; a raw string
@@ -2425,16 +2471,27 @@ export const opsAdminActions = {
         );
       }
       const rejected = Object.keys(backup.tables).filter(
-        (t) => !(RESTORABLE_TABLES as readonly string[]).includes(t),
+        (t) =>
+          !(RESTORABLE_TABLES as readonly string[]).includes(t) &&
+          !(NEVER_RESTORABLE_TABLES as readonly string[]).includes(t),
       );
       if (rejected.length > 0) {
         throw new Error(
           `This backup contains tables that cannot be restored: ${rejected.join(", ")}. Only ${RESTORABLE_TABLES.join(", ")} can be imported.`,
         );
       }
+      // Tables that are never imported (admin users, sessions, login
+      // history, audit logs — secrets and audit trails) are skipped
+      // and listed, not rejected: backups exported before this fix
+      // contain them, and the file must still restore. Their rows are
+      // never read past this point, so no secret can leak in.
+      const skipped: string[] = Object.keys(backup.tables)
+        .filter((t) =>
+          (NEVER_RESTORABLE_TABLES as readonly string[]).includes(t),
+        )
+        .map((t) => `${t}: never imported (accounts, sessions or audit data) — skipped`);
       const db = ctx.db();
       const imported: Record<string, number> = {};
-      const skipped: string[] = [];
       const bump = (table: string) => {
         imported[table] = (imported[table] ?? 0) + 1;
       };
@@ -2454,6 +2511,15 @@ export const opsAdminActions = {
         ),
       );
 
+      // Backup ids are never reused: every table below remaps the
+      // backup's ids to the live rows its rows land on, so links
+      // between tables (tag links, revisions, overrides, bodies,
+      // comments, ...) survive the restore.
+      const backupArticleIdToLiveId = new Map<number, number>();
+      const backupTagIdToLiveId = new Map<number, number>();
+      const backupCategoryIdToLiveId = new Map<number, number>();
+      const backupCommentIdToLiveId = new Map<number, number>();
+
       // Original articles, upserted by slug. linkedId is resolved in
       // a second pass: the backup's ids are never reused, so a link
       // only survives when the target was imported in this same run.
@@ -2469,6 +2535,11 @@ export const opsAdminActions = {
         const v = row.data;
         const authorId =
           v.authorId !== null && adminIds.has(v.authorId) ? v.authorId : null;
+        // The status comes back exactly as backed up — published
+        // stays published, scheduled stays scheduled, trashed stays
+        // trashed — and the editorial flags come back with it. The
+        // old restore dropped featured/breaking (and defaulted the
+        // status to draft whenever the row failed validation).
         const values = {
           title: v.title,
           summary: v.summary ?? "",
@@ -2481,11 +2552,14 @@ export const opsAdminActions = {
           imageUrl: v.imageUrl ?? null,
           seoTitle: v.seoTitle ?? null,
           seoDescription: v.seoDescription ?? null,
+          featured: v.featured ?? 0,
+          breaking: v.breaking ?? 0,
           scheduledAt: toDate(v.scheduledAt),
           publishedAt: toDate(v.publishedAt),
           views: v.views ?? 0,
           updatedAt: new Date(),
         };
+        const createdAt = toDate(v.createdAt);
         const existing = await db
           .select({ id: schema.originalArticles.id })
           .from(schema.originalArticles)
@@ -2501,7 +2575,11 @@ export const opsAdminActions = {
         } else {
           const inserted = await db
             .insert(schema.originalArticles)
-            .values({ ...values, slug: v.slug })
+            .values({
+              ...values,
+              slug: v.slug,
+              ...(createdAt ? { createdAt } : {}),
+            })
             .returning({ id: schema.originalArticles.id });
           const created = inserted[0];
           if (!created) {
@@ -2525,6 +2603,72 @@ export const opsAdminActions = {
           .where(eq(schema.originalArticles.id, link.liveId));
       }
 
+      // RSS story cache, upserted by URL (the cache is keyed on it).
+      // Restoring the cache is what lets overrides, bodies,
+      // translations, bookmarks and history below remap onto the
+      // right stories instead of being dropped; a story that aged
+      // out of the live cache comes back too. The cache rebuilds
+      // from feeds on its own, so a row that fails validation here
+      // is skipped, never fatal.
+      for (const raw of backup.tables["articles"] ?? []) {
+        const row = rssArticleRowSchema.safeParse(raw);
+        if (!row.success) {
+          skipped.push(`articles: invalid row (url ${toStr(raw["url"]) ?? "?"})`);
+          continue;
+        }
+        const v = row.data;
+        const publishedAt = toDate(v.publishedAt);
+        const fetchedAt = toDate(v.fetchedAt);
+        if (!publishedAt) {
+          skipped.push(`articles: invalid row (url ${v.url} — no published_at)`);
+          continue;
+        }
+        const values = {
+          title: v.title,
+          description: v.description ?? "",
+          source: v.source,
+          section: v.section,
+          language: v.language ?? "en",
+          author: v.author ?? null,
+          imageUrl: v.imageUrl ?? null,
+          topic: v.topic ?? null,
+          views: v.views ?? 0,
+          publishedAt,
+          fetchedAt: fetchedAt ?? new Date(),
+        };
+        const existing = await db
+          .select({ id: schema.articles.id })
+          .from(schema.articles)
+          .where(eq(schema.articles.url, v.url))
+          .limit(1);
+        let liveId: number;
+        if (existing[0]) {
+          liveId = existing[0].id;
+          await db
+            .update(schema.articles)
+            .set(values)
+            .where(eq(schema.articles.id, liveId));
+        } else {
+          const inserted = await db
+            .insert(schema.articles)
+            .values({ ...values, url: v.url })
+            .returning({ id: schema.articles.id });
+          const created = inserted[0];
+          if (!created) {
+            skipped.push(`articles: could not import url ${v.url}`);
+            continue;
+          }
+          liveId = created.id;
+        }
+        if (v.id !== null) backupArticleIdToLiveId.set(v.id, liveId);
+        bump("articles");
+      }
+
+      // Categories, upserted by slug. parentId is a backup id, so it
+      // is resolved in a second pass against the map built here — the
+      // old restore stored the backup id verbatim, which could point
+      // at a different live category (or none).
+      const pendingParents: { liveId: number; backupParentId: number | null }[] = [];
       for (const raw of backup.tables["categories"] ?? []) {
         const row = categoryRowSchema.safeParse(raw);
         if (!row.success) {
@@ -2540,20 +2684,53 @@ export const opsAdminActions = {
         const values = {
           name: v.name,
           description: v.description ?? null,
-          parentId: v.parentId ?? null,
+          nameBn: v.nameBn ?? null,
           sortOrder: v.sortOrder ?? 0,
         };
+        let liveId: number;
         if (existing[0]) {
+          liveId = existing[0].id;
+          // Parent is set in the second pass below; leaving it out
+          // here keeps the live row's parent until then.
           await db
             .update(schema.categories)
             .set(values)
-            .where(eq(schema.categories.id, existing[0].id));
+            .where(eq(schema.categories.id, liveId));
         } else {
-          await db
+          const inserted = await db
             .insert(schema.categories)
-            .values({ ...values, slug: v.slug });
+            .values({ ...values, slug: v.slug, parentId: null })
+            .returning({ id: schema.categories.id });
+          const created = inserted[0];
+          if (!created) {
+            skipped.push(`categories: could not import slug ${v.slug}`);
+            continue;
+          }
+          liveId = created.id;
         }
+        if (v.id !== null) backupCategoryIdToLiveId.set(v.id, liveId);
+        pendingParents.push({ liveId, backupParentId: v.parentId ?? null });
         bump("categories");
+      }
+      for (const link of pendingParents) {
+        if (link.backupParentId === null) {
+          await db
+            .update(schema.categories)
+            .set({ parentId: null })
+            .where(eq(schema.categories.id, link.liveId));
+          continue;
+        }
+        const target = backupCategoryIdToLiveId.get(link.backupParentId);
+        if (target === undefined) {
+          skipped.push(
+            `categories: parent ${link.backupParentId} not found for category ${link.liveId} — parent left unchanged`,
+          );
+          continue;
+        }
+        await db
+          .update(schema.categories)
+          .set({ parentId: target })
+          .where(eq(schema.categories.id, link.liveId));
       }
 
       for (const raw of backup.tables["tags"] ?? []) {
@@ -2568,15 +2745,51 @@ export const opsAdminActions = {
           .from(schema.tags)
           .where(eq(schema.tags.slug, v.slug))
           .limit(1);
+        let liveId: number;
         if (existing[0]) {
+          liveId = existing[0].id;
           await db
             .update(schema.tags)
             .set({ name: v.name })
-            .where(eq(schema.tags.id, existing[0].id));
+            .where(eq(schema.tags.id, liveId));
         } else {
-          await db.insert(schema.tags).values({ name: v.name, slug: v.slug });
+          const inserted = await db
+            .insert(schema.tags)
+            .values({ name: v.name, slug: v.slug })
+            .returning({ id: schema.tags.id });
+          const created = inserted[0];
+          if (!created) {
+            skipped.push(`tags: could not import slug ${v.slug}`);
+            continue;
+          }
+          liveId = created.id;
         }
+        if (v.id !== null) backupTagIdToLiveId.set(v.id, liveId);
         bump("tags");
+      }
+
+      // Original↔tag links. The old restore never imported this
+      // table at all, so every restored article lost its tags.
+      for (const raw of backup.tables["original_article_tags"] ?? []) {
+        const row = originalArticleTagRowSchema.safeParse(raw);
+        if (!row.success) {
+          skipped.push(`original_article_tags: invalid row`);
+          continue;
+        }
+        const v = row.data;
+        const liveArticle = backupIdToLiveId.get(v.articleId);
+        const liveTag = backupTagIdToLiveId.get(v.tagId);
+        if (liveArticle === undefined || liveTag === undefined) {
+          skipped.push(
+            `original_article_tags: article ${v.articleId} or tag ${v.tagId} not restored — link skipped`,
+          );
+          continue;
+        }
+        await db
+          .insert(schema.originalArticleTags)
+          .values({ articleId: liveArticle, tagId: liveTag })
+          .onConflictDoNothing();
+        bump("original_article_tags");
       }
 
       for (const raw of backup.tables["site_pages"] ?? []) {
@@ -2627,12 +2840,20 @@ export const opsAdminActions = {
         if (existing[0]) {
           await db
             .update(schema.menus)
-            .set({ items: itemsJson, updatedAt: new Date() })
+            .set({
+              items: itemsJson,
+              location: v.location ?? "header",
+              updatedAt: new Date(),
+            })
             .where(eq(schema.menus.id, existing[0].id));
         } else {
           await db
             .insert(schema.menus)
-            .values({ name: v.name, items: itemsJson });
+            .values({
+              name: v.name,
+              location: v.location ?? "header",
+              items: itemsJson,
+            });
         }
         bump("menus");
       }
@@ -2654,6 +2875,13 @@ export const opsAdminActions = {
           mimeType: v.mimeType ?? null,
           size: v.size ?? null,
           altText: v.altText ?? null,
+          folder: v.folder ?? null,
+          uploadedBy:
+            v.uploadedBy !== null &&
+            v.uploadedBy !== undefined &&
+            adminIds.has(v.uploadedBy)
+              ? v.uploadedBy
+              : null,
         };
         if (existing[0]) {
           await db
@@ -2685,6 +2913,12 @@ export const opsAdminActions = {
         const values = {
           code: v.code ?? "",
           active: v.active === false ? 0 : 1,
+          imageUrl: v.imageUrl ?? null,
+          targetUrl: v.targetUrl ?? null,
+          startsAt: toDate(v.startsAt),
+          endsAt: toDate(v.endsAt),
+          impressions: v.impressions ?? 0,
+          clicks: v.clicks ?? 0,
           updatedAt: new Date(),
         };
         if (existing[0]) {
@@ -2698,6 +2932,12 @@ export const opsAdminActions = {
             slot: v.slot,
             code: values.code,
             active: values.active,
+            imageUrl: values.imageUrl,
+            targetUrl: values.targetUrl,
+            startsAt: values.startsAt,
+            endsAt: values.endsAt,
+            impressions: values.impressions,
+            clicks: values.clicks,
           });
         }
         bump("ads");
@@ -2724,6 +2964,622 @@ export const opsAdminActions = {
         bump("admin_settings");
       }
 
+      // Full-text bodies fetched from publisher pages (one row per
+      // article and language). The backup's article ids are remapped
+      // to the live rows; a body whose story was not restored is
+      // skipped with a note.
+      for (const raw of backup.tables["article_bodies"] ?? []) {
+        const row = articleBodyRowSchema.safeParse(raw);
+        if (!row.success) {
+          skipped.push(`article_bodies: invalid row`);
+          continue;
+        }
+        const v = row.data;
+        const liveArticle = backupArticleIdToLiveId.get(v.articleId);
+        if (liveArticle === undefined) {
+          skipped.push(
+            `article_bodies: article ${v.articleId} not restored — body skipped`,
+          );
+          continue;
+        }
+        const fetchedAt = toDate(v.fetchedAt);
+        await db
+          .insert(schema.articleBodies)
+          .values({
+            articleId: liveArticle,
+            lang: v.lang,
+            paragraphs: v.paragraphs ?? "[]",
+            status: v.status ?? "ok",
+            fetchedAt: fetchedAt ?? new Date(),
+          })
+          .onConflictDoUpdate({
+            target: [
+              schema.articleBodies.articleId,
+              schema.articleBodies.lang,
+            ],
+            set: {
+              paragraphs: v.paragraphs ?? "[]",
+              status: v.status ?? "ok",
+              fetchedAt: fetchedAt ?? new Date(),
+            },
+          });
+        bump("article_bodies");
+      }
+
+      for (const raw of backup.tables["article_translations"] ?? []) {
+        const row = articleTranslationRowSchema.safeParse(raw);
+        if (!row.success) {
+          skipped.push(`article_translations: invalid row`);
+          continue;
+        }
+        const v = row.data;
+        const liveArticle = backupArticleIdToLiveId.get(v.articleId);
+        if (liveArticle === undefined) {
+          skipped.push(
+            `article_translations: article ${v.articleId} not restored — translation skipped`,
+          );
+          continue;
+        }
+        await db
+          .insert(schema.articleTranslations)
+          .values({
+            articleId: liveArticle,
+            lang: v.lang,
+            title: v.title,
+            description: v.description ?? "",
+            topic: v.topic ?? null,
+          })
+          .onConflictDoUpdate({
+            target: [
+              schema.articleTranslations.articleId,
+              schema.articleTranslations.lang,
+            ],
+            set: {
+              title: v.title,
+              description: v.description ?? "",
+              topic: v.topic ?? null,
+            },
+          });
+        bump("article_translations");
+      }
+
+      // Per-story admin flags (hidden / featured / breaking /
+      // archived). The old restore never imported these, so a
+      // restored story lost its flags — a hidden story came back
+      // visible, a breaking story lost its banner.
+      for (const raw of backup.tables["article_overrides"] ?? []) {
+        const row = articleOverrideRowSchema.safeParse(raw);
+        if (!row.success) {
+          skipped.push(`article_overrides: invalid row`);
+          continue;
+        }
+        const v = row.data;
+        const liveArticle = backupArticleIdToLiveId.get(v.articleId);
+        if (liveArticle === undefined) {
+          skipped.push(
+            `article_overrides: article ${v.articleId} not restored — flags skipped`,
+          );
+          continue;
+        }
+        await db
+          .insert(schema.articleOverrides)
+          .values({
+            articleId: liveArticle,
+            hidden: v.hidden ?? 0,
+            featured: v.featured ?? 0,
+            breaking: v.breaking ?? 0,
+            archived: v.archived ?? 0,
+            updatedBy:
+              v.updatedBy !== null &&
+              v.updatedBy !== undefined &&
+              adminIds.has(v.updatedBy)
+                ? v.updatedBy
+                : null,
+          })
+          .onConflictDoUpdate({
+            target: schema.articleOverrides.articleId,
+            set: {
+              hidden: v.hidden ?? 0,
+              featured: v.featured ?? 0,
+              breaking: v.breaking ?? 0,
+              archived: v.archived ?? 0,
+              updatedBy:
+                v.updatedBy !== null &&
+                v.updatedBy !== undefined &&
+                adminIds.has(v.updatedBy)
+                  ? v.updatedBy
+                  : null,
+            },
+          });
+        bump("article_overrides");
+      }
+
+      // Revision snapshots of original articles. The backup's
+      // article ids are remapped to the live originals.
+      for (const raw of backup.tables["article_revisions"] ?? []) {
+        const row = articleRevisionRowSchema.safeParse(raw);
+        if (!row.success) {
+          skipped.push(`article_revisions: invalid row`);
+          continue;
+        }
+        const v = row.data;
+        const liveArticle = backupIdToLiveId.get(v.articleId);
+        if (liveArticle === undefined) {
+          skipped.push(
+            `article_revisions: article ${v.articleId} not restored — revision skipped`,
+          );
+          continue;
+        }
+        const createdAt = toDate(v.createdAt);
+        const dupe = await db
+          .select({ id: schema.articleRevisions.id })
+          .from(schema.articleRevisions)
+          .where(
+            and(
+              eq(schema.articleRevisions.articleId, liveArticle),
+              eq(schema.articleRevisions.title, v.title),
+              eq(schema.articleRevisions.body, v.body ?? ""),
+              createdAt
+                ? eq(schema.articleRevisions.createdAt, createdAt)
+                : sql`1 = 0`,
+            ),
+          )
+          .limit(1);
+        if (dupe[0]) continue;
+        await db.insert(schema.articleRevisions).values({
+          articleId: liveArticle,
+          title: v.title,
+          summary: v.summary ?? "",
+          body: v.body ?? "",
+          note: v.note ?? null,
+          changedBy:
+            v.changedBy !== null &&
+            v.changedBy !== undefined &&
+            adminIds.has(v.changedBy)
+              ? v.changedBy
+              : null,
+          ...(createdAt ? { createdAt } : {}),
+        });
+        bump("article_revisions");
+      }
+
+      // Saved stories and reading history. Both point at RSS rows,
+      // so the backup article ids are remapped first.
+      for (const raw of backup.tables["bookmarks"] ?? []) {
+        const row = bookmarkRowSchema.safeParse(raw);
+        if (!row.success) {
+          skipped.push(`bookmarks: invalid row`);
+          continue;
+        }
+        const v = row.data;
+        const liveArticle = backupArticleIdToLiveId.get(v.articleId);
+        if (liveArticle === undefined) {
+          skipped.push(
+            `bookmarks: article ${v.articleId} not restored — bookmark skipped`,
+          );
+          continue;
+        }
+        const createdAt = toDate(v.createdAt);
+        // No unique constraint guards bookmarks, so check first: a
+        // re-restore must not save the same story twice.
+        const dupe = await db
+          .select({ id: schema.bookmarks.id })
+          .from(schema.bookmarks)
+          .where(eq(schema.bookmarks.articleId, liveArticle))
+          .limit(1);
+        if (dupe[0]) continue;
+        await db.insert(schema.bookmarks).values({
+          articleId: liveArticle,
+          ...(createdAt ? { createdAt } : {}),
+        });
+        bump("bookmarks");
+      }
+
+      for (const raw of backup.tables["read_history"] ?? []) {
+        const row = readHistoryRowSchema.safeParse(raw);
+        if (!row.success) {
+          skipped.push(`read_history: invalid row`);
+          continue;
+        }
+        const v = row.data;
+        const liveArticle = backupArticleIdToLiveId.get(v.articleId);
+        if (liveArticle === undefined) {
+          skipped.push(
+            `read_history: article ${v.articleId} not restored — entry skipped`,
+          );
+          continue;
+        }
+        const readAt = toDate(v.readAt);
+        await db
+          .insert(schema.readHistory)
+          .values({
+            articleId: liveArticle,
+            readAt: readAt ?? new Date(),
+          })
+          .onConflictDoUpdate({
+            target: schema.readHistory.articleId,
+            set: { readAt: readAt ?? new Date() },
+          });
+        bump("read_history");
+      }
+
+      // Feed bookkeeping: the single feed_state row and one
+      // feed_status row per feed URL.
+      for (const raw of backup.tables["feed_state"] ?? []) {
+        const row = feedStateRowSchema.safeParse(raw);
+        if (!row.success) {
+          skipped.push(`feed_state: invalid row`);
+          continue;
+        }
+        const v = row.data;
+        await db
+          .insert(schema.feedState)
+          .values({
+            id: v.id,
+            lastFetchedAt: toDate(v.lastFetchedAt),
+          })
+          .onConflictDoUpdate({
+            target: schema.feedState.id,
+            set: { lastFetchedAt: toDate(v.lastFetchedAt) },
+          });
+        bump("feed_state");
+      }
+
+      for (const raw of backup.tables["feed_status"] ?? []) {
+        const row = feedStatusRowSchema.safeParse(raw);
+        if (!row.success) {
+          skipped.push(`feed_status: invalid row`);
+          continue;
+        }
+        const v = row.data;
+        await db
+          .insert(schema.feedStatus)
+          .values({
+            url: v.url,
+            source: v.source,
+            lastSuccessAt: toDate(v.lastSuccessAt),
+            lastError: v.lastError ?? null,
+            lastErrorAt: toDate(v.lastErrorAt),
+            lastCount: v.lastCount ?? 0,
+          })
+          .onConflictDoUpdate({
+            target: schema.feedStatus.url,
+            set: {
+              source: v.source,
+              lastSuccessAt: toDate(v.lastSuccessAt),
+              lastError: v.lastError ?? null,
+              lastErrorAt: toDate(v.lastErrorAt),
+              lastCount: v.lastCount ?? 0,
+            },
+          });
+        bump("feed_status");
+      }
+
+      // Editorial assignments and internal notes on RSS stories.
+      for (const raw of backup.tables["story_assignments"] ?? []) {
+        const row = storyAssignmentRowSchema.safeParse(raw);
+        if (!row.success) {
+          skipped.push(`story_assignments: invalid row`);
+          continue;
+        }
+        const v = row.data;
+        const liveArticle = backupArticleIdToLiveId.get(v.articleId);
+        if (liveArticle === undefined || !adminIds.has(v.assigneeId)) {
+          skipped.push(
+            `story_assignments: article ${v.articleId} or assignee ${v.assigneeId} not found — assignment skipped`,
+          );
+          continue;
+        }
+        const createdAt = toDate(v.createdAt);
+        const dupe = await db
+          .select({ id: schema.storyAssignments.id })
+          .from(schema.storyAssignments)
+          .where(
+            and(
+              eq(schema.storyAssignments.articleId, liveArticle),
+              eq(schema.storyAssignments.assigneeId, v.assigneeId),
+              createdAt
+                ? eq(schema.storyAssignments.createdAt, createdAt)
+                : sql`1 = 0`,
+            ),
+          )
+          .limit(1);
+        if (dupe[0]) continue;
+        await db.insert(schema.storyAssignments).values({
+          articleId: liveArticle,
+          assigneeId: v.assigneeId,
+          assignedBy:
+            v.assignedBy !== null &&
+            v.assignedBy !== undefined &&
+            adminIds.has(v.assignedBy)
+              ? v.assignedBy
+              : null,
+          status: v.status ?? "assigned",
+          note: v.note ?? null,
+          ...(createdAt ? { createdAt } : {}),
+        });
+        bump("story_assignments");
+      }
+
+      for (const raw of backup.tables["story_notes"] ?? []) {
+        const row = storyNoteRowSchema.safeParse(raw);
+        if (!row.success) {
+          skipped.push(`story_notes: invalid row`);
+          continue;
+        }
+        const v = row.data;
+        const liveArticle = backupArticleIdToLiveId.get(v.articleId);
+        if (liveArticle === undefined) {
+          skipped.push(
+            `story_notes: article ${v.articleId} not restored — note skipped`,
+          );
+          continue;
+        }
+        const createdAt = toDate(v.createdAt);
+        const dupe = await db
+          .select({ id: schema.storyNotes.id })
+          .from(schema.storyNotes)
+          .where(
+            and(
+              eq(schema.storyNotes.articleId, liveArticle),
+              eq(schema.storyNotes.body, v.body),
+              createdAt
+                ? eq(schema.storyNotes.createdAt, createdAt)
+                : sql`1 = 0`,
+            ),
+          )
+          .limit(1);
+        if (dupe[0]) continue;
+        await db.insert(schema.storyNotes).values({
+          articleId: liveArticle,
+          authorId:
+            v.authorId !== null &&
+            v.authorId !== undefined &&
+            adminIds.has(v.authorId)
+              ? v.authorId
+              : null,
+          body: v.body,
+          ...(createdAt ? { createdAt } : {}),
+        });
+        bump("story_notes");
+      }
+
+      // Guest comments. parentId is a backup comment id, resolved in
+      // a second pass against the map built here, like linkedId
+      // above; a reply whose parent was not restored stays
+      // top-level rather than pointing at a wrong comment.
+      const pendingCommentParents: { liveId: number; backupParentId: number }[] = [];
+      for (const raw of backup.tables["story_comments"] ?? []) {
+        const row = storyCommentRowSchema.safeParse(raw);
+        if (!row.success) {
+          skipped.push(`story_comments: invalid row`);
+          continue;
+        }
+        const v = row.data;
+        const liveArticle = backupArticleIdToLiveId.get(v.articleId);
+        if (liveArticle === undefined) {
+          skipped.push(
+            `story_comments: article ${v.articleId} not restored — comment skipped`,
+          );
+          continue;
+        }
+        const createdAt = toDate(v.createdAt);
+        const dupe = await db
+          .select({ id: schema.storyComments.id })
+          .from(schema.storyComments)
+          .where(
+            and(
+              eq(schema.storyComments.articleId, liveArticle),
+              eq(schema.storyComments.authorName, v.authorName),
+              eq(schema.storyComments.body, v.body),
+              createdAt
+                ? eq(schema.storyComments.createdAt, createdAt)
+                : sql`1 = 0`,
+            ),
+          )
+          .limit(1);
+        if (dupe[0]) {
+          if (v.id !== null) backupCommentIdToLiveId.set(v.id, dupe[0].id);
+          continue;
+        }
+        const inserted = await db
+          .insert(schema.storyComments)
+          .values({
+            articleId: liveArticle,
+            parentId: null,
+            authorName: v.authorName,
+            authorEmail: v.authorEmail ?? null,
+            body: v.body,
+            clientId: v.clientId,
+            status: v.status ?? "visible",
+            ...(createdAt ? { createdAt } : {}),
+          })
+          .returning({ id: schema.storyComments.id });
+        const created = inserted[0];
+        if (!created) {
+          skipped.push(`story_comments: could not import comment`);
+          continue;
+        }
+        if (v.id !== null) backupCommentIdToLiveId.set(v.id, created.id);
+        if (v.parentId !== null && v.parentId !== undefined) {
+          pendingCommentParents.push({ liveId: created.id, backupParentId: v.parentId });
+        }
+        bump("story_comments");
+      }
+      for (const link of pendingCommentParents) {
+        const target = backupCommentIdToLiveId.get(link.backupParentId);
+        if (target === undefined) continue;
+        await db
+          .update(schema.storyComments)
+          .set({ parentId: target })
+          .where(eq(schema.storyComments.id, link.liveId));
+      }
+
+      // Contact-form messages. No unique key exists, so a re-restore
+      // dedupes on the full content instead of duplicating rows.
+      for (const raw of backup.tables["contact_messages"] ?? []) {
+        const row = contactMessageRowSchema.safeParse(raw);
+        if (!row.success) {
+          skipped.push(`contact_messages: invalid row`);
+          continue;
+        }
+        const v = row.data;
+        const createdAt = toDate(v.createdAt);
+        const dupe = await db
+          .select({ id: schema.contactMessages.id })
+          .from(schema.contactMessages)
+          .where(
+            and(
+              eq(schema.contactMessages.name, v.name),
+              eq(schema.contactMessages.email, v.email),
+              eq(schema.contactMessages.subject, v.subject),
+              eq(schema.contactMessages.message, v.message),
+              createdAt
+                ? eq(schema.contactMessages.createdAt, createdAt)
+                : sql`1 = 0`,
+            ),
+          )
+          .limit(1);
+        if (dupe[0]) continue;
+        await db.insert(schema.contactMessages).values({
+          name: v.name,
+          email: v.email,
+          subject: v.subject,
+          message: v.message,
+          status: v.status ?? "new",
+          reply: v.reply ?? null,
+          repliedAt: toDate(v.repliedAt),
+          ...(createdAt ? { createdAt } : {}),
+        });
+        bump("contact_messages");
+      }
+
+      // Newsletter subscribers, upserted by email.
+      for (const raw of backup.tables["newsletter_subscribers"] ?? []) {
+        const row = newsletterSubscriberRowSchema.safeParse(raw);
+        if (!row.success) {
+          skipped.push(`newsletter_subscribers: invalid row`);
+          continue;
+        }
+        const v = row.data;
+        const createdAt = toDate(v.createdAt);
+        await db
+          .insert(schema.newsletterSubscribers)
+          .values({
+            email: v.email.toLowerCase(),
+            topics: v.topics ?? null,
+            ...(createdAt ? { createdAt } : {}),
+          })
+          .onConflictDoUpdate({
+            target: schema.newsletterSubscribers.email,
+            set: { topics: v.topics ?? null },
+          });
+        bump("newsletter_subscribers");
+      }
+
+      // One briefing-send row per Dhaka day, upserted by date key.
+      for (const raw of backup.tables["briefing_sends"] ?? []) {
+        const row = briefingSendRowSchema.safeParse(raw);
+        if (!row.success) {
+          skipped.push(`briefing_sends: invalid row`);
+          continue;
+        }
+        const v = row.data;
+        const sentAt = toDate(v.sentAt);
+        await db
+          .insert(schema.briefingSends)
+          .values({
+            dateKey: v.dateKey,
+            recipients: v.recipients,
+            sentAt: sentAt ?? new Date(),
+          })
+          .onConflictDoUpdate({
+            target: schema.briefingSends.dateKey,
+            set: {
+              recipients: v.recipients,
+              sentAt: sentAt ?? new Date(),
+            },
+          });
+        bump("briefing_sends");
+      }
+
+      // Push notifications composed in the panel. A re-restore
+      // dedupes on title + body + time instead of duplicating rows.
+      for (const raw of backup.tables["push_notifications"] ?? []) {
+        const row = pushNotificationRowSchema.safeParse(raw);
+        if (!row.success) {
+          skipped.push(`push_notifications: invalid row`);
+          continue;
+        }
+        const v = row.data;
+        const createdAt = toDate(v.createdAt);
+        const dupe = await db
+          .select({ id: schema.pushNotifications.id })
+          .from(schema.pushNotifications)
+          .where(
+            and(
+              eq(schema.pushNotifications.title, v.title),
+              eq(schema.pushNotifications.body, v.body ?? ""),
+              createdAt
+                ? eq(schema.pushNotifications.createdAt, createdAt)
+                : sql`1 = 0`,
+            ),
+          )
+          .limit(1);
+        if (dupe[0]) continue;
+        await db.insert(schema.pushNotifications).values({
+          title: v.title,
+          body: v.body ?? "",
+          url: v.url ?? null,
+          status: v.status ?? "draft",
+          recipients: v.recipients ?? 0,
+          sentAt: toDate(v.sentAt),
+          createdBy:
+            v.createdBy !== null &&
+            v.createdBy !== undefined &&
+            adminIds.has(v.createdBy)
+              ? v.createdBy
+              : null,
+          ...(createdAt ? { createdAt } : {}),
+        });
+        bump("push_notifications");
+      }
+
+      // Push subscriptions, upserted by endpoint (one row per
+      // browser). The keys are needed to deliver pushes, so they
+      // are restored — they are the site's own delivery keys, not
+      // admin credentials.
+      for (const raw of backup.tables["push_subscriptions"] ?? []) {
+        const row = pushSubscriptionRowSchema.safeParse(raw);
+        if (!row.success) {
+          skipped.push(`push_subscriptions: invalid row`);
+          continue;
+        }
+        const v = row.data;
+        const createdAt = toDate(v.createdAt);
+        const lastSeenAt = toDate(v.lastSeenAt);
+        await db
+          .insert(schema.pushSubscriptions)
+          .values({
+            endpoint: v.endpoint,
+            p256dh: v.p256dh,
+            auth: v.auth,
+            userAgent: v.userAgent ?? null,
+            ...(createdAt ? { createdAt } : {}),
+            lastSeenAt: lastSeenAt ?? new Date(),
+          })
+          .onConflictDoUpdate({
+            target: schema.pushSubscriptions.endpoint,
+            set: {
+              p256dh: v.p256dh,
+              auth: v.auth,
+              userAgent: v.userAgent ?? null,
+              lastSeenAt: lastSeenAt ?? new Date(),
+            },
+          });
+        bump("push_subscriptions");
+      }
+
       await writeAudit(ctx, actor.id, "admin_restore", null, null, {
         imported,
         skippedCount: skipped.length,
@@ -2734,7 +3590,7 @@ export const opsAdminActions = {
 
   adminSetMaintenance: definePortalAction({
     description:
-      "Turns maintenance mode on or off (stored in admin_settings; the public site reads it via getSiteSettings and shows a maintenance notice when on).",
+      "Turns maintenance mode on or off. This is the legacy on/off switch for the single site mode (see adminSetSiteMode): ON means the \"maintenance\" mode, OFF means \"normal\". It only moves between those two — while the site is in Under Attack or Freeze mode the switch refuses, instead of silently dropping that mode, and points at the Maintenance page's mode switch. The public site reads the mode via getSiteSettings and shows a maintenance notice when on.",
     request: z.object({
       ...tokenField,
       enabled: z.boolean(),
@@ -2743,21 +3599,25 @@ export const opsAdminActions = {
     response: z.object({
       maintenanceMode: z.boolean(),
       maintenanceMessage: z.string().nullable(),
+      siteMode: z.enum(["normal", "maintenance", "under_attack", "freeze"]),
       ok: z.boolean(),
     }),
     async handler(ctx, args) {
       const { user: actor } = await requireAdmin(ctx, args.token, "settings.*");
-      // Keep the site mode in step: turning maintenance ON is the
-      // "maintenance" mode; turning it OFF returns to "normal" only
-      // when maintenance was the active mode (it must never silently
-      // clear an under-attack or freeze mode set from the mode switch).
+      // The toggle only owns the normal ↔ maintenance move. Turning
+      // it ON while the site is under attack or frozen used to
+      // silently replace that mode with maintenance (and turning it
+      // OFF there left the mode in place while reporting maintenance
+      // off) — both are refused with a pointer to the mode switch,
+      // which owns those transitions.
       const current = await getSiteMode(ctx);
-      await setSetting(ctx, "maintenance_mode", args.enabled ? "1" : "0");
-      if (args.enabled) {
-        await setSetting(ctx, "site_mode", "maintenance");
-      } else if (current === "maintenance") {
-        await setSetting(ctx, "site_mode", "normal");
+      if (current !== "normal" && current !== "maintenance") {
+        throw new Error(
+          `The site is in ${current} mode — change the site mode from the Maintenance page instead of the maintenance switch.`,
+        );
       }
+      const next: SiteMode = args.enabled ? "maintenance" : "normal";
+      await setSiteMode(ctx, next);
       let message: string | null = null;
       if (args.message !== undefined) {
         await setSetting(ctx, "maintenance_message", args.message);
@@ -2768,8 +3628,14 @@ export const opsAdminActions = {
       }
       await writeAudit(ctx, actor.id, "admin_set_maintenance", "settings", null, {
         enabled: args.enabled,
+        mode: next,
       });
-      return { maintenanceMode: args.enabled, maintenanceMessage: message, ok: true };
+      return {
+        maintenanceMode: next === "maintenance",
+        maintenanceMessage: message,
+        siteMode: next,
+        ok: true,
+      };
     },
   }),
 
@@ -2877,14 +3743,45 @@ export const opsAdminActions = {
 /* ------------------------- restore row validation ------------------------- */
 
 const RESTORABLE_TABLES = [
+  "articles",
+  "bookmarks",
+  "read_history",
+  "feed_state",
+  "feed_status",
+  "article_bodies",
+  "article_translations",
   "original_articles",
+  "article_revisions",
+  "article_overrides",
   "categories",
   "tags",
+  "original_article_tags",
   "site_pages",
   "menus",
   "media_items",
   "ads",
+  "push_notifications",
+  "push_subscriptions",
   "admin_settings",
+  "story_assignments",
+  "story_notes",
+  "contact_messages",
+  "story_comments",
+  "newsletter_subscribers",
+  "briefing_sends",
+] as const;
+
+// Tables a backup may contain that are never imported: admin
+// accounts, sessions and history carry secrets (password hashes,
+// TOTP secrets, recovery codes, session token hashes) and audit
+// trails. A restore skips them and says so, instead of rejecting
+// the whole file — backups exported before this fix contain them,
+// and they must still restore.
+const NEVER_RESTORABLE_TABLES = [
+  "admin_users",
+  "admin_sessions",
+  "admin_login_history",
+  "admin_audit_logs",
 ] as const;
 
 const SETTING_KEYS = [
@@ -2926,20 +3823,30 @@ const originalArticleRowSchema = z.object({
   seoTitle: z.string().max(500).nullable().optional(),
   seoDescription: z.string().max(1000).nullable().optional(),
   linkedId: z.number().int().nullable().optional().default(null),
+  // Editorial flags (featured / breaking) used to be dropped by the
+  // restore — a published original came back unflagged. They are
+  // 0/1 in the backup, like the table.
+  featured: z.number().int().nullable().optional(),
+  breaking: z.number().int().nullable().optional(),
   scheduledAt: z.string().nullable().optional(),
   publishedAt: z.string().nullable().optional(),
+  createdAt: z.string().nullable().optional(),
   views: z.number().int().nullable().optional(),
 });
 
 const categoryRowSchema = z.object({
+  id: z.number().int().nullable().optional().default(null),
   name: z.string().min(1).max(200),
   slug: z.string().min(1).max(300),
   description: z.string().max(5000).nullable().optional(),
+  // Bangla display name — dropped by the old restore.
+  nameBn: z.string().max(200).nullable().optional(),
   parentId: z.number().int().nullable().optional(),
   sortOrder: z.number().int().nullable().optional(),
 });
 
 const tagRowSchema = z.object({
+  id: z.number().int().nullable().optional().default(null),
   name: z.string().min(1).max(200),
   slug: z.string().min(1).max(300),
 });
@@ -2953,6 +3860,9 @@ const sitePageRowSchema = z.object({
 
 const menuRowSchema = z.object({
   name: z.string().min(1).max(200),
+  // Placement location (header / footer / ...) — dropped by the old
+  // restore, so every restored menu came back as a header menu.
+  location: z.string().max(120).nullable().optional(),
   items: z
     .union([
       z.string(),
@@ -2968,6 +3878,10 @@ const mediaRowSchema = z.object({
   mimeType: z.string().max(200).nullable().optional(),
   size: z.number().int().nullable().optional(),
   altText: z.string().max(1000).nullable().optional(),
+  // Library folder — dropped by the old restore, so every restored
+  // item landed in Uncategorized.
+  folder: z.string().max(500).nullable().optional(),
+  uploadedBy: z.number().int().nullable().optional(),
 });
 
 const adRowSchema = z.object({
@@ -2975,11 +3889,174 @@ const adRowSchema = z.object({
   slot: z.string().min(1).max(120),
   code: z.string().max(50000).nullable().optional(),
   active: z.boolean().nullable().optional(),
+  // Placement-ad fields and counters — all dropped by the old
+  // restore, so a restored placement ad lost its image, target,
+  // flight dates and its recorded impressions/clicks.
+  imageUrl: z.string().max(2000).nullable().optional(),
+  targetUrl: z.string().max(2000).nullable().optional(),
+  startsAt: z.string().nullable().optional(),
+  endsAt: z.string().nullable().optional(),
+  impressions: z.number().int().nullable().optional(),
+  clicks: z.number().int().nullable().optional(),
 });
 
 const adminSettingRowSchema = z.object({
   key: z.string().min(1).max(200),
   value: z.string().max(5000),
+});
+
+// Row schemas for the tables the old restore never imported at all.
+// Every one is validated the same way: unknown keys are stripped,
+// bad rows are skipped with a note, never fatal.
+const rssArticleRowSchema = z.object({
+  id: z.number().int().nullable().optional().default(null),
+  url: z.string().min(1).max(2000),
+  title: z.string().min(1).max(2000),
+  description: z.string().max(20000).nullable().optional(),
+  source: z.string().min(1).max(500),
+  section: z.string().min(1).max(120),
+  language: z.string().max(10).nullable().optional(),
+  author: z.string().max(500).nullable().optional(),
+  imageUrl: z.string().max(2000).nullable().optional(),
+  topic: z.string().max(500).nullable().optional(),
+  views: z.number().int().nullable().optional(),
+  publishedAt: z.string().nullable().optional(),
+  fetchedAt: z.string().nullable().optional(),
+});
+
+const articleBodyRowSchema = z.object({
+  articleId: z.number().int(),
+  lang: z.string().min(1).max(10),
+  paragraphs: z.string().nullable().optional(),
+  status: z.enum(["ok", "failed"]).nullable().optional(),
+  fetchedAt: z.string().nullable().optional(),
+});
+
+const articleTranslationRowSchema = z.object({
+  articleId: z.number().int(),
+  lang: z.string().min(1).max(10),
+  title: z.string().min(1).max(2000),
+  description: z.string().max(20000).nullable().optional(),
+  topic: z.string().max(500).nullable().optional(),
+});
+
+const articleOverrideRowSchema = z.object({
+  articleId: z.number().int(),
+  hidden: z.number().int().nullable().optional(),
+  featured: z.number().int().nullable().optional(),
+  breaking: z.number().int().nullable().optional(),
+  archived: z.number().int().nullable().optional(),
+  updatedBy: z.number().int().nullable().optional(),
+});
+
+const articleRevisionRowSchema = z.object({
+  articleId: z.number().int(),
+  title: z.string().min(1).max(500),
+  summary: z.string().max(20000).nullable().optional(),
+  body: z.string().nullable().optional(),
+  note: z.string().max(2000).nullable().optional(),
+  changedBy: z.number().int().nullable().optional(),
+  createdAt: z.string().nullable().optional(),
+});
+
+const originalArticleTagRowSchema = z.object({
+  articleId: z.number().int(),
+  tagId: z.number().int(),
+});
+
+const bookmarkRowSchema = z.object({
+  articleId: z.number().int(),
+  createdAt: z.string().nullable().optional(),
+});
+
+const readHistoryRowSchema = z.object({
+  articleId: z.number().int(),
+  readAt: z.string().nullable().optional(),
+});
+
+const feedStateRowSchema = z.object({
+  id: z.number().int(),
+  lastFetchedAt: z.string().nullable().optional(),
+});
+
+const feedStatusRowSchema = z.object({
+  url: z.string().min(1).max(2000),
+  source: z.string().min(1).max(500),
+  lastSuccessAt: z.string().nullable().optional(),
+  lastError: z.string().max(5000).nullable().optional(),
+  lastErrorAt: z.string().nullable().optional(),
+  lastCount: z.number().int().nullable().optional(),
+});
+
+const storyAssignmentRowSchema = z.object({
+  articleId: z.number().int(),
+  assigneeId: z.number().int(),
+  assignedBy: z.number().int().nullable().optional(),
+  status: z.enum(["assigned", "in_progress", "done"]).nullable().optional(),
+  note: z.string().max(5000).nullable().optional(),
+  createdAt: z.string().nullable().optional(),
+});
+
+const storyNoteRowSchema = z.object({
+  articleId: z.number().int(),
+  authorId: z.number().int().nullable().optional(),
+  body: z.string().min(1).max(10000),
+  createdAt: z.string().nullable().optional(),
+});
+
+const storyCommentRowSchema = z.object({
+  id: z.number().int().nullable().optional().default(null),
+  articleId: z.number().int(),
+  parentId: z.number().int().nullable().optional(),
+  authorName: z.string().min(1).max(200),
+  authorEmail: z.string().max(254).nullable().optional(),
+  body: z.string().min(1).max(10000),
+  clientId: z.string().min(1).max(128),
+  status: z.enum(["visible", "hidden", "deleted"]).nullable().optional(),
+  createdAt: z.string().nullable().optional(),
+});
+
+const contactMessageRowSchema = z.object({
+  name: z.string().min(1).max(200),
+  email: z.string().min(1).max(254),
+  subject: z.string().min(1).max(500),
+  message: z.string().min(1).max(10000),
+  status: z.string().max(50).nullable().optional(),
+  reply: z.string().max(10000).nullable().optional(),
+  repliedAt: z.string().nullable().optional(),
+  createdAt: z.string().nullable().optional(),
+});
+
+const newsletterSubscriberRowSchema = z.object({
+  email: z.string().min(1).max(254),
+  topics: z.string().nullable().optional(),
+  createdAt: z.string().nullable().optional(),
+});
+
+const briefingSendRowSchema = z.object({
+  dateKey: z.string().min(1).max(20),
+  recipients: z.number().int(),
+  sentAt: z.string().nullable().optional(),
+});
+
+const pushNotificationRowSchema = z.object({
+  title: z.string().min(1).max(500),
+  body: z.string().max(5000).nullable().optional(),
+  url: z.string().max(2000).nullable().optional(),
+  status: z.enum(["draft", "sent", "not_configured"]).nullable().optional(),
+  recipients: z.number().int().nullable().optional(),
+  sentAt: z.string().nullable().optional(),
+  createdBy: z.number().int().nullable().optional(),
+  createdAt: z.string().nullable().optional(),
+});
+
+const pushSubscriptionRowSchema = z.object({
+  endpoint: z.string().min(1).max(2000),
+  p256dh: z.string().min(1).max(1000),
+  auth: z.string().min(1).max(1000),
+  userAgent: z.string().max(1000).nullable().optional(),
+  createdAt: z.string().nullable().optional(),
+  lastSeenAt: z.string().nullable().optional(),
 });
 
 /** Dhaka calendar day for the briefing log: key YYYY-MM-DD and a

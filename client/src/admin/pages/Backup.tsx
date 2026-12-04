@@ -20,18 +20,51 @@ interface AdminApi {
 
 const adminApi = api as unknown as AdminApi;
 
-// Top-level keys adminRestore accepts (ADMIN-PLAN.md): originals,
-// categories, tags, pages, menus, media, ads, settings only.
-const RESTORABLE_KEYS = [
-  "originals",
-  "categories",
-  "tags",
-  "pages",
-  "menus",
-  "media",
-  "ads",
-  "settings",
-] as const;
+// Top-level keys adminRestore accepts (ADMIN-PLAN.md): the backup
+// document's `tables` object holds one array per table — originals,
+// categories, tags, pages, menus, media, ads, settings, plus the
+// story cache, flags, revisions, comments, subscribers and the rest.
+// The server's adminBackup returns the document as its `data`
+// string; the downloaded file is that document, so validation reads
+// the document shape, not the response wrapper around it.
+function validateBackup(data: unknown): string | null {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return "Not a backup file: the top level must be a JSON object.";
+  }
+  const obj = data as Record<string, unknown>;
+  if (obj["format"] !== "tbt-admin-backup") {
+    return "Not a backup file: expected format “tbt-admin-backup”.";
+  }
+  if (obj["version"] !== 1) {
+    return "Not a backup file: expected version 1.";
+  }
+  const tables = obj["tables"];
+  if (!tables || typeof tables !== "object" || Array.isArray(tables)) {
+    return "Invalid backup: “tables” must be an object of table arrays.";
+  }
+  const entries = Object.entries(tables as Record<string, unknown>);
+  if (entries.length === 0) {
+    return "Invalid backup: “tables” is empty.";
+  }
+  for (const [key, v] of entries) {
+    if (!Array.isArray(v)) {
+      return `Invalid backup: table “${key}” must be an array.`;
+    }
+  }
+  return null;
+}
+
+/** The table names (with row counts) inside a validated backup. */
+function backupSections(data: Record<string, unknown>): { key: string; rows: number }[] {
+  const tables = data["tables"] as Record<string, unknown> | undefined;
+  if (!tables) return [];
+  return Object.keys(tables)
+    .sort()
+    .map((key) => ({
+      key,
+      rows: Array.isArray(tables[key]) ? (tables[key] as unknown[]).length : 0,
+    }));
+}
 
 const btnPrimary =
   "rounded-lg bg-[#095220] px-4 py-2 text-sm font-bold text-white hover:bg-[#0a6b2a] disabled:opacity-50";
@@ -45,27 +78,6 @@ function getToken(prop?: string): string {
 }
 
 /** Client-side validation of a backup file before it is sent. */
-function validateBackup(data: unknown): string | null {
-  if (!data || typeof data !== "object" || Array.isArray(data)) {
-    return "Not a backup file: the top level must be a JSON object.";
-  }
-  const obj = data as Record<string, unknown>;
-  const present = RESTORABLE_KEYS.filter((k) => k in obj);
-  if (present.length === 0) {
-    return `Not a backup file: none of the expected sections (${RESTORABLE_KEYS.join(", ")}) were found.`;
-  }
-  for (const key of present) {
-    const v = obj[key];
-    if (key === "settings") {
-      if (!v || typeof v !== "object" || Array.isArray(v)) {
-        return `Invalid backup: “settings” must be an object.`;
-      }
-    } else if (!Array.isArray(v)) {
-      return `Invalid backup: “${key}” must be an array.`;
-    }
-  }
-  return null;
-}
 
 export default function BackupPage({ token: tokenProp }: { token?: string }) {
   const token = getToken(tokenProp);
@@ -82,8 +94,23 @@ export default function BackupPage({ token: tokenProp }: { token?: string }) {
     setError(null);
     setNotice(null);
     try {
-      const data = await adminApi.adminBackup({ token });
-      const blob = new Blob([JSON.stringify(data, null, 2)], {
+      const res = await adminApi.adminBackup({ token });
+      // The backup document itself is the response's `data` string.
+      // Downloading the whole response wrapped it in a second object
+      // ({exportedAt, tables: counts, data: "<the backup>"}), and
+      // that file failed validation on restore — the download and the
+      // restore never agreed on the shape.
+      const doc = res["data"];
+      if (typeof doc !== "string" || doc.length === 0) {
+        throw new Error("The server returned an empty backup.");
+      }
+      let text: string;
+      try {
+        text = JSON.stringify(JSON.parse(doc) as unknown, null, 2);
+      } catch {
+        text = doc;
+      }
+      const blob = new Blob([text], {
         type: "application/json",
       });
       const url = URL.createObjectURL(blob);
@@ -137,7 +164,7 @@ export default function BackupPage({ token: tokenProp }: { token?: string }) {
     if (!parsed) return;
     if (
       !window.confirm(
-        "Restore this backup? It replaces the current originals, categories, tags, pages, menus, media, ads and settings with the backup's contents. This cannot be undone — export a backup first if you have not already.",
+        "Restore this backup? It replaces the current portal content (originals, categories, tags, pages, menus, media, ads, settings, story cache, comments and the rest) with the backup's contents. This cannot be undone — export a backup first if you have not already.",
       )
     ) {
       return;
@@ -163,9 +190,7 @@ export default function BackupPage({ token: tokenProp }: { token?: string }) {
     }
   }
 
-  const sections = parsed
-    ? RESTORABLE_KEYS.filter((k) => k in parsed)
-    : [];
+  const sections = parsed ? backupSections(parsed) : [];
 
   return (
     <div className="space-y-4">
@@ -192,8 +217,11 @@ export default function BackupPage({ token: tokenProp }: { token?: string }) {
           Export backup
         </h2>
         <p className="mt-1 text-sm text-[var(--dim)]">
-          Downloads a JSON file with the admin tables: original articles,
-          categories, tags, pages, menus, media, ads and settings.
+          Downloads a JSON file with the portal&apos;s tables: original
+          articles, categories, tags, pages, menus, media, ads and
+          settings, plus the story cache, flags, revisions, comments,
+          subscribers and the rest. Admin users, sessions and logs are
+          never in a backup.
         </p>
         <button
           type="button"
@@ -210,10 +238,10 @@ export default function BackupPage({ token: tokenProp }: { token?: string }) {
           Restore from backup
         </h2>
         <p className="mt-1 text-sm text-[var(--dim)]">
-          Upload a backup JSON file. It is validated here first — only
-          originals, categories, tags, pages, menus, media, ads and
-          settings are restored. Admin users, sessions and logs are never
-          touched by a restore.
+          Upload a backup JSON file. It is validated here first — every
+          table in it is restored with its fields intact, and articles
+          come back with their original status. Admin users, sessions
+          and logs are never touched by a restore.
         </p>
         <input
           ref={fileRef}
@@ -231,12 +259,9 @@ export default function BackupPage({ token: tokenProp }: { token?: string }) {
               {fileName} — sections found:
             </p>
             <ul className="mt-1 list-disc pl-5 text-sm text-[var(--text)]">
-              {sections.map((k) => (
-                <li key={k}>
-                  {k}
-                  {Array.isArray(parsed[k])
-                    ? ` (${(parsed[k] as unknown[]).length} rows)`
-                    : ""}
+              {sections.map((s) => (
+                <li key={s.key}>
+                  {s.key} ({s.rows} rows)
                 </li>
               ))}
             </ul>

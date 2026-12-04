@@ -1204,6 +1204,14 @@ export const newsAdminActions: Record<string, PortalActionDef> = {
           section: args.section ?? row.section,
           language: nextLanguage,
           status: publish.status,
+          // Trashing from the editor remembers where the article came
+          // from, so a later restore returns it there. (A trashed row
+          // cannot reach here — the handler throws for trashed rows
+          // above — so row.status is never "trashed" at this point.)
+          previousStatus:
+            publish.status === "trashed"
+              ? row.status
+              : row.previousStatus,
           authorName: args.authorName ?? args.author ?? row.authorName,
           featured: args.featured !== undefined ? (args.featured ? 1 : 0) : row.featured,
           breaking: args.breaking !== undefined ? (args.breaking ? 1 : 0) : row.breaking,
@@ -1296,7 +1304,13 @@ export const newsAdminActions: Record<string, PortalActionDef> = {
       }
       await db
         .update(schema.originalArticles)
-        .set({ status: "trashed", updatedAt: new Date() })
+        .set({
+          status: "trashed",
+          // Remember where it came from, so restoring it returns it
+          // to its previous status instead of always to draft.
+          previousStatus: row.status,
+          updatedAt: new Date(),
+        })
         .where(eq(schema.originalArticles.id, args.id));
       await auditLog(ctx, admin.id, "adminDeleteOriginal", "original_article", args.id, {
         title: row.title,
@@ -1309,7 +1323,7 @@ export const newsAdminActions: Record<string, PortalActionDef> = {
 
   adminRestoreOriginal: defineAction({
     description:
-      "Restores a trashed original article back to draft. Only articles with status 'trashed' can be restored.",
+      "Restores a trashed original article to the status it held before it was trashed (published stays published, scheduled stays scheduled, ...). Only articles with status 'trashed' can be restored; articles trashed before the previous-status column existed (or with no recorded status) restore to draft.",
     request: z.object({
       ...tokenRequest,
       id: z.number().int().positive(),
@@ -1332,15 +1346,32 @@ export const newsAdminActions: Record<string, PortalActionDef> = {
           `Only a trashed article can be restored (current status: ${row.status})`,
         );
       }
+      // Back to where it came from — recorded at trash time. A
+      // scheduled article whose time has since passed is published
+      // by the next public list read / refresh (publishDueOriginals),
+      // so restoring it to "scheduled" is correct, not a stall.
+      const VALID: readonly OriginalStatus[] = [
+        "draft",
+        "pending",
+        "published",
+        "scheduled",
+        "archived",
+      ];
+      const target: OriginalStatus =
+        row.previousStatus &&
+        (VALID as readonly string[]).includes(row.previousStatus)
+          ? (row.previousStatus as OriginalStatus)
+          : "draft";
       await db
         .update(schema.originalArticles)
-        .set({ status: "draft", updatedAt: new Date() })
+        .set({ status: target, previousStatus: null, updatedAt: new Date() })
         .where(eq(schema.originalArticles.id, args.id));
       await auditLog(ctx, admin.id, "adminRestoreOriginal", "original_article", args.id, {
         title: row.title,
+        restoredTo: target,
       });
       ctx.invalidateQueries();
-      return { ok: true, id: args.id, status: "draft" };
+      return { ok: true, id: args.id, status: target };
     },
   }),
 
@@ -1423,6 +1454,10 @@ export const newsAdminActions: Record<string, PortalActionDef> = {
           .update(schema.originalArticles)
           .set({
             status: target,
+            // Trashing remembers where the article came from, so a
+            // later restore returns it there (see adminRestoreOriginal).
+            previousStatus:
+              target === "trashed" ? row.status : row.previousStatus,
             publishedAt:
               target === "published" ? (row.publishedAt ?? now) : row.publishedAt,
             scheduledAt:

@@ -31,11 +31,15 @@ interface AdminApi {
   adminSaveSettings(args: {
     token: string;
     settings: SiteSettings;
-  }): Promise<{ ok: boolean }>;
+  }): Promise<{ ok: boolean; settings?: SiteSettings }>;
   adminSetMaintenance(args: {
     token: string;
     enabled: boolean;
-  }): Promise<{ ok: boolean }>;
+  }): Promise<{
+    ok: boolean;
+    maintenanceMode?: boolean;
+    siteMode?: SiteSettings["siteMode"];
+  }>;
 }
 
 const adminApi = api as unknown as AdminApi;
@@ -52,6 +56,22 @@ const EMPTY_SETTINGS: SiteSettings = {
   maintenanceMode: false,
   siteMode: "normal",
 };
+
+/** The server's settings carry maintenanceMessage (nullable); the
+ * form has no such field, so drop it when applying server settings —
+ * otherwise it rides along in the form state and the next save sends
+ * null back, which used to fail the save. */
+function pageSettings(
+  s: SiteSettings & { maintenanceMessage?: unknown },
+): SiteSettings {
+  const { maintenanceMessage: _maintenanceMessage, ...rest } = s;
+  void _maintenanceMessage;
+  return {
+    ...EMPTY_SETTINGS,
+    ...rest,
+    socialLinks: { ...(rest.socialLinks ?? {}) },
+  };
+}
 
 const inputCls =
   "w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] outline-none focus:border-[var(--accent-2)] focus:ring-2 focus:ring-[#09522033]";
@@ -82,7 +102,7 @@ export default function SettingsPage({
     setError(null);
     try {
       const res = await adminApi.adminGetSettings({ token });
-      setSettings({ ...EMPTY_SETTINGS, ...res.settings, socialLinks: { ...(res.settings.socialLinks ?? {}) } });
+      setSettings(pageSettings(res.settings));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load settings.");
     } finally {
@@ -111,7 +131,14 @@ export default function SettingsPage({
     setError(null);
     setNotice(null);
     try {
-      await adminApi.adminSaveSettings({ token, settings });
+      const res = await adminApi.adminSaveSettings({ token, settings });
+      // Apply what the server actually stored (it derives the mode
+      // from site_mode, so the returned settings are the truth —
+      // keeping the stale form state would let the next save
+      // overwrite the mode with an old value).
+      if (res.settings) {
+        setSettings(pageSettings(res.settings));
+      }
       setNotice("Settings saved.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save settings.");
@@ -134,8 +161,15 @@ export default function SettingsPage({
     setError(null);
     setNotice(null);
     try {
-      await adminApi.adminSetMaintenance({ token, enabled: next });
-      setSettings((prev) => ({ ...prev, maintenanceMode: next }));
+      const res = await adminApi.adminSetMaintenance({ token, enabled: next });
+      // The toggle and the mode are one value: update both from the
+      // server's answer, or the form keeps a stale siteMode and the
+      // next Save silently turns maintenance back off.
+      setSettings((prev) => ({
+        ...prev,
+        maintenanceMode: res.maintenanceMode ?? next,
+        siteMode: res.siteMode ?? (next ? "maintenance" : "normal"),
+      }));
       setNotice(
         next
           ? "Maintenance mode ON — the public site shows a maintenance notice."
@@ -333,13 +367,25 @@ export default function SettingsPage({
               <button
                 type="button"
                 className="rounded-lg bg-[#dd080c] px-4 py-2 text-sm font-bold text-white hover:bg-[#b00609] disabled:opacity-50"
-                disabled={toggling}
+                disabled={
+                  toggling ||
+                  settings.siteMode === "under_attack" ||
+                  settings.siteMode === "freeze"
+                }
                 onClick={() => void handleMaintenanceToggle()}
               >
                 {settings.maintenanceMode
                   ? "Turn maintenance mode OFF"
                   : "Turn maintenance mode ON"}
               </button>
+              {(settings.siteMode === "under_attack" ||
+                settings.siteMode === "freeze") && (
+                <span className="text-xs font-semibold text-[var(--dim)]">
+                  The site is in {settings.siteMode} mode — change the
+                  mode from the Maintenance page; this switch only moves
+                  between Normal and Maintenance.
+                </span>
+              )}
             </div>
           </section>
 
