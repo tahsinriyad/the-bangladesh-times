@@ -14,8 +14,12 @@ import { ErrorBox, PrimaryButton, TextField } from "../components/ui";
 export interface LoginProps {
   t: TFn;
   onLoggedIn: (token: string, user: AdminUser) => void;
-  /** TOTP is required: AdminApp keeps email+password (memory only) for the verify step. */
-  onTotpRequired: (email: string, password: string) => void;
+  /** TOTP is required: AdminApp keeps email+password (memory only) for the verify step. `totpSetupRequired` is true when the account has no authenticator at all yet. */
+  onTotpRequired: (
+    email: string,
+    password: string,
+    totpSetupRequired?: boolean,
+  ) => void;
   onForgotPassword: () => void;
 }
 
@@ -104,7 +108,7 @@ export default function Login({
           return;
         }
         if (res.requiresTotp) {
-          onTotpRequired(trimmedEmail, password);
+          onTotpRequired(trimmedEmail, password, res.requiresTotpSetup);
           return;
         }
         if (res.token && res.user) {

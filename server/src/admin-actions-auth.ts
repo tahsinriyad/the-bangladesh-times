@@ -31,6 +31,7 @@ import {
   auditLog,
   consumeRecoveryCode,
   createAdminSession,
+  ensurePendingTotpColumn,
   generateRecoveryCodes,
   generateResetCode,
   generateTotpSecret,
@@ -40,6 +41,7 @@ import {
   parseRecoveryHashes,
   publicAdminUser,
   requireAdmin,
+  revokeAdminSessions,
   totpUri,
   verifyPassword,
   verifyTotp,
@@ -197,6 +199,11 @@ const authResult = z.object({
   ok: z.boolean(),
   error: z.string().nullable(),
   requiresTotp: z.boolean(),
+  /** True when the account has never enrolled an authenticator at
+   *  all (no TOTP secret stored): the TOTP step cannot pass until a
+   *  Super Admin resets 2FA for the account or the owner recovers
+   *  via the forgot-password flow. */
+  requiresTotpSetup: z.boolean(),
   token: z.string().nullable(),
   user: userShape.nullable(),
   retryAfterSeconds: retryAfterField,
@@ -294,6 +301,20 @@ export const authAdminActions: Record<string, PortalActionDef> = {
       const secret = generateTotpSecret();
       const otpauthUrl = totpUri(secret, email);
       const { codes: recoveryCodes, hashed } = generateRecoveryCodes();
+      // Re-check immediately before the insert: two setup requests
+      // racing each other must not mint two Super Admins.
+      if ((await countAdmins(ctx)) > 0) {
+        return {
+          ok: false,
+          error: "setup_already_complete",
+          user: null,
+          token: null,
+          totpSecret: null,
+          otpauthUrl: null,
+          recoveryCodes: [],
+          retryAfterSeconds: null,
+        };
+      }
       const inserted = await db
         .insert(schema.adminUsers)
         .values({
@@ -344,7 +365,7 @@ export const authAdminActions: Record<string, PortalActionDef> = {
 
   adminLogin: definePortalAction({
     description:
-      "Logs an admin in with email and password. When the account has TOTP enabled, no session is created yet — the response says requiresTotp and the client must call adminVerifyTotp. Every attempt (success or failure) is written to admin_login_history. Suspended accounts are rejected. A bot/robot challenge (adminBotChallenge) must be passed first, and after 5 failed attempts from one IP in 15 minutes the IP is locked out.",
+      "Logs an admin in with email and password. A password alone NEVER creates a session: when the account has TOTP enabled the response says requiresTotp and the client must call adminVerifyTotp — and the same holds for an account that has never enrolled TOTP yet (a stored secret means the first TOTP verification enrols it; an account with no secret at all reports requiresTotpSetup and must be enrolled by a Super Admin or via the forgot-password recovery). Every attempt (success or failure) is written to admin_login_history. Suspended accounts are rejected. A bot/robot challenge (adminBotChallenge) must be passed first, and after 5 failed attempts from one IP in 15 minutes the IP is locked out.",
     request: z.object({
       email: z.string().email(),
       password: z.string().min(1).max(128),
@@ -366,6 +387,7 @@ export const authAdminActions: Record<string, PortalActionDef> = {
         ok: false,
         error: reason,
         requiresTotp: false,
+        requiresTotpSetup: false,
         token: null,
         user: null,
         retryAfterSeconds,
@@ -390,26 +412,17 @@ export const authAdminActions: Record<string, PortalActionDef> = {
         await logLoginAttempt(ctx, user.id, email, false, "wrong_password", ip, device);
         return fail("invalid_credentials");
       }
-      if (user.totpEnabled === 1) {
-        // Password is right, but the second factor still has to pass.
-        // No session is created and no success is recorded yet — the
-        // login only counts once TOTP (or a recovery code) verifies.
-        return {
-          ok: true,
-          error: null,
-          requiresTotp: true,
-          token: null,
-          user: publicAdminUser(user),
-          retryAfterSeconds: null,
-        };
-      }
-      const token = await issueSession(ctx, user, device, ip);
-      await logLoginAttempt(ctx, user.id, email, true, null, ip, device);
+      // H4: password alone never logs in — with TOTP enabled, with a
+      // stored-but-unverified secret, or with no secret at all, no
+      // session is created here. The second factor (TOTP code, or a
+      // one-time recovery code) is always verified by adminVerifyTotp
+      // first. The login only counts once that step succeeds.
       return {
         ok: true,
         error: null,
-        requiresTotp: false,
-        token,
+        requiresTotp: true,
+        requiresTotpSetup: !user.totpSecret,
+        token: null,
         user: publicAdminUser(user),
         retryAfterSeconds: null,
       };
@@ -418,7 +431,7 @@ export const authAdminActions: Record<string, PortalActionDef> = {
 
   adminVerifyTotp: definePortalAction({
     description:
-      "Second step of login for TOTP-enabled accounts: re-checks the password, then accepts either the current 6-digit TOTP code (±1 step window) or one of the account's recovery codes. A used recovery code is consumed — it can never be used again. On success a session is created. A fresh bot/robot challenge must be passed first, and the same 5-failed-attempts-per-IP lockout applies.",
+      "Second step of login for every account: re-checks the password, then accepts either the current 6-digit TOTP code (±1 step window) or one of the account's recovery codes. A used recovery code is consumed — it can never be used again. On success a session is created. An account that has a stored TOTP secret but has never verified it enrols on the first valid TOTP code (totpEnabled flips on); an account with no secret at all is rejected with totp_not_setup and must be enrolled by a Super Admin (adminResetUserTotp) or via the forgot-password recovery. A fresh bot/robot challenge must be passed first, and the same 5-failed-attempts-per-IP lockout applies.",
     request: z.object({
       email: z.string().email(),
       password: z.string().min(1).max(128),
@@ -465,10 +478,16 @@ export const authAdminActions: Record<string, PortalActionDef> = {
         // exists and is suspended.
         return fail("invalid_credentials");
       }
-      if (user.totpEnabled !== 1 || !user.totpSecret) {
-        return fail("totp_not_enabled");
+      if (!user.totpSecret) {
+        // H4: no authenticator exists for this account, so there is
+        // nothing to verify against — and no self-service enrolment
+        // from a bare password, or a password-only attacker could
+        // enrol their own authenticator and lock the real owner out.
+        await logLoginAttempt(ctx, user.id, email, false, "totp_not_setup", ip, device);
+        return fail("totp_not_setup");
       }
       let usedRecoveryCode = false;
+      let usedTotpCode = false;
       if (!verifyTotp(user.totpSecret, code)) {
         // Not a valid TOTP code — try the recovery codes.
         const remaining = consumeRecoveryCode(
@@ -489,6 +508,17 @@ export const authAdminActions: Record<string, PortalActionDef> = {
           })
           .where(eq(schema.adminUsers.id, user.id));
         usedRecoveryCode = true;
+      } else {
+        usedTotpCode = true;
+      }
+      // First valid TOTP code for a never-enrolled account enrols it:
+      // from here on the account is TOTP-enforced like any other.
+      if (usedTotpCode && user.totpEnabled !== 1) {
+        const db = ctx.db();
+        await db
+          .update(schema.adminUsers)
+          .set({ totpEnabled: 1, updatedAt: new Date() })
+          .where(eq(schema.adminUsers.id, user.id));
       }
       const token = await issueSession(ctx, user, device, ip);
       await logLoginAttempt(
@@ -504,7 +534,7 @@ export const authAdminActions: Record<string, PortalActionDef> = {
         ok: true,
         error: null,
         token,
-        user: publicAdminUser(user),
+        user: publicAdminUser({ ...user, totpEnabled: usedTotpCode ? 1 : user.totpEnabled }),
         usedRecoveryCode,
         retryAfterSeconds: null,
       };
@@ -569,15 +599,8 @@ export const authAdminActions: Record<string, PortalActionDef> = {
         .update(schema.adminUsers)
         .set({ passwordHash: hashPassword(args.newPassword), updatedAt: new Date() })
         .where(eq(schema.adminUsers.id, user.id));
-      // Revoke every session except the one making this call.
-      await db
-        .delete(schema.adminSessions)
-        .where(
-          and(
-            eq(schema.adminSessions.userId, user.id),
-            sql`${schema.adminSessions.id} != ${admin.sessionId}`,
-          ),
-        );
+      // Revoke every session except the one making this call (H1).
+      await revokeAdminSessions(ctx, user.id, admin.sessionId);
       await auditLog(ctx, user.id, "admin.change_password", "admin_user", user.id, {});
       return { ok: true, error: null };
     },
@@ -585,7 +608,7 @@ export const authAdminActions: Record<string, PortalActionDef> = {
 
   adminSetupTotp: definePortalAction({
     description:
-      "Starts TOTP setup for the signed-in admin: generates a fresh secret and otpauth:// URL (shown as a QR code plus the manual secret) and stores the secret. TOTP is not enforced until adminEnableTotp verifies a code against it.",
+      "Starts TOTP setup (or a rotation) for the signed-in admin: generates a fresh secret and otpauth:// URL (shown as a QR code plus the manual secret) and stores it as the PENDING secret only. The live secret and totpEnabled are never touched here, so starting setup can never switch 2FA off — an account with TOTP enabled stays enforced with its old secret until adminEnableTotp verifies a code against the new one (H3).",
     request: tokenRequest,
     response: z.object({
       ok: z.boolean(),
@@ -595,12 +618,13 @@ export const authAdminActions: Record<string, PortalActionDef> = {
     }),
     async handler(ctx, args) {
       const admin = await requireAdmin(ctx, args.token);
+      await ensurePendingTotpColumn(ctx);
       const secret = generateTotpSecret();
       const otpauthUrl = totpUri(secret, admin.user.email);
       const db = ctx.db();
       await db
         .update(schema.adminUsers)
-        .set({ totpSecret: secret, totpEnabled: 0, updatedAt: new Date() })
+        .set({ pendingTotpSecret: secret, updatedAt: new Date() })
         .where(eq(schema.adminUsers.id, admin.user.id));
       await auditLog(ctx, admin.user.id, "admin.totp_setup", "admin_user", admin.user.id, {});
       return { ok: true, error: null, secret, otpauthUrl };
@@ -609,7 +633,7 @@ export const authAdminActions: Record<string, PortalActionDef> = {
 
   adminEnableTotp: definePortalAction({
     description:
-      "Finishes TOTP setup: verifies a code from the authenticator app against the secret stored by adminSetupTotp and only then turns TOTP enforcement on.",
+      "Finishes TOTP setup: verifies a code from the authenticator app against the PENDING secret stored by adminSetupTotp (or the live secret when no rotation is pending) and only then promotes the pending secret to the live secret and turns TOTP enforcement on. A wrong code enables nothing and leaves the previous 2FA state exactly as it was.",
     request: z.object({
       token: z.string().min(1),
       code: z.string().min(6).max(8),
@@ -617,20 +641,159 @@ export const authAdminActions: Record<string, PortalActionDef> = {
     response: z.object({ ok: z.boolean(), error: z.string().nullable() }),
     async handler(ctx, args) {
       const admin = await requireAdmin(ctx, args.token);
+      await ensurePendingTotpColumn(ctx);
       const user = await loadUserRow(ctx, admin);
-      if (!user || !user.totpSecret) {
+      const secret = user?.pendingTotpSecret ?? user?.totpSecret;
+      if (!user || !secret) {
         return { ok: false, error: "totp_not_started" };
       }
-      if (!verifyTotp(user.totpSecret, args.code.trim())) {
+      if (!verifyTotp(secret, args.code.trim())) {
         return { ok: false, error: "invalid_code" };
       }
       const db = ctx.db();
       await db
         .update(schema.adminUsers)
-        .set({ totpEnabled: 1, updatedAt: new Date() })
+        .set({
+          totpSecret: secret,
+          pendingTotpSecret: null,
+          totpEnabled: 1,
+          updatedAt: new Date(),
+        })
         .where(eq(schema.adminUsers.id, user.id));
       await auditLog(ctx, user.id, "admin.totp_enable", "admin_user", user.id, {});
       return { ok: true, error: null };
+    },
+  }),
+
+  adminDisableTotp: definePortalAction({
+    description:
+      "Removes the signed-in admin's authenticator (disable / replace 2FA). Requires the current password AND a valid TOTP code or a one-time recovery code, so a hijacked session alone cannot strip the second factor. The secret, any pending secret and the recovery codes are all cleared, other sessions are revoked, and the account must be re-enrolled with adminSetupTotp + adminEnableTotp before the next login can pass the TOTP step.",
+    request: z.object({
+      token: z.string().min(1),
+      password: z.string().min(1).max(128),
+      code: z.string().min(6).max(64),
+    }),
+    response: z.object({ ok: z.boolean(), error: z.string().nullable() }),
+    async handler(ctx, args) {
+      const admin = await requireAdmin(ctx, args.token);
+      const user = await loadUserRow(ctx, admin);
+      if (!user) {
+        return { ok: false, error: "account_not_found" };
+      }
+      if (!verifyPassword(args.password, user.passwordHash)) {
+        return { ok: false, error: "wrong_password" };
+      }
+      if (!user.totpSecret) {
+        return { ok: false, error: "totp_not_enabled" };
+      }
+      let ok = verifyTotp(user.totpSecret, args.code.trim());
+      let remaining: string[] | null = null;
+      if (!ok) {
+        remaining = consumeRecoveryCode(
+          parseRecoveryHashes(user.recoveryCodes),
+          args.code.trim(),
+        );
+        ok = remaining !== null;
+      }
+      if (!ok) {
+        return { ok: false, error: "invalid_code" };
+      }
+      const db = ctx.db();
+      await ensurePendingTotpColumn(ctx);
+      await db
+        .update(schema.adminUsers)
+        .set({
+          totpSecret: null,
+          pendingTotpSecret: null,
+          totpEnabled: 0,
+          recoveryCodes: null,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.adminUsers.id, user.id));
+      // A 2FA change is security-sensitive: every other session dies.
+      await revokeAdminSessions(ctx, user.id, admin.sessionId);
+      await auditLog(ctx, user.id, "admin.totp_disable", "admin_user", user.id, {});
+      return { ok: true, error: null };
+    },
+  }),
+
+  adminResetUserTotp: definePortalAction({
+    description:
+      "Super Admin only: resets two-factor authentication for one admin account (lost phone, or an account that never enrolled). Generates a fresh TOTP secret and 8 recovery codes, stores the secret unenrolled (totpEnabled off), and returns the secret + codes exactly once for the Super Admin to hand to the account owner over a trusted channel. The owner's next login verifies a code against the new secret, which enrols it. Revokes all of the target's sessions, so a lost phone's sessions die at once.",
+    request: z.object({
+      token: z.string().min(1),
+      userId: z.number().int().positive().optional(),
+      // The Users page sends `id`.
+      id: z.number().int().positive().optional(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      error: z.string().nullable(),
+      secret: z.string().nullable(),
+      otpauthUrl: z.string().nullable(),
+      recoveryCodes: z.array(z.string()),
+    }),
+    async handler(ctx, args) {
+      const admin = await requireAdmin(ctx, args.token);
+      if (admin.user.role !== "super_admin") {
+        return {
+          ok: false,
+          error: "only_super_admin",
+          secret: null,
+          otpauthUrl: null,
+          recoveryCodes: [],
+        };
+      }
+      const userId = args.userId ?? args.id;
+      if (userId === undefined) {
+        return {
+          ok: false,
+          error: "user_id_required",
+          secret: null,
+          otpauthUrl: null,
+          recoveryCodes: [],
+        };
+      }
+      const db = ctx.db();
+      const rows = await db
+        .select()
+        .from(schema.adminUsers)
+        .where(eq(schema.adminUsers.id, userId))
+        .limit(1);
+      const target = rows[0];
+      if (!target) {
+        return {
+          ok: false,
+          error: "account_not_found",
+          secret: null,
+          otpauthUrl: null,
+          recoveryCodes: [],
+        };
+      }
+      await ensurePendingTotpColumn(ctx);
+      const secret = generateTotpSecret();
+      const { codes: recoveryCodes, hashed } = generateRecoveryCodes();
+      await db
+        .update(schema.adminUsers)
+        .set({
+          totpSecret: secret,
+          pendingTotpSecret: null,
+          totpEnabled: 0,
+          recoveryCodes: JSON.stringify(hashed),
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.adminUsers.id, userId));
+      await revokeAdminSessions(ctx, userId);
+      await auditLog(ctx, admin.user.id, "admin.totp_reset_user", "admin_user", userId, {
+        email: target.email,
+      });
+      return {
+        ok: true,
+        error: null,
+        secret,
+        otpauthUrl: totpUri(secret, target.email),
+        recoveryCodes,
+      };
     },
   }),
 
@@ -673,6 +836,7 @@ export const authAdminActions: Record<string, PortalActionDef> = {
     }),
     privileged: ["sendBriefingEmail"],
     async handler(ctx, args) {
+      const startedAt = Date.now();
       const email = args.email.toLowerCase().trim();
       const ip = requestIp(ctx, args.ip);
       const device = ctx.userAgent ?? "";
@@ -753,13 +917,19 @@ export const authAdminActions: Record<string, PortalActionDef> = {
         // failure) cannot be used to probe which emails are admins.
         await logLoginAttempt(ctx, user.id, email, false, "forgot_password_send_failed", ip, device);
       }
+      // Timing floor (H5): the unknown-email branch sleeps 500 ms,
+      // so the real branch pads to at least the same total — a fast
+      // send failure must not make real accounts measurably quicker
+      // than non-existent ones.
+      const elapsed = Date.now() - startedAt;
+      if (elapsed < 500) await sleep(500 - elapsed);
       return { ok: true, error: null };
     },
   }),
 
   adminResetPassword: definePortalAction({
     description:
-      "Completes a password reset with the 6-digit code emailed by adminForgotPassword. The code must match the latest unused, unexpired code for the account; on success the password is set, the code is marked used, and every session for the account is revoked. Every failure — unknown email, no code, wrong code, expired code — returns the same single error \"invalid_code\", so the action never reveals whether an address has an account or a code exists for it. A fresh bot/robot challenge must be passed first, and failed attempts are logged and count towards the IP lockout.",
+      "Completes a password reset with the 6-digit code emailed by adminForgotPassword. The code must match the latest unused, unexpired code for the account; on success the password is set, the code is marked used, and every session for the account is revoked. Every failure — unknown email, no code, wrong code, expired code — returns the same single error \"invalid_code\", so the action never reveals whether an address has an account or a code exists for it. A fresh bot/robot challenge must be passed first, and failed attempts are logged and count towards the IP lockout. When the account never enrolled an authenticator (no TOTP secret at all), a fresh secret + recovery codes are returned once in the response so the owner can enrol TOTP at the next login instead of being locked out — this only ever happens after the emailed code proved ownership of the account.",
     request: z.object({
       email: z.string().email(),
       code: z.string().regex(/^\d{6}$/),
@@ -767,21 +937,29 @@ export const authAdminActions: Record<string, PortalActionDef> = {
       ip: z.string().max(100).optional(),
       ...botCheckRequest,
     }),
-    response: z.object({ ok: z.boolean(), error: z.string().nullable() }),
+    response: z.object({
+      ok: z.boolean(),
+      error: z.string().nullable(),
+      /** Only set when the account had no TOTP secret at all: the
+       *  fresh secret + codes, shown once, to enrol at next login. */
+      totpSecret: z.string().nullable(),
+      otpauthUrl: z.string().nullable(),
+      recoveryCodes: z.array(z.string()),
+    }),
     async handler(ctx, args) {
       const email = args.email.toLowerCase().trim();
       const ip = requestIp(ctx, args.ip);
       const device = ctx.userAgent ?? "";
       const gate = await enforceBotCheck(ctx, args, email, ip, device);
       if (!gate.ok) {
-        return { ok: false, error: gate.error };
+        return { ok: false, error: gate.error, totpSecret: null, otpauthUrl: null, recoveryCodes: [] };
       }
       const user = await findUserByEmail(ctx, email);
       // One generic error for every failure below — unknown email,
       // no live code, and a wrong code are indistinguishable.
       const fail = async () => {
         await logLoginAttempt(ctx, user?.id ?? null, email, false, "password_reset_failed", ip, device);
-        return { ok: false, error: "invalid_code" };
+        return { ok: false, error: "invalid_code", totpSecret: null, otpauthUrl: null, recoveryCodes: [] };
       };
       if (!user) {
         return fail();
@@ -814,13 +992,36 @@ export const authAdminActions: Record<string, PortalActionDef> = {
         .update(schema.adminUsers)
         .set({ passwordHash: hashPassword(args.newPassword), updatedAt: new Date() })
         .where(eq(schema.adminUsers.id, user.id));
-      await db
-        .delete(schema.adminSessions)
-        .where(eq(schema.adminSessions.userId, user.id));
+      await revokeAdminSessions(ctx, user.id);
       await auditLog(ctx, user.id, "admin.password_reset", "admin_user", user.id, {
         email: user.email,
       });
-      return { ok: true, error: null };
+      // Never-enrolled account (no TOTP secret at all): hand the
+      // owner a fresh secret + recovery codes once, so the next
+      // login can enrol TOTP instead of dead-ending at
+      // totp_not_setup. Accounts that already have a secret keep it
+      // — a password reset never weakens an enrolled authenticator.
+      if (!user.totpSecret) {
+        const secret = generateTotpSecret();
+        const { codes: recoveryCodes, hashed } = generateRecoveryCodes();
+        await db
+          .update(schema.adminUsers)
+          .set({
+            totpSecret: secret,
+            totpEnabled: 0,
+            recoveryCodes: JSON.stringify(hashed),
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.adminUsers.id, user.id));
+        return {
+          ok: true,
+          error: null,
+          totpSecret: secret,
+          otpauthUrl: totpUri(secret, user.email),
+          recoveryCodes,
+        };
+      }
+      return { ok: true, error: null, totpSecret: null, otpauthUrl: null, recoveryCodes: [] };
     },
   }),
 

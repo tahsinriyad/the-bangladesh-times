@@ -8,7 +8,7 @@ import { useState, type FormEvent } from "react";
 import { adminApi } from "../adminApi";
 import type { TFn } from "../components/lang";
 import BotCheck, { type BotCheckValue } from "../components/BotCheck";
-import { ErrorBox, GhostButton, PrimaryButton, TextField } from "../components/ui";
+import { CopyField, ErrorBox, GhostButton, PrimaryButton, TextField } from "../components/ui";
 import { AuthShell } from "./Login";
 
 export interface ForgotProps {
@@ -29,6 +29,14 @@ export default function Forgot({ t, onBackToLogin }: ForgotProps) {
   const [botKey, setBotKey] = useState(0);
   const [resetBot, setResetBot] = useState<BotCheckValue | null>(null);
   const [resetBotKey, setResetBotKey] = useState(0);
+  // When the account never enrolled an authenticator, the reset
+  // returns a fresh TOTP secret + recovery codes once, so the owner
+  // can enrol at the next login instead of being locked out.
+  const [recoveredTotp, setRecoveredTotp] = useState<{
+    secret: string;
+    otpauthUrl: string;
+    recoveryCodes: string[];
+  } | null>(null);
 
   const requestCode = (e: FormEvent) => {
     e.preventDefault();
@@ -90,6 +98,13 @@ export default function Forgot({ t, onBackToLogin }: ForgotProps) {
       })
       .then((res) => {
         if (res.ok) {
+          if (res.totpSecret && res.otpauthUrl) {
+            setRecoveredTotp({
+              secret: res.totpSecret,
+              otpauthUrl: res.otpauthUrl,
+              recoveryCodes: res.recoveryCodes ?? [],
+            });
+          }
           setStep("done");
         } else {
           // One generic error for every failure — the server never
@@ -111,6 +126,43 @@ export default function Forgot({ t, onBackToLogin }: ForgotProps) {
         <p className="mb-4 text-sm text-[var(--text)]">
           {t("passwordResetDone")}
         </p>
+        {recoveredTotp ? (
+          <div className="mb-4 space-y-3 rounded-xl border border-[#095220] bg-[#e6f2ea] p-4 dark:bg-[#14301f]">
+            <p className="text-sm font-bold text-[#095220] dark:text-[#2f9e5f]">
+              Your account had no authenticator set up, so here is a new
+              one — save it now, it is shown once. Your next login will
+              ask for a code from the authenticator app set up with this
+              secret.
+            </p>
+            <CopyField
+              label={t("totpSecret")}
+              value={recoveredTotp.secret}
+              copyLabel={t("copy")}
+              copiedLabel={t("copied")}
+            />
+            <CopyField
+              label={t("otpauthUrl")}
+              value={recoveredTotp.otpauthUrl}
+              copyLabel={t("copy")}
+              copiedLabel={t("copied")}
+            />
+            <div>
+              <p className="mb-1 text-sm font-semibold text-[var(--text)]">
+                {t("recoveryCodes")}
+              </p>
+              <ul className="grid gap-2">
+                {recoveredTotp.recoveryCodes.map((code) => (
+                  <li
+                    key={code}
+                    className="rounded-lg bg-[var(--bg)] px-3 py-2 font-mono text-sm font-bold text-[var(--text)]"
+                  >
+                    {code}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        ) : null}
         <PrimaryButton onClick={onBackToLogin} className="w-full">
           {t("backToLogin")}
         </PrimaryButton>

@@ -278,6 +278,12 @@ export const adminUsers = sqliteTable(
     permissions: text("permissions"),
     totpSecret: text("totp_secret"),
     totpEnabled: integer("totp_enabled").notNull().default(0),
+    // Pending TOTP secret for a rotation / first setup (see
+    // adminSetupTotp): the new secret lives here until the user
+    // proves it with a live code (adminEnableTotp). The live secret
+    // and totpEnabled are never touched by setup, so starting a
+    // rotation can never silently switch 2FA off (H3).
+    pendingTotpSecret: text("pending_totp_secret"),
     recoveryCodes: text("recovery_codes"),
     suspended: integer("suspended").notNull().default(0),
     lastLoginAt: integer("last_login_at", { mode: "timestamp_ms" }),

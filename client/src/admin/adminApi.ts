@@ -164,6 +164,10 @@ export interface AdminActions {
     ok: boolean;
     error: string | null;
     requiresTotp: boolean;
+    /** True when the account has no authenticator at all yet: the
+     *  TOTP step cannot pass until a Super Admin resets 2FA for the
+     *  account or the owner recovers via Forgot password. */
+    requiresTotpSetup: boolean;
     token: string | null;
     user: AdminUser | null;
     /** Seconds until an IP lockout lifts; null when not locked out. */
@@ -196,11 +200,53 @@ export interface AdminActions {
     error: string | null;
     user: AdminUser | null;
   }>;
+  /** Changes the signed-in admin's own password (checks the current
+   *  one). All other sessions are revoked. */
+  adminChangePassword: (args: {
+    token: string;
+    currentPassword: string;
+    newPassword: string;
+  }) => Promise<{ ok: boolean; error: string | null }>;
+  /** Starts TOTP setup / rotation: returns a fresh secret + otpauth
+   *  URL. The live secret is untouched until adminEnableTotp
+   *  verifies a code against the new one. */
+  adminSetupTotp: (args: { token: string }) => Promise<{
+    ok: boolean;
+    error: string | null;
+    secret: string | null;
+    otpauthUrl: string | null;
+  }>;
   /** Verifies a code against the secret from adminSetup/adminSetupTotp. */
   adminEnableTotp: (args: {
     token: string;
     code: string;
   }) => Promise<{ ok: boolean; error: string | null }>;
+  /** Removes the signed-in admin's authenticator. Requires the
+   *  current password + a valid TOTP or recovery code. */
+  adminDisableTotp: (args: {
+    token: string;
+    password: string;
+    code: string;
+  }) => Promise<{ ok: boolean; error: string | null }>;
+  /** Replaces the signed-in admin's recovery codes with a fresh set
+   *  of 8, returned once. The old codes stop working at once. */
+  adminRegenerateRecoveryCodes: (args: { token: string }) => Promise<{
+    ok: boolean;
+    error: string | null;
+    recoveryCodes: string[];
+  }>;
+  /** Super Admin only: resets 2FA for one account (lost phone, or
+   *  never enrolled). Returns a fresh secret + codes once. */
+  adminResetUserTotp: (args: {
+    token: string;
+    id: number;
+  }) => Promise<{
+    ok: boolean;
+    error: string | null;
+    secret: string | null;
+    otpauthUrl: string | null;
+    recoveryCodes: string[];
+  }>;
   adminForgotPassword: (args: {
     email: string;
     botChallengeToken: string;
@@ -217,7 +263,15 @@ export interface AdminActions {
     newPassword: string;
     botChallengeToken: string;
     botChallengeAnswer: string;
-  }) => Promise<{ ok: boolean; error: string | null }>;
+  }) => Promise<{
+    ok: boolean;
+    error: string | null;
+    /** Only set when the account had no authenticator at all: the
+     *  fresh secret + codes, shown once, to enrol at next login. */
+    totpSecret: string | null;
+    otpauthUrl: string | null;
+    recoveryCodes: string[];
+  }>;
   adminDashboard: (args: { token: string }) => Promise<DashboardData>;
   adminListArticles: (args: {
     token: string;

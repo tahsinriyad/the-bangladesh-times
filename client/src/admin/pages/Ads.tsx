@@ -257,6 +257,8 @@ export default function AdsPage({ token: tokenProp }: { token?: string }) {
       <h1 className="text-2xl font-black text-[var(--text)]">Ads</h1>
       <p className="text-sm text-[var(--dim)]">
         Manage ad slots, schedules and internal performance counters.
+        Custom HTML for a slot is set from Ad Placements and is
+        available to Super Admins only (and sanitised before it renders).
       </p>
       <div className="rounded-xl border border-[#095220] bg-[#e6f2ea] px-4 py-3 text-sm font-semibold text-[#095220] dark:bg-[#14301f] dark:text-[#2f9e5f]">
         Ads saved here go live on the public site in their slot while

@@ -20,6 +20,10 @@ export interface TotpProps {
   t: TFn;
   email: string;
   password: string;
+  /** True when the account has no authenticator at all yet (the
+   *  server said requiresTotpSetup): no code can pass until a Super
+   *  Admin resets 2FA or the owner recovers via Forgot password. */
+  totpSetupRequired?: boolean;
   onLoggedIn: (token: string, user: AdminUser) => void;
   onBack: () => void;
 }
@@ -28,6 +32,7 @@ export default function Totp({
   t,
   email,
   password,
+  totpSetupRequired,
   onLoggedIn,
   onBack,
 }: TotpProps) {
@@ -65,7 +70,9 @@ export default function Totp({
               ? t("tooManyAttempts")
               : res.error === "bot_check_failed"
                 ? t("botCheckFailed")
-                : t("invalidCode"),
+                : res.error === "totp_not_setup"
+                  ? t("totpNotSetup")
+                  : t("invalidCode"),
           );
           return;
         }
@@ -88,6 +95,11 @@ export default function Totp({
 
   return (
     <AuthShell t={t} title={t("totpTitle")} subtitle={t("totpSubtitle")}>
+      {totpSetupRequired ? (
+        <p className="mb-4 rounded-xl bg-[#09522014] px-4 py-3 text-sm font-semibold text-[var(--accent-2)]">
+          {t("totpNotSetup")}
+        </p>
+      ) : null}
       <form onSubmit={submit} className="space-y-4">
         <TextField
           label={t("totpCode")}
