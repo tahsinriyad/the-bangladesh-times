@@ -115,6 +115,13 @@ async function main() {
     outdir: ASSETS,
     entryNames: "[name]-[hash]",
     assetNames: "[name]-[hash]",
+    // Imported images must resolve to /assets/<name>-<hash>.<ext> in the
+    // served bundle. Without this, esbuild emits bare relative URLs
+    // ("./<name>-<hash>.png") which the browser resolves against the
+    // document URL ("/"), so every bundled image 404s at the site root
+    // and shows a broken-image icon — that is exactly what happened to
+    // the footer logos, the developer photo and the masthead wordmark.
+    publicPath: "/assets/",
     metafile: true,
     logLevel: "info",
   });

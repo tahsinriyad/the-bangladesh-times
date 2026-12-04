@@ -24,6 +24,7 @@ export const privileged = definePrivilegedContracts({
       recipients: z.array(z.string().email()).min(1).max(500),
       subject: z.string().min(1).max(300),
       body: z.string().min(1).max(100_000),
+      htmlBody: z.string().min(1).max(200_000).optional(),
     }),
     response: z.object({
       ok: z.boolean(),
@@ -123,18 +124,37 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
           "Gmail is not connected, so the briefing cannot be sent yet. Connect Gmail and try again.",
       };
     }
-    const result = await runCli([
-      "gmail",
-      "+send",
-      "--to",
-      from,
-      "--bcc",
-      args.recipients.join(","),
-      "--subject",
-      args.subject,
-      "--body",
-      args.body,
-    ]);
+    // With an HTML twin, send it as the body with --html: Gmail
+    // renders the logo header, and plain-text clients get Gmail's
+    // own text rendering of the same content. Without it, send the
+    // plain-text body as before.
+    const sendArgs = args.htmlBody
+      ? [
+          "gmail",
+          "+send",
+          "--to",
+          from,
+          "--bcc",
+          args.recipients.join(","),
+          "--subject",
+          args.subject,
+          "--body",
+          args.htmlBody,
+          "--html",
+        ]
+      : [
+          "gmail",
+          "+send",
+          "--to",
+          from,
+          "--bcc",
+          args.recipients.join(","),
+          "--subject",
+          args.subject,
+          "--body",
+          args.body,
+        ];
+    const result = await runCli(sendArgs);
     if (result.code !== 0) {
       return {
         ok: false,

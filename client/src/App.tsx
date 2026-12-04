@@ -2110,29 +2110,32 @@ function PhotoLightbox({
 const DEVELOPER_PHOTO_URL: string | null = developerPhoto;
 
 // Footer "Including stories from" — logos only, no source names and no
-// story titles. Each logo is the publisher's own mark, fetched from the
-// publisher's own site/favicon (BBC, Al Jazeera, NYT, Prothom Alo and
-// Daily Star direct; Dhaka Tribune's favicon came via Google's favicon
-// service because dhakatribune.com blocks direct downloads with a bot
-// check). The Daily Star mark is its official site wordmark (SVG), so it
-// gets a wider tile; the rest are square tiles. Names survive only as
-// invisible alt text / aria-labels for screen readers.
+// story titles. Each logo is the publisher's own mark. BBC uses the real
+// BBC blocks logo (black blocks, white BBC letters) from the BBC's own
+// site, as a wide tile; BBC Bangla is the same blocks plus বাংলা in BBC
+// red, as on bbc.com/bengali. The Daily Star mark is its official site
+// wordmark (SVG), also a wide tile. Names survive only as invisible alt
+// text / aria-labels for screen readers. If a logo ever fails to load,
+// its tile hides itself instead of showing a broken-image icon.
 const FOOTER_SOURCES: {
   name: string;
   href: string;
   logo: string;
   wide?: boolean;
 }[] = [
-  { name: "BBC News", href: "https://www.bbc.co.uk/news", logo: bbcLogo },
+  { name: "BBC News", href: "https://www.bbc.co.uk/news", logo: bbcLogo, wide: true },
   { name: "Al Jazeera", href: "https://www.aljazeera.com", logo: alJazeeraLogo },
   { name: "The New York Times", href: "https://www.nytimes.com", logo: nytLogo },
   { name: "Prothom Alo", href: "https://www.prothomalo.com", logo: prothomAloLogo },
   { name: "The Daily Star", href: "https://www.thedailystar.net", logo: dailyStarLogo, wide: true },
   { name: "Dhaka Tribune", href: "https://www.dhakatribune.com/", logo: dhakaTribuneLogo },
-  { name: "BBC Bangla", href: "https://www.bbc.com/bengali", logo: bbcBanglaLogo },
+  { name: "BBC Bangla", href: "https://www.bbc.com/bengali", logo: bbcBanglaLogo, wide: true },
 ];
 
 function DeveloperCard({ onClose }: { onClose: () => void }) {
+  // If the photo ever fails to load, fall back to the "TR" initials
+  // instead of showing a broken-image icon.
+  const [photoFailed, setPhotoFailed] = useState(false);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -2175,11 +2178,12 @@ function DeveloperCard({ onClose }: { onClose: () => void }) {
             </svg>
           </button>
           <div className="flex flex-col items-center text-center">
-            {DEVELOPER_PHOTO_URL ? (
+            {DEVELOPER_PHOTO_URL && !photoFailed ? (
               <img
                 src={DEVELOPER_PHOTO_URL}
                 alt="Tahsinullah Riyad"
-                className="h-20 w-20 rounded-full object-cover ring-2 ring-[var(--accent-2)]"
+                onError={() => setPhotoFailed(true)}
+                className="h-20 w-20 rounded-full bg-[var(--space-surface-alt)] object-cover ring-2 ring-[var(--accent-2)]"
               />
             ) : (
               <span
@@ -2993,6 +2997,9 @@ export function App() {
           <img
             src={wordmarkColor}
             alt=""
+            onError={(e) => {
+              e.currentTarget.style.display = "none";
+            }}
             className="brand-panel mx-auto block h-auto w-full max-w-xl"
           />
         </h1>
@@ -3808,6 +3815,9 @@ export function App() {
             <img
               src={wordmarkColor}
               alt=""
+              onError={(e) => {
+                e.currentTarget.style.display = "none";
+              }}
               className="brand-panel mx-auto block h-auto w-full max-w-xs"
             />
           </p>
@@ -3881,6 +3891,11 @@ export function App() {
                   src={s.logo}
                   alt={s.name}
                   loading="lazy"
+                  onError={(e) => {
+                    // Never show a broken-image icon: hide the whole tile.
+                    const tile = e.currentTarget.closest("a");
+                    if (tile) (tile as HTMLElement).style.display = "none";
+                  }}
                   className={s.wide ? "h-6 w-auto" : "h-7 w-7 object-contain"}
                 />
               </a>

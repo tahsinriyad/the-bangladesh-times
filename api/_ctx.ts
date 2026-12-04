@@ -145,16 +145,43 @@ async function sendBriefingEmailViaGmail(
       error: "Gmail token refresh returned no access token.",
     };
   }
-  const mime = [
-    `From: ${sender}`,
-    `To: ${sender}`,
-    `Bcc: ${args.recipients.join(", ")}`,
-    `Subject: ${encodeSubject(args.subject)}`,
-    `Content-Type: text/plain; charset="utf-8"`,
-    "Content-Transfer-Encoding: base64",
-    "",
-    Buffer.from(args.body, "utf8").toString("base64"),
-  ].join("\r\n");
+  // Multipart/alternative when an HTML twin is supplied: HTML
+  // clients show the logo-headed version, plain-text clients get
+  // the text body. Without it, the original single-part text mail.
+  const boundary = `tbt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const textPart = Buffer.from(args.body, "utf8").toString("base64");
+  const mime = args.htmlBody
+    ? [
+        `From: ${sender}`,
+        `To: ${sender}`,
+        `Bcc: ${args.recipients.join(", ")}`,
+        `Subject: ${encodeSubject(args.subject)}`,
+        "MIME-Version: 1.0",
+        `Content-Type: multipart/alternative; boundary="${boundary}"`,
+        "",
+        `--${boundary}`,
+        `Content-Type: text/plain; charset="utf-8"`,
+        "Content-Transfer-Encoding: base64",
+        "",
+        textPart,
+        `--${boundary}`,
+        `Content-Type: text/html; charset="utf-8"`,
+        "Content-Transfer-Encoding: base64",
+        "",
+        Buffer.from(args.htmlBody, "utf8").toString("base64"),
+        `--${boundary}--`,
+        "",
+      ].join("\r\n")
+    : [
+        `From: ${sender}`,
+        `To: ${sender}`,
+        `Bcc: ${args.recipients.join(", ")}`,
+        `Subject: ${encodeSubject(args.subject)}`,
+        `Content-Type: text/plain; charset="utf-8"`,
+        "Content-Transfer-Encoding: base64",
+        "",
+        textPart,
+      ].join("\r\n");
   const raw = Buffer.from(mime, "utf8").toString("base64url");
   const sendRes = await fetch(
     "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",

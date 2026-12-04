@@ -34,6 +34,11 @@ export type SendBriefingEmailArgs = {
   recipients: string[];
   subject: string;
   body: string;
+  /** Optional HTML twin of `body`, headed by the site logo. When
+   *  present the sender delivers a multipart/alternative message so
+   *  HTML-capable clients show the logo header and plain-text
+   *  clients still get `body`. */
+  htmlBody?: string;
 };
 
 export type SendBriefingEmailResult = {

@@ -1946,6 +1946,81 @@ function composeBriefingBody(args: {
   return lines.join("\n");
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+// HTML twin of composeBriefingBody: the same stories, weather and
+// prayer facts, headed by the site's own wordmark served from the
+// live domain (https://thebangladeshtimes.asf.run/newsletter-logo.png)
+// so recipients see The Bangladesh Times masthead at the top of the
+// mail. The image is hosted, never attached: an attachment-only
+// image shows only to the sender's own client, while a hosted image
+// loads for every recipient whose client shows remote images.
+// The plain-text body stays the fallback for clients that do not
+// render HTML.
+const NEWSLETTER_LOGO_URL =
+  "https://thebangladeshtimes.asf.run/newsletter-logo.png";
+
+function composeBriefingHtml(args: {
+  dateLabel: string;
+  stories: ArticleRow[];
+  weather: CityWeather[];
+  prayers: CityPrayers[];
+}): string {
+  const storyRows = args.stories
+    .map((story, i) => {
+      const summary =
+        story.description && story.description.length > 240
+          ? `${story.description.slice(0, 240).trimEnd()}…`
+          : (story.description ?? "");
+      return [
+        `<p style="margin:0 0 16px 0;font-family:Georgia,serif;font-size:16px;line-height:1.5;color:#1a1a1a;">`,
+        `<strong>${i + 1}. ${escapeHtml(story.title)}</strong> — ${escapeHtml(story.source)}<br>`,
+        summary ? `${escapeHtml(summary)}<br>` : "",
+        `<a href="${escapeHtml(story.url)}" style="color:#095220;">Read the full story</a>`,
+        `</p>`,
+      ].join("");
+    })
+    .join("\n");
+
+  const facts: string[] = [];
+  for (const city of args.weather) {
+    facts.push(
+      `${city.city} ${city.temperatureC}°C, ${city.condition.toLowerCase()}`,
+    );
+  }
+  const dhakaPrayers = args.prayers.find((c) => c.city === "Dhaka");
+  if (dhakaPrayers) {
+    facts.push(
+      `Dhaka prayers — Fajr ${to12Hour(dhakaPrayers.fajr)}, Dhuhr ${to12Hour(dhakaPrayers.dhuhr)}, Asr ${to12Hour(dhakaPrayers.asr)}, Maghrib ${to12Hour(dhakaPrayers.maghrib)}, Isha ${to12Hour(dhakaPrayers.isha)}`,
+    );
+  }
+  const factsHtml =
+    facts.length > 0
+      ? `<p style="margin:24px 0 0 0;font-family:Georgia,serif;font-size:14px;line-height:1.5;color:#555;"><strong>Today at a glance</strong><br>${escapeHtml(facts.join(" · "))}</p>`
+      : "";
+
+  return [
+    `<div style="text-align:center;padding:24px 0 8px 0;">`,
+    `<img src="${NEWSLETTER_LOGO_URL}" alt="The Bangladesh Times" width="260" style="display:block;margin:0 auto;max-width:260px;height:auto;border:0;">`,
+    `<p style="margin:12px 0 0 0;font-family:Georgia,serif;font-size:13px;letter-spacing:3px;color:#095220;">THE MORNING BRIEFING</p>`,
+    `<p style="margin:4px 0 0 0;font-family:Georgia,serif;font-size:13px;color:#777;">${escapeHtml(args.dateLabel)}</p>`,
+    `</div>`,
+    `<div style="max-width:600px;margin:0 auto;padding:0 20px 24px 20px;">`,
+    `<p style="font-family:Georgia,serif;font-size:16px;line-height:1.5;color:#1a1a1a;">Good morning. Here are the stories leading The Bangladesh Times today.</p>`,
+    storyRows,
+    factsHtml,
+    `<hr style="border:0;border-top:1px solid #ddd;margin:28px 0 12px 0;">`,
+    `<p style="font-family:Georgia,serif;font-size:12px;line-height:1.5;color:#888;">You are receiving The Morning Briefing because you subscribed to The Bangladesh Times. To stop these emails, open The Bangladesh Times and use Unsubscribe in the newsletter box.</p>`,
+    `</div>`,
+  ].join("\n");
+}
+
 /* --------------------------------- actions -------------------------------- */
 
 // Concurrent refresh triggers are a real pattern here — the hourly
@@ -2949,6 +3024,12 @@ export const Actions = {
         weather,
         prayers: prayers.cities,
       });
+      const htmlBody = composeBriefingHtml({
+        dateLabel,
+        stories,
+        weather,
+        prayers: prayers.cities,
+      });
 
       // Claim the day BEFORE sending: the sends-log row goes in first
       // (recipients 0 = "in flight"), atomically — if this insert
@@ -2988,6 +3069,7 @@ export const Actions = {
             recipients: chunk,
             subject: `The Morning Briefing — ${dateLabel}`,
             body,
+            htmlBody,
           },
         );
         if (!result.ok) {
