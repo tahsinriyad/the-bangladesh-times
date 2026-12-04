@@ -18,10 +18,10 @@ import {
   STRINGS,
   clockTime,
   containsBangla,
-  dhakaTodayLabel,
   fill,
   fullDateTime,
   isLangCode,
+  liveUtcDateTime,
   localeOf,
   longDhakaDate,
   sourceLabel,
@@ -3462,6 +3462,15 @@ export function App() {
     }
   });
   const t = STRINGS[lang];
+
+  // Live international clock for the hero dateline: ticks every second
+  // and the dateline renders it in UTC only — no Dhaka clock in the hero.
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
   const changeLang = (next: LangCode) => {
     setLang(next);
     try {
@@ -4176,8 +4185,8 @@ export function App() {
       {/* Dateline bar */}
       <div className="border-b border-[var(--border)] pt-safe">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2 text-xs text-[var(--dim)] sm:px-6">
-          <p>
-            {dhakaTodayLabel(lang)} · {t.dhakaEdition}
+          <p className="tabular-nums">
+            {liveUtcDateTime(lang, now)} · {t.dhakaEdition}
           </p>
           <p className="flex flex-wrap items-center gap-2">
             {main.data?.lastUpdated ? (

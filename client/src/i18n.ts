@@ -1829,6 +1829,24 @@ export function dhakaTodayLabel(lang: LangCode): string {
   }).format(new Date());
 }
 
+/** Live international clock for the hero dateline: "Friday, 5 December
+    2026, 20:02:11 UTC" — date + time in UTC, ticking every second.
+    The hero shows UTC only, never a Dhaka clock. */
+export function liveUtcDateTime(lang: LangCode, now: Date): string {
+  const text = new Intl.DateTimeFormat(LOCALES[lang], {
+    timeZone: "UTC",
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(now);
+  return `${text} UTC`;
+}
+
 // All clock times on the portal are Dhaka times (the paper's home
 // timezone), on a 12-hour clock with AM/PM — e.g. "Friday, 4 December
 // 2026 at 8:25 AM" for the footer's "Last updated" line.
