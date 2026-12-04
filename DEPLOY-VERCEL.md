@@ -179,9 +179,11 @@ the business logic in `server/src/actions.ts` did not change:
 1. `ctx.db` → `deploy/db.ts`'s `getDb()` (same Drizzle schema, Turso).
 2. `ctx.inference.complete(...)` → an OpenAI-compatible chat call
    using `OPENAI_API_KEY` (same prompts, same Zod response schemas).
-3. `sendBriefingEmail` → the Gmail API (`googleapis` package,
-   `gmail.users.messages.send`) using the `GMAIL_*` variables, with
-   subscribers in BCC exactly as now.
+3. `sendBriefingEmail` → the Gmail API over plain HTTPS (`fetch`
+   against oauth2.googleapis.com + gmail.googleapis.com) using the
+   `GMAIL_*` variables, with subscribers in BCC exactly as now. (Not
+   the `googleapis` package: it bundles every Google API into the
+   function — ~36 MB — and crashes it at load time.)
 4. Client transport: point `client/src/api.ts` at `/api/actions`
    (the rewrite already maps `/actions` there) and rebuild the bundle
    with Vite/esbuild in place of the Muse bundler, then commit the

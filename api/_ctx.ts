@@ -20,9 +20,12 @@
 //     not-configured result, and the action releases its claim so a
 //     later call can try again.
 //
-// No secret value is ever logged or returned.
+// The Gmail send uses plain HTTPS (fetch) against Google's token and
+// Gmail endpoints — deliberately NOT the `googleapis` package: that
+// package bundles every Google API into the serverless function
+// (~36 MB) and crashes the function at load time with a dynamic
+// require of child_process. No secret value is ever logged or returned.
 
-import { google } from "googleapis";
 import { z } from "zod";
 import { getDb } from "../deploy/db.js";
 import {
@@ -115,9 +118,33 @@ async function sendBriefingEmailViaGmail(
         "GMAIL_SENDER (see DEPLOY-VERCEL.md §3).",
     };
   }
-  const oauth2 = new google.auth.OAuth2(clientId, clientSecret);
-  oauth2.setCredentials({ refresh_token: refreshToken });
-  const gmail = google.gmail({ version: "v1", auth: oauth2 });
+  // Exchange the stored refresh token for a short-lived access token.
+  const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      client_id: clientId,
+      client_secret: clientSecret,
+      refresh_token: refreshToken,
+    }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!tokenRes.ok) {
+    return {
+      ok: false,
+      sentCount: 0,
+      error: `Gmail token refresh failed: HTTP ${tokenRes.status}`,
+    };
+  }
+  const tokenData = (await tokenRes.json()) as { access_token?: unknown };
+  if (typeof tokenData.access_token !== "string" || !tokenData.access_token) {
+    return {
+      ok: false,
+      sentCount: 0,
+      error: "Gmail token refresh returned no access token.",
+    };
+  }
   const mime = [
     `From: ${sender}`,
     `To: ${sender}`,
@@ -129,7 +156,25 @@ async function sendBriefingEmailViaGmail(
     Buffer.from(args.body, "utf8").toString("base64"),
   ].join("\r\n");
   const raw = Buffer.from(mime, "utf8").toString("base64url");
-  await gmail.users.messages.send({ userId: "me", requestBody: { raw } });
+  const sendRes = await fetch(
+    "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${tokenData.access_token}`,
+      },
+      body: JSON.stringify({ raw }),
+      signal: AbortSignal.timeout(30_000),
+    },
+  );
+  if (!sendRes.ok) {
+    return {
+      ok: false,
+      sentCount: 0,
+      error: `Gmail send failed: HTTP ${sendRes.status}`,
+    };
+  }
   return { ok: true, sentCount: args.recipients.length, error: null };
 }
 
