@@ -1,11 +1,13 @@
 // Traffic (worker B2, Sector B — traffic).
-// Daily / weekly / monthly visitor views from the portal's own internal
-// read counts (adminAnalytics, falling back to adminDashboard's
+// Daily / weekly / monthly articles-read counts from the portal's own
+// internal read counts (adminAnalytics, falling back to adminDashboard's
 // trafficByDay), plus top-sections and top-sources tables and an honest
-// GA4 slot. There is NO Google Analytics ID configured yet, so the GA4
-// card says so plainly — traffic here is internal counts only, never
-// third-party analytics, and nothing is faked when the backend has not
-// returned a value yet.
+// GA4 slot. The by-day series counts DISTINCT articles whose last read
+// fell on that day (read_history keeps one row per article), so it is
+// labelled "articles read", never "visitor views" or "visits" — total
+// views are only the articles.views sums. Traffic here is internal
+// counts only, never third-party analytics, and nothing is faked when
+// the backend has not returned a value yet.
 //
 // BACKEND STATUS (2026-12-05): worker A's server/src/admin-actions.ts
 // does not exist yet, so adminAnalytics / adminDashboard are
@@ -305,7 +307,7 @@ export default function Traffic() {
 
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <StatCard
-              label={`Total views (${GRANULARITY_LABELS[granularity].toLowerCase()})`}
+              label={`Articles read (${GRANULARITY_LABELS[granularity].toLowerCase()})`}
               value={stats.total}
               hint={`${stats.buckets} ${granularity === "daily" ? "days" : granularity === "weekly" ? "weeks" : "months"} · ${coverageHint}`}
             />
@@ -331,8 +333,8 @@ export default function Traffic() {
           </div>
 
           <Card
-            title="Visitor views"
-            subtitle={`${GRANULARITY_LABELS[granularity]} view · ${granularityHint} ${coverageHint}`}
+            title="Articles read"
+            subtitle={`${GRANULARITY_LABELS[granularity]} articles read · ${granularityHint} ${coverageHint}`}
             action={
               <div className="flex flex-wrap items-center gap-2">
                 <div
@@ -385,9 +387,15 @@ export default function Traffic() {
             <TrafficChart
               data={points}
               variant={variant}
-              emptyLabel="No views recorded yet — traffic will appear here once readers open stories."
-              ariaLabel={`${GRANULARITY_LABELS[granularity]} visitor views chart`}
+              emptyLabel="No reads recorded yet — traffic will appear here once readers open stories."
+              ariaLabel={`${GRANULARITY_LABELS[granularity]} articles read chart`}
             />
+            <p className="mt-2 text-xs text-[var(--dim)]">
+              Counts distinct articles whose last read fell on that day
+              (read history keeps one row per article) — not total views
+              or visits. Total article views are the separate
+              &ldquo;Total views&rdquo; figure in Analytics.
+            </p>
           </Card>
 
           <div className="grid gap-4 lg:grid-cols-2">

@@ -301,8 +301,10 @@ export default function SettingsPage({
               />
             </label>
             <p className="mt-1 text-xs text-[var(--dim)]">
-              Stored only. The public site reads it from settings; leaving
-              it empty means GA4 is not configured.
+              Format G-XXXXXXXXXX. When a valid ID is saved, the public
+              site loads the GA4 script for that ID; leaving it empty (or
+              mistyped) means GA4 is not configured and no GA4 script
+              loads.
             </p>
           </section>
 

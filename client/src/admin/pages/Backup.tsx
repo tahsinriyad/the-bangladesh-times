@@ -8,30 +8,43 @@ import { useRef, useState } from "react";
 import { api } from "../../api";
 
 interface AdminApi {
-  adminBackup(args: { token: string }): Promise<Record<string, unknown>>;
+  adminBackup(args: { token: string }): Promise<{
+    exportedAt?: string;
+    data?: string;
+    excludedTables?: string[];
+    secretsStripped?: boolean;
+  }>;
   adminRestore(args: {
     token: string;
     data: Record<string, unknown>;
   }): Promise<{
     ok: boolean;
     restored?: Record<string, number>;
+    skipped?: string[];
   }>;
 }
 
 const adminApi = api as unknown as AdminApi;
 
-// Top-level keys adminRestore accepts (ADMIN-PLAN.md): originals,
-// categories, tags, pages, menus, media, ads, settings only.
-const RESTORABLE_KEYS = [
-  "originals",
+// The server's backup format: { format: "tbt-admin-backup",
+// version: 1, exportedAt, tables: { <table>: [...] } }. Only the
+// restorable tables are imported by a restore; the other tables in
+// the file are skipped and reported, never imported.
+const RESTORABLE_TABLES = [
+  "original_articles",
   "categories",
   "tags",
-  "pages",
+  "site_pages",
   "menus",
-  "media",
+  "media_items",
   "ads",
-  "settings",
+  "admin_settings",
 ] as const;
+
+// Secret-looking field names that must never appear in a backup
+// file. A file containing one is refused here, before it is sent.
+const SECRET_FIELD_RE =
+  /password[_-]?hash|totp[_-]?secret|recovery[_-]?code|token[_-]?hash|p256dh|vapid|api[_-]?key/i;
 
 const btnPrimary =
   "rounded-lg bg-[#095220] px-4 py-2 text-sm font-bold text-white hover:bg-[#0a6b2a] disabled:opacity-50";
@@ -50,19 +63,35 @@ function validateBackup(data: unknown): string | null {
     return "Not a backup file: the top level must be a JSON object.";
   }
   const obj = data as Record<string, unknown>;
-  const present = RESTORABLE_KEYS.filter((k) => k in obj);
-  if (present.length === 0) {
-    return `Not a backup file: none of the expected sections (${RESTORABLE_KEYS.join(", ")}) were found.`;
+  // The server's own export format (format + tables). The old check
+  // looked for top-level "originals"/"categories"/... keys that the
+  // server never emits, so a backup exported from this very page was
+  // rejected here as "not a backup file" and could never be restored.
+  if (obj["format"] !== "tbt-admin-backup" || obj["version"] !== 1) {
+    return 'Not a The Bangladesh Times backup: expected format "tbt-admin-backup", version 1.';
   }
-  for (const key of present) {
-    const v = obj[key];
-    if (key === "settings") {
-      if (!v || typeof v !== "object" || Array.isArray(v)) {
-        return `Invalid backup: “settings” must be an object.`;
-      }
-    } else if (!Array.isArray(v)) {
-      return `Invalid backup: “${key}” must be an array.`;
+  const tables = obj["tables"];
+  if (!tables || typeof tables !== "object" || Array.isArray(tables)) {
+    return "Invalid backup: missing the “tables” object.";
+  }
+  const tableNames = Object.keys(tables as Record<string, unknown>);
+  if (tableNames.length === 0) {
+    return "Invalid backup: the “tables” object is empty.";
+  }
+  for (const name of tableNames) {
+    const rows = (tables as Record<string, unknown>)[name];
+    if (!Array.isArray(rows)) {
+      return `Invalid backup: table “${name}” must be an array.`;
     }
+  }
+  if (!tableNames.some((t) => (RESTORABLE_TABLES as readonly string[]).includes(t))) {
+    return `Invalid backup: none of the restorable tables (${RESTORABLE_TABLES.join(", ")}) are present.`;
+  }
+  // Secret scan: refuse any file carrying a secret-looking field,
+  // before it is sent to the server (which refuses it too).
+  const text = JSON.stringify(data);
+  if (SECRET_FIELD_RE.test(text)) {
+    return "This backup is refused: it contains a secret-looking field (password hash, TOTP secret, recovery code, token hash, push key or API key). Backups must never contain secrets — export a fresh backup from the panel instead.";
   }
   return null;
 }
@@ -82,8 +111,16 @@ export default function BackupPage({ token: tokenProp }: { token?: string }) {
     setError(null);
     setNotice(null);
     try {
-      const data = await adminApi.adminBackup({ token });
-      const blob = new Blob([JSON.stringify(data, null, 2)], {
+      const res = await adminApi.adminBackup({ token });
+      // The server returns { exportedAt, formatVersion, tables, data }
+      // where `data` is the backup document itself (a JSON string).
+      // The old code downloaded the whole wrapper, so the downloaded
+      // file was not a backup at all and could never be restored.
+      const docText =
+        typeof res.data === "string"
+          ? res.data
+          : JSON.stringify(res, null, 2);
+      const blob = new Blob([docText], {
         type: "application/json",
       });
       const url = URL.createObjectURL(blob);
@@ -95,7 +132,9 @@ export default function BackupPage({ token: tokenProp }: { token?: string }) {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      setNotice("Backup downloaded as a JSON file.");
+      setNotice(
+        `Backup downloaded as a JSON file.${res.excludedTables && res.excludedTables.length > 0 ? ` Sessions and push subscriptions are never included in a backup (${res.excludedTables.join(", ")} excluded).` : ""}`,
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to export backup.");
     } finally {
@@ -152,7 +191,11 @@ export default function BackupPage({ token: tokenProp }: { token?: string }) {
             .map(([k, n]) => `${k}: ${n}`)
             .join(", ")
         : "done";
-      setNotice(`Backup restored (${counts}).`);
+      const skippedText =
+        res.skipped && res.skipped.length > 0
+          ? ` Skipped (not restorable): ${res.skipped.join("; ")}.`
+          : "";
+      setNotice(`Backup restored (${counts}).${skippedText}`);
       setParsed(null);
       setFileName(null);
       if (fileRef.current) fileRef.current.value = "";
@@ -163,17 +206,24 @@ export default function BackupPage({ token: tokenProp }: { token?: string }) {
     }
   }
 
-  const sections = parsed
-    ? RESTORABLE_KEYS.filter((k) => k in parsed)
-    : [];
+  const tablesObj =
+    parsed && typeof parsed["tables"] === "object" && parsed["tables"] !== null
+      ? (parsed["tables"] as Record<string, unknown>)
+      : {};
+  const sections = Object.keys(tablesObj).filter((k) =>
+    (RESTORABLE_TABLES as readonly string[]).includes(k),
+  );
+  const skippedSections = Object.keys(tablesObj).filter(
+    (k) => !(RESTORABLE_TABLES as readonly string[]).includes(k),
+  );
 
   return (
     <div className="space-y-4">
       <h1 className="text-2xl font-black text-[var(--text)]">Backup</h1>
       <p className="text-sm text-[var(--dim)]">
         Export the panel&apos;s content as JSON, or restore from a backup
-        file. Backups never include password hashes, TOTP secrets or
-        recovery codes.
+        file. Backups never include password hashes, TOTP secrets,
+        recovery codes, session token hashes or push subscription keys.
       </p>
 
       {error && (
@@ -234,12 +284,18 @@ export default function BackupPage({ token: tokenProp }: { token?: string }) {
               {sections.map((k) => (
                 <li key={k}>
                   {k}
-                  {Array.isArray(parsed[k])
-                    ? ` (${(parsed[k] as unknown[]).length} rows)`
+                  {Array.isArray(tablesObj[k])
+                    ? ` (${(tablesObj[k] as unknown[]).length} rows)`
                     : ""}
                 </li>
               ))}
             </ul>
+            {skippedSections.length > 0 && (
+              <p className="mt-2 text-xs text-[var(--dim)]">
+                Also in the file, skipped by a restore (never imported):{" "}
+                {skippedSections.join(", ")}.
+              </p>
+            )}
             <div className="mt-3 flex gap-2">
               <button
                 type="button"
