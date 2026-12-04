@@ -130,8 +130,11 @@ export const contactMessages = sqliteTable("contact_messages", {
 export const storyComments = sqliteTable("story_comments", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   articleId: integer("article_id")
-    .notNull()
-    .references(() => articles.id),
+    // C6: no FOREIGN KEY to articles(id) — an original article's
+    // public id is offset by 1,000,000,000 and never exists in the
+    // RSS articles table, so the FK rejected every comment on an
+    // original. Existence is checked in actions.ts (storyExists).
+    .notNull(),
   parentId: integer("parent_id"),
   authorName: text("author_name").notNull(),
   authorEmail: text("author_email"),
@@ -154,8 +157,8 @@ export const storyReactions = sqliteTable(
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
     articleId: integer("article_id")
-      .notNull()
-      .references(() => articles.id),
+      // C6: no FOREIGN KEY to articles(id) — see storyComments above.
+      .notNull(),
     clientId: text("client_id").notNull(),
     reaction: text("reaction", {
       enum: ["like", "love", "care", "angry"],
@@ -382,6 +385,11 @@ export const originalArticles = sqliteTable(
     })
       .notNull()
       .default("draft"),
+    // Status the article held before it was trashed (set by
+    // adminDeleteOriginal / adminBulkOriginal trash, cleared on
+    // restore), so adminRestoreOriginal returns the article to its
+    // previous status instead of always dropping it to draft.
+    previousStatus: text("previous_status"),
     authorId: integer("author_id").references(() => adminUsers.id),
     authorName: text("author_name"),
     imageUrl: text("image_url"),
