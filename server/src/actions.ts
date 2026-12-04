@@ -2143,6 +2143,14 @@ async function pickBriefingStories(
 }
 
 
+// The site owner's email. A comment whose stored email matches it
+// (case-insensitive) is flagged verified server-side in
+// getStoryEngagement. Email-claim only — there is no login, so anyone
+// who types this address would get the badge too.
+const OWNER_EMAIL = "t.riyad.2k9@gmail.com";
+const isOwnerEmail = (email: string | null | undefined): boolean =>
+  typeof email === "string" && email.trim().toLowerCase() === OWNER_EMAIL;
+
 export const Actions = {
   refreshFeed: defineAction({
     description:
@@ -3649,9 +3657,16 @@ export const Actions = {
   // per story or comment; tapping the same reaction again removes it,
   // tapping another changes it. Counts come from the tables, never
   // invented.
+  //
+  // Owner verification is email-claim only: a comment whose stored
+  // email matches the owner's address (case-insensitive) is flagged
+  // verified server-side, so the client cannot fake it by editing
+  // local state — but anyone who types that email address would get
+  // the badge too, because there is no login. That is the limit of
+  // this design.
   getStoryEngagement: defineAction({
     description:
-      "Returns one story's reactions and its guest comments: the four reaction counts (Like, Love, Care, Angry), the requesting browser's own reaction, and every comment with its author name, text, reply link, reaction counts and the browser's own comment reaction. Emails and client ids are never returned.",
+      "Returns one story's reactions and its guest comments: the four reaction counts (Like, Love, Care, Angry), the requesting browser's own reaction, and every comment with its author name, text, reply link, reaction counts, the browser's own comment reaction, and whether the comment is from the verified owner. Emails and client ids are never returned.",
     request: z.object({
       articleId: z.number().int().positive(),
       clientId: z.string().trim().min(8).max(128).optional(),
@@ -3673,6 +3688,7 @@ export const Actions = {
           id: z.number(),
           parentId: z.number().nullable(),
           authorName: z.string(),
+          isVerified: z.boolean(),
           replyToName: z.string().nullable(),
           body: z.string(),
           createdAt: z.string(),
@@ -3758,6 +3774,7 @@ export const Actions = {
           id: c.id,
           parentId: c.parentId,
           authorName: c.authorName,
+          isVerified: isOwnerEmail(c.authorEmail),
           replyToName: c.parentId ? (byName.get(c.parentId) ?? null) : null,
           body: c.body,
           createdAt: c.createdAt.toISOString(),

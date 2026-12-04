@@ -43,6 +43,7 @@ import {
 } from "./seo";
 import wordmarkColor from "./assets/wordmark-color.png";
 import developerPhoto from "./assets/developer-photo.jpg";
+import ownerPhoto from "./assets/owner-photo.jpg";
 import bbcLogo from "./assets/source-logos/bbc.png";
 import bbcBanglaLogo from "./assets/source-logos/bbc-bangla.png";
 import alJazeeraLogo from "./assets/source-logos/al-jazeera.png";
@@ -477,12 +478,16 @@ function ShareButton({ article }: { article: Article }) {
 
 // Guest comments and the four story reactions (Like, Love, Care,
 // Angry). There is no login: a commenter types a name and an email
-// once, the browser saves both in localStorage, and next time the
-// form is already filled in — they just type the comment. The email
-// is only for identifying/remembering the commenter; it is never
-// shown anywhere, only the name is. Reactions are deduped per
-// browser by a localStorage client id, and the server enforces the
-// same rule, so counts come from the database and survive reloads.
+// once, the browser saves both in localStorage, and from then on the
+// form never asks for them again — it just shows "Commenting as
+// <name>" with a small Change option, and the reader only types the
+// comment. The email is only for identifying/remembering the
+// commenter; it is never shown anywhere, only the name is. A comment
+// whose stored email matches the owner's address is flagged verified
+// server-side and shows the owner's photo plus a blue checkmark.
+// Reactions are deduped per browser by a localStorage client id, and
+// the server enforces the same rule, so counts come from the database
+// and survive reloads.
 
 type ReactionKind = "like" | "love" | "care" | "angry";
 
@@ -522,6 +527,9 @@ const COMMENT_TEXT = {
     deleteConfirm: "Delete this comment?",
     deleteFailed: "That comment could not be deleted.",
     postFailed: "Your comment could not be posted. Please try again.",
+    commentingAs: "Commenting as {name}",
+    changeIdentity: "Change",
+    verified: "Verified",
   },
   bn: {
     reactionsTitle: "এই খবরটি আপনার কেমন লাগল?",
@@ -551,6 +559,9 @@ const COMMENT_TEXT = {
     deleteConfirm: "এই মন্তব্যটি মুছে ফেলবেন?",
     deleteFailed: "মন্তব্যটি মোছা যায়নি।",
     postFailed: "মন্তব্যটি পোস্ট করা যায়নি। আবার চেষ্টা করুন।",
+    commentingAs: "{name} হিসেবে মন্তব্য করছেন",
+    changeIdentity: "বদলান",
+    verified: "যাচাইকৃত",
   },
 } as const;
 
@@ -732,6 +743,11 @@ function CommentForm({
   const [email, setEmail] = useState(saved.email);
   const [body, setBody] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // Identity persistence: name + email are typed ONCE and saved in
+  // localStorage. While a name is saved, the form never asks for it
+  // again — it just shows "Commenting as <name>" with a small Change
+  // option, and the reader only types the comment.
+  const [editingIdentity, setEditingIdentity] = useState(!saved.name);
   const queryClient = useQueryClient();
   const post = useMutation({
     mutationFn: () =>
@@ -748,6 +764,7 @@ function CommentForm({
       addMyCommentId(data.comment.id);
       setBody("");
       setError(null);
+      setEditingIdentity(false);
       void queryClient.invalidateQueries({
         queryKey: ["story-engagement", articleId],
       });
@@ -777,31 +794,48 @@ function CommentForm({
           ) : null}
         </p>
       ) : null}
-      <div className="grid gap-2 sm:grid-cols-2">
-        <label className="block">
-          <span className="sr-only">{strings.yourName}</span>
-          <input
-            type="text"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder={strings.yourName}
-            maxLength={50}
-            required
-            className="w-full border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] outline-none focus:border-[var(--accent)]"
-          />
-        </label>
-        <label className="block">
-          <span className="sr-only">{strings.yourEmail}</span>
-          <input
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder={`${strings.yourEmail} (${strings.optionalLabel})`}
-            maxLength={254}
-            className="w-full border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] outline-none focus:border-[var(--accent)]"
-          />
-        </label>
-      </div>
+      {saved.name && !editingIdentity ? (
+        <p className="flex items-center justify-between gap-2 text-sm text-[var(--text)]">
+          <span>
+            {fill(strings.commentingAs, {
+              name: name.trim() || saved.name,
+            })}
+          </span>
+          <button
+            type="button"
+            onClick={() => setEditingIdentity(true)}
+            className="shrink-0 text-xs font-bold uppercase tracking-wider text-[var(--accent-2)] underline"
+          >
+            {strings.changeIdentity}
+          </button>
+        </p>
+      ) : (
+        <div className="grid gap-2 sm:grid-cols-2">
+          <label className="block">
+            <span className="sr-only">{strings.yourName}</span>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={strings.yourName}
+              maxLength={50}
+              required
+              className="w-full border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] outline-none focus:border-[var(--accent)]"
+            />
+          </label>
+          <label className="block">
+            <span className="sr-only">{strings.yourEmail}</span>
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder={`${strings.yourEmail} (${strings.optionalLabel})`}
+              maxLength={254}
+              className="w-full border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] outline-none focus:border-[var(--accent)]"
+            />
+          </label>
+        </div>
+      )}
       <label className="mt-2 block">
         <span className="sr-only">{strings.writeComment}</span>
         <textarea
@@ -886,17 +920,34 @@ function CommentNode({
   return (
     <article className={depth > 0 ? "border-l-2 border-[var(--accent-2)] pl-3" : ""}>
       <div className="flex items-start gap-2.5">
-        <span
-          aria-hidden="true"
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-sm font-bold text-white"
-        >
-          {(comment.authorName.trim()[0] ?? "?").toUpperCase()}
-        </span>
+        {comment.isVerified ? (
+          <img
+            src={ownerPhoto}
+            alt=""
+            className="h-8 w-8 shrink-0 rounded-full object-cover"
+          />
+        ) : (
+          <span
+            aria-hidden="true"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-sm font-bold text-white"
+          >
+            {(comment.authorName.trim()[0] ?? "?").toUpperCase()}
+          </span>
+        )}
         <div className="min-w-0 flex-1">
           <p className="flex flex-wrap items-baseline gap-x-2 text-sm">
             <span className="font-bold text-[var(--text)]">
               {comment.authorName}
             </span>
+            {comment.isVerified ? (
+              <span
+                title={strings.verified}
+                aria-label={strings.verified}
+                className="inline-flex h-4 w-4 translate-y-px items-center justify-center rounded-full bg-blue-500 text-[10px] font-bold leading-none text-white"
+              >
+                ✓
+              </span>
+            ) : null}
             <span className="text-xs text-[var(--dim)]">
               {timeAgo(comment.createdAt, t)}
             </span>
