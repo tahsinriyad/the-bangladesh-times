@@ -59,6 +59,7 @@ export function isAuthorizedCron(req: VercelReq): boolean {
  */
 export async function invokeAction(
   action: string,
+  args: Record<string, unknown> = {},
 ): Promise<{ ok: boolean; status: number; body: string }> {
   const endpoint = process.env.ACTIONS_ENDPOINT;
   if (!endpoint) {
@@ -79,7 +80,7 @@ export async function invokeAction(
         ? { authorization: `Bearer ${process.env.CRON_SECRET}` }
         : {}),
     },
-    body: JSON.stringify({ action, args: {} }),
+    body: JSON.stringify({ action, args }),
   });
   return { ok: res.ok, status: res.status, body: await res.text() };
 }

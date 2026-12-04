@@ -19,6 +19,13 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     res.status(401).json({ ok: false, error: "Missing or wrong cron secret." });
     return;
   }
-  const result = await invokeAction("refreshFeed");
+  // Force the refresh: refreshFeed is a no-op when the cache is under
+  // 30 minutes old, so a plain call from the hourly schedule would do
+  // nothing whenever a manual/verification refresh ran recently (that
+  // is exactly what skipped the 23:00 run on 2026-12-04, 11 minutes
+  // after the setup verification refresh at 22:49). The scheduled run
+  // must actually fetch, once an hour; the 30-minute gate still applies
+  // to on-open refreshes from visitors.
+  const result = await invokeAction("refreshFeed", { force: true });
   res.status(result.ok ? 200 : result.status).send(result.body);
 }
