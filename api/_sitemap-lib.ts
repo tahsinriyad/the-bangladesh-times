@@ -51,6 +51,7 @@ export const VIEWS: { path: string; changefreq: string; priority: string }[] = [
   { path: "terms", changefreq: "monthly", priority: "0.3" },
   { path: "disclaimer", changefreq: "monthly", priority: "0.3" },
   { path: "cookies", changefreq: "monthly", priority: "0.3" },
+  { path: "sitemap", changefreq: "monthly", priority: "0.4" },
 ];
 
 export const HREFLANG_CODES = [

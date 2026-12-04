@@ -169,6 +169,11 @@ const VIEWS: Record<string, { title: string; description: string }> = {
     description:
       "The Bangladesh Times cookie policy: the portal sets no advertising or tracking cookies; language and theme preferences stay in the reader's own browser.",
   },
+  sitemap: {
+    title: "Sitemap — Every Page on The Bangladesh Times",
+    description:
+      "The sitemap for The Bangladesh Times: every news section, every trust page (About, FAQ, Privacy Policy, Terms of Use, Disclaimer, Cookie Policy, Contact) and the machine-readable sitemap files.",
+  },
 };
 
 /** Trust pages with clean direct URLs (/about, /faq, …) — their
@@ -181,6 +186,7 @@ const TRUST_PAGE_KEYS = new Set([
   "terms",
   "disclaimer",
   "cookies",
+  "sitemap",
 ]);
 
 type Story = {
@@ -602,6 +608,7 @@ const TRUST_PAGES: readonly PageKey[] = [
   "terms",
   "disclaimer",
   "cookies",
+  "sitemap",
 ];
 
 function isTrustPage(value: string | null): value is PageKey {
@@ -629,6 +636,55 @@ function trustPageHtml(key: PageKey): string {
     // already published on the About and FAQ pages.
     parts.push(
       "        <p>You can also email the newsroom at info@thebangladeshtimes.asf.run.</p>",
+    );
+  }
+  if (key === "sitemap") {
+    // Real links, not just text: the sitemap page exists so readers
+    // and crawlers can follow every part of the portal.
+    const linkList = (heading: string, links: [string, string][]) =>
+      [
+        `        <h2>${escapeHtml(heading)}</h2>`,
+        "        <ul>",
+        ...links.map(
+          ([label, href]) =>
+            `          <li><a href="${escapeAttr(href)}">${escapeHtml(label)}</a></li>`,
+        ),
+        "        </ul>",
+      ];
+    parts.push(
+      ...linkList("News sections", [
+        ["Front page", `${ORIGIN}/`],
+        ["Live Blog", `${ORIGIN}/?section=live`],
+        ["World", `${ORIGIN}/?section=world`],
+        ["Bangladesh", `${ORIGIN}/?section=bangladesh`],
+        ["Opinion", `${ORIGIN}/?section=opinion`],
+        ["Business", `${ORIGIN}/?section=business`],
+        ["Technology", `${ORIGIN}/?section=technology`],
+        ["Sports", `${ORIGIN}/?section=sports`],
+        ["Entertainment", `${ORIGIN}/?section=entertainment`],
+        ["Health", `${ORIGIN}/?section=health`],
+        ["Science", `${ORIGIN}/?section=science`],
+        ["Bangla", `${ORIGIN}/?section=bangla`],
+        ["Photo of the Day", `${ORIGIN}/?section=photos`],
+        ["Archive", `${ORIGIN}/?section=archive`],
+      ]),
+      ...linkList("About this site", [
+        ["About", `${ORIGIN}/about`],
+        ["FAQ", `${ORIGIN}/faq`],
+        ["Privacy Policy", `${ORIGIN}/privacy`],
+        ["Terms of Use", `${ORIGIN}/terms`],
+        ["Disclaimer", `${ORIGIN}/disclaimer`],
+        ["Cookie Policy", `${ORIGIN}/cookies`],
+        ["Contact", `${ORIGIN}/contact`],
+      ]),
+      ...linkList("Machine-readable files", [
+        ["Sitemap index", `${ORIGIN}/sitemap.xml`],
+        ["Sitemap — newest stories", `${ORIGIN}/sitemap-news.xml`],
+        ["Sitemap — all stories", `${ORIGIN}/sitemap-stories.xml`],
+        ["Sitemap — pages", `${ORIGIN}/sitemap-pages.xml`],
+        ["robots.txt", `${ORIGIN}/robots.txt`],
+        ["llms.txt", `${ORIGIN}/llms.txt`],
+      ]),
     );
   }
   parts.push("      </main>");

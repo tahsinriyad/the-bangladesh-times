@@ -135,6 +135,7 @@ const PAGE_KEYS: readonly string[] = [
   "terms",
   "disclaimer",
   "cookies",
+  "sitemap",
 ];
 
 function initialTab(): TabKey {
@@ -2233,6 +2234,8 @@ function pageTitle(extra: (typeof EXTRA_STRINGS)["en"], page: PageKey): string {
       return extra.pageDisclaimer;
     case "cookies":
       return extra.pageCookies;
+    case "sitemap":
+      return extra.pageSitemap;
   }
 }
 
@@ -2450,8 +2453,80 @@ function InfoPage({
           ))}
         </section>
       ))}
+      {page === "sitemap" ? <SitemapLinks /> : null}
       {page === "contact" ? <ContactForm /> : null}
     </article>
+  );
+}
+
+// The human-readable sitemap page: the same link lists the prerender
+// endpoint emits as raw HTML, so readers and crawlers can follow
+// every part of the portal from /sitemap.
+function SitemapLinks() {
+  const { lang } = useUi();
+  const bn = lang === "bn";
+  const sections: [string, string, string][] = [
+    ["Front page", "প্রথম পাতা", "/"],
+    ["Live Blog", "লাইভ ব্লগ", "/?section=live"],
+    ["World", "বিশ্ব", "/?section=world"],
+    ["Bangladesh", "বাংলাদেশ", "/?section=bangladesh"],
+    ["Opinion", "মতামত", "/?section=opinion"],
+    ["Business", "ব্যবসা", "/?section=business"],
+    ["Technology", "প্রযুক্তি", "/?section=technology"],
+    ["Sports", "খেলাধুলা", "/?section=sports"],
+    ["Entertainment", "বিনোদন", "/?section=entertainment"],
+    ["Health", "স্বাস্থ্য", "/?section=health"],
+    ["Science", "বিজ্ঞান", "/?section=science"],
+    ["Bangla", "বাংলা", "/?section=bangla"],
+    ["Photo of the Day", "দিনের ছবি", "/?section=photos"],
+    ["Archive", "আর্কাইভ", "/?section=archive"],
+  ];
+  const trust: [string, string, string][] = [
+    ["About", "আমাদের সম্পর্কে", "/about"],
+    ["FAQ", "প্রায়শই জিজ্ঞাসিত প্রশ্ন", "/faq"],
+    ["Privacy Policy", "গোপনীয়তা নীতি", "/privacy"],
+    ["Terms of Use", "ব্যবহারের শর্তাবলি", "/terms"],
+    ["Disclaimer", "দায়মুক্তি", "/disclaimer"],
+    ["Cookie Policy", "কুকি নীতি", "/cookies"],
+    ["Contact", "যোগাযোগ", "/contact"],
+  ];
+  const files: [string, string, string][] = [
+    ["Sitemap index", "Sitemap index", "/sitemap.xml"],
+    ["Sitemap — newest stories", "Sitemap — newest stories", "/sitemap-news.xml"],
+    ["Sitemap — all stories", "Sitemap — all stories", "/sitemap-stories.xml"],
+    ["Sitemap — pages", "Sitemap — pages", "/sitemap-pages.xml"],
+    ["robots.txt", "robots.txt", "/robots.txt"],
+    ["llms.txt", "llms.txt", "/llms.txt"],
+  ];
+  const group = (
+    heading: string,
+    links: [string, string, string][],
+  ) => (
+    <section className="mt-7">
+      <h3 className="font-news text-xl font-bold">{heading}</h3>
+      <ul className="mt-2.5 list-disc space-y-1.5 pl-5 text-[15px] leading-relaxed">
+        {links.map(([label, labelBn, href]) => (
+          <li key={href}>
+            <a
+              href={href}
+              className="font-semibold text-[var(--accent-2)] hover:underline"
+            >
+              {bn ? labelBn ?? label : label}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+  return (
+    <>
+      {group(bn ? "সংবাদ বিভাগ" : "News sections", sections)}
+      {group(bn ? "এই সাইট সম্পর্কে" : "About this site", trust)}
+      {group(
+        bn ? "মেশিনের পড়ার মতো ফাইল" : "Machine-readable files",
+        files,
+      )}
+    </>
   );
 }
 
@@ -3865,6 +3940,7 @@ function SiteFooter({
             ["terms", EXTRA_STRINGS[lang].pageTerms],
             ["disclaimer", EXTRA_STRINGS[lang].pageDisclaimer],
             ["cookies", EXTRA_STRINGS[lang].pageCookies],
+            ["sitemap", EXTRA_STRINGS[lang].pageSitemap],
           ] as [PageKey, string][]
         ).map(([key, label], i) => (
           <span key={key} className="inline-flex items-center">

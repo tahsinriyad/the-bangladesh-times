@@ -81,6 +81,10 @@
    "source": "/cookies"
   },
   {
+   "destination": "/api/prerender?page=sitemap",
+   "source": "/sitemap"
+  },
+  {
    "destination": "/api/sitemap-pages",
    "source": "/sitemap-pages.xml"
   },
