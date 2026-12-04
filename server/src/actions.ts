@@ -26,12 +26,13 @@ import {
   definePortalAction as defineAction,
   type PortalCtx as Ctx,
 } from "./portal-context.js";
-import { and, asc, desc, eq, gte, inArray, like, lt, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, like, lt, lte, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 
 import * as schema from "./schema.js";
 import { adminActions } from "./admin-actions.js";
 import { getSetting, getSiteMode, type SiteMode } from "./admin-auth.js";
+import { sanitizeAdHtml, safeAdUrl } from "./ad-sanitize.js";
 import {
   issueBotChallenge,
   verifyBotChallenge,
@@ -532,6 +533,43 @@ function toOriginalPublic(
   };
 }
 
+// C6 fix — original articles in the public lists carry offset ids
+// (real id + ORIGINAL_ID_OFFSET) and their bodies, views, reactions
+// and comments live in original_articles, not in the RSS `articles`
+// table. Every public handler that resolves a story id must accept
+// both id spaces, or an original can never be opened, counted,
+// reacted to or commented on.
+/** The real original-article id for a public (offset) story id, or null. */
+function originalIdFromPublicId(articleId: number): number | null {
+  return articleId >= ORIGINAL_ID_OFFSET
+    ? articleId - ORIGINAL_ID_OFFSET
+    : null;
+}
+
+/** True when the public story id names an RSS story or a published original. */
+async function storyExists(ctx: Ctx, articleId: number): Promise<boolean> {
+  const db = ctx.db();
+  const rss = await db
+    .select({ id: schema.articles.id })
+    .from(schema.articles)
+    .where(eq(schema.articles.id, articleId))
+    .limit(1);
+  if (rss[0]) return true;
+  const origId = originalIdFromPublicId(articleId);
+  if (origId === null) return false;
+  const orig = await db
+    .select({ id: schema.originalArticles.id })
+    .from(schema.originalArticles)
+    .where(
+      and(
+        eq(schema.originalArticles.id, origId),
+        eq(schema.originalArticles.status, "published"),
+      ),
+    )
+    .limit(1);
+  return Boolean(orig[0]);
+}
+
 /** RSS article ids the admin panel hid or archived (article_overrides).
  *  Also returns the featured ids, which sort first in their section,
  *  and the breaking ids, which lead the breaking banner. Every public
@@ -578,12 +616,79 @@ function hiddenExclusion(hiddenIds: Set<number>): SQL | undefined {
     : undefined;
 }
 
-/** Published originals for the public lists: status published with
- *  no future scheduled_at. The section filter applies when one is
- *  given; source/topic filters exclude originals (they carry no
- *  publisher source or topic). Returns [] when the admin tables do
- *  not exist yet (migration 0014 not applied) so the public site
- *  keeps serving RSS instead of failing. */
+/** Publishes scheduled originals whose time has come: status
+ *  "scheduled" with scheduled_at <= now becomes "published" with
+ *  published_at = the scheduled time. Runs on every refresh/cron
+ *  call and on every public list read (via publishedOriginals and
+ *  the list handlers), so a scheduled story goes live at/after its
+ *  time with no admin action. The update matches only rows still
+ *  "scheduled", so a second run — or two racing runs — can never
+ *  publish the same story twice. Returns the number published. */
+async function publishDueOriginals(ctx: Ctx): Promise<number> {
+  const db = ctx.db();
+  const now = new Date();
+  try {
+    const updated = await db
+      .update(schema.originalArticles)
+      .set({
+        status: "published",
+        publishedAt: sql`coalesce(${schema.originalArticles.scheduledAt}, ${now.getTime()})`,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(schema.originalArticles.status, "scheduled"),
+          lte(schema.originalArticles.scheduledAt, now),
+        ),
+      )
+      .returning({ id: schema.originalArticles.id });
+    return updated.length;
+  } catch (err) {
+    // The admin tables do not exist yet (migration 0014 not
+    // applied): nothing scheduled, so nothing to publish.
+    if (err instanceof Error && /no such table/i.test(err.message)) return 0;
+    throw err;
+  }
+}
+
+/** One published original by real id, or null when it is not live
+ *  (missing, not published, or still scheduled for the future). */
+async function liveOriginalById(
+  ctx: Ctx,
+  realId: number,
+): Promise<typeof schema.originalArticles.$inferSelect | null> {
+  const db = ctx.db();
+  const now = new Date();
+  try {
+    const rows = await db
+      .select()
+      .from(schema.originalArticles)
+      .where(eq(schema.originalArticles.id, realId))
+      .limit(1);
+    const row = rows[0];
+    if (!row) return null;
+    if (row.status !== "published") return null;
+    if (row.scheduledAt && row.scheduledAt > now) return null;
+    return row;
+  } catch (err) {
+    if (err instanceof Error && /no such table/i.test(err.message)) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+/** SQL guard for "this original is live now": its scheduled time (if
+ *  any) has passed. Published originals normally carry no
+ *  scheduled_at at all (publishing clears it); the guard is the
+ *  second line of defence for rows that still carry one. */
+function originalDueCondition(): SQL | undefined {
+  return or(
+    sql`${schema.originalArticles.scheduledAt} IS NULL`,
+    sql`${schema.originalArticles.scheduledAt} <= ${Date.now()}`,
+  );
+}
+
 /** Published originals for the public lists: status published with
  *  no future scheduled_at. The section filter applies when one is
  *  given; source/topic filters exclude originals (they carry no
@@ -594,6 +699,10 @@ async function publishedOriginals(
   ctx: Ctx,
   section: string,
 ): Promise<typeof schema.originalArticles.$inferSelect[]> {
+  // A scheduled original whose time has come goes live first, so a
+  // list read is itself a publish trigger — the story appears here
+  // at/after its scheduled time even if no refresh ran in between.
+  await publishDueOriginals(ctx);
   const db = ctx.db();
   const now = Date.now();
   const scheduledOk = or(
@@ -627,6 +736,110 @@ async function bookmarkedIdSet(ctx: Ctx): Promise<Set<number>> {
     .select({ articleId: schema.bookmarks.articleId })
     .from(schema.bookmarks);
   return new Set(rows.map((r) => r.articleId));
+}
+
+/** Published originals inside a time window, for the public lists
+ *  that are time-boxed (Top, Trending, Live Blog, Photos, Archive).
+ *  The window uses the effective publish time — published_at, falling
+ *  back to created_at when a published row somehow carries none.
+ *  Publishes due scheduled originals first (same trigger as
+ *  publishedOriginals). Returns the page rows plus the true count in
+ *  the window, so totals stay honest. Returns empty when the admin
+ *  tables do not exist yet. */
+async function originalsInWindow(
+  ctx: Ctx,
+  opts: {
+    since?: Date;
+    until?: Date;
+    limit: number;
+    /** Rank by views then recency (Top / Trending / Photos) instead
+     *  of recency (Live Blog / Archive). */
+    byViews?: boolean;
+    /** Only originals carrying a picture (Photos). */
+    imageOnly?: boolean;
+  },
+): Promise<{
+  rows: (typeof schema.originalArticles.$inferSelect)[];
+  total: number;
+}> {
+  await publishDueOriginals(ctx);
+  const db = ctx.db();
+  const effective = sql`coalesce(${schema.originalArticles.publishedAt}, ${schema.originalArticles.createdAt})`;
+  const conditions: SQL[] = [
+    eq(schema.originalArticles.status, "published"),
+  ];
+  if (opts.since) conditions.push(gte(effective, opts.since));
+  if (opts.until) conditions.push(lt(effective, opts.until));
+  if (opts.imageOnly) {
+    conditions.push(sql`${schema.originalArticles.imageUrl} IS NOT NULL`);
+  }
+  const due = originalDueCondition();
+  if (due) conditions.push(due);
+  const where = and(...conditions);
+  try {
+    const [rows, countRows] = await Promise.all([
+      opts.byViews
+        ? db
+            .select()
+            .from(schema.originalArticles)
+            .where(where)
+            .orderBy(
+              desc(schema.originalArticles.views),
+              desc(effective),
+            )
+            .limit(opts.limit)
+        : db
+            .select()
+            .from(schema.originalArticles)
+            .where(where)
+            .orderBy(desc(effective))
+            .limit(opts.limit),
+      db
+        .select({ n: sql<number>`count(*)` })
+        .from(schema.originalArticles)
+        .where(where),
+    ]);
+    return { rows, total: countRows[0]?.n ?? 0 };
+  } catch (err) {
+    if (err instanceof Error && /no such table/i.test(err.message)) {
+      return { rows: [], total: 0 };
+    }
+    throw err;
+  }
+}
+
+/** Merge an RSS page and an originals page with the same ranking
+ *  every public list uses: most views first, ties by recency. */
+function mergeByViews(
+  rss: ArticleOut[],
+  originals: ArticleOut[],
+  limit: number,
+): ArticleOut[] {
+  return [...rss, ...originals]
+    .sort((a, b) => {
+      if (a.views !== b.views) return b.views - a.views;
+      if (a.publishedAt !== b.publishedAt) {
+        return a.publishedAt < b.publishedAt ? 1 : -1;
+      }
+      return b.id - a.id;
+    })
+    .slice(0, limit);
+}
+
+/** Merge an RSS page and an originals page newest-first. */
+function mergeByRecency(
+  rss: ArticleOut[],
+  originals: ArticleOut[],
+  limit: number,
+): ArticleOut[] {
+  return [...rss, ...originals]
+    .sort((a, b) => {
+      if (a.publishedAt !== b.publishedAt) {
+        return a.publishedAt < b.publishedAt ? 1 : -1;
+      }
+      return b.id - a.id;
+    })
+    .slice(0, limit);
 }
 
 // Publisher names reach the cache with whatever casing the feed's
@@ -2357,6 +2570,13 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       const db = ctx.db();
+      // Scheduled originals whose time has come go live on this run
+      // too — the 15-minute cron is the auto-publish trigger, and it
+      // runs before the mode gate below (that gate is about fetching
+      // outside news; a timed publish of the team's own story is not
+      // a fetch, and while the site is in maintenance the public
+      // notice hides the lists anyway).
+      await publishDueOriginals(ctx);
       // In maintenance, under-attack and freeze modes no new news is
       // fetched from any source — the cached edition stays as it is.
       // This covers the hourly cron and the on-open staleness check.
@@ -2463,6 +2683,18 @@ export const Actions = {
     response: z.object({ article: articleShape.nullable() }),
     async handler(ctx, args): Promise<{ article: ArticleOut | null }> {
       const db = ctx.db();
+      // An offset id names a portal original, not a wire story: the
+      // offset space is the originals' stable public id (the RSS and
+      // original tables both auto-increment from 1, so the raw ids
+      // collide — the offset is what keeps them apart). A shared
+      // ?story= link carrying one used to look the id up in the RSS
+      // table and find nothing, so the story never opened.
+      const origId = originalIdFromPublicId(args.articleId);
+      if (origId !== null) {
+        const row = await liveOriginalById(ctx, origId);
+        if (!row) return { article: null };
+        return { article: toOriginalPublic(row) };
+      }
       const rows = await db
         .select()
         .from(schema.articles)
@@ -2555,6 +2787,9 @@ export const Actions = {
       // Wrapped so a missing admin table can never break the sitemap.
       let originalCount = 0;
       try {
+        // A scheduled original whose time has come goes live first,
+        // so it enters the sitemap at/after its scheduled time.
+        await publishDueOriginals(ctx);
         const now = new Date();
         const originals = await db
           .select()
@@ -2789,10 +3024,61 @@ export const Actions = {
         .select({ n: sql<number>`count(*)` })
         .from(schema.articles)
         .where(conditions.length > 0 ? and(...conditions) : undefined);
+      const rssTotal = countRows[0]?.n ?? 0;
+      // Portal originals match on title, summary and body, and rank
+      // in with the wire stories by recency — the same ranking as
+      // every other list. A source/topic filter leaves them out (they
+      // carry no publisher source or topic), matching listArticles.
+      let originals: ArticleOut[] = [];
+      let origTotal = 0;
+      if (!args.source && !args.topic) {
+        await publishDueOriginals(ctx);
+        const origPattern = `%${args.query.replace(/[%_]/g, "")}%`;
+        const origMatch = or(
+          like(schema.originalArticles.title, origPattern),
+          like(schema.originalArticles.summary, origPattern),
+          like(schema.originalArticles.body, origPattern),
+        );
+        const origConditions: SQL[] = [
+          eq(schema.originalArticles.status, "published"),
+        ];
+        if (origMatch) origConditions.push(origMatch);
+        const due = originalDueCondition();
+        if (due) origConditions.push(due);
+        try {
+          const origRows = await db
+            .select()
+            .from(schema.originalArticles)
+            .where(and(...origConditions))
+            .orderBy(desc(schema.originalArticles.publishedAt))
+            .limit(args.limit);
+          originals = origRows.map((row) => toOriginalPublic(row));
+          const origCountRows = await db
+            .select({ n: sql<number>`count(*)` })
+            .from(schema.originalArticles)
+            .where(and(...origConditions));
+          origTotal = origCountRows[0]?.n ?? 0;
+        } catch (err) {
+          if (!(err instanceof Error && /no such table/i.test(err.message))) {
+            throw err;
+          }
+        }
+      }
+      const articles = [
+        ...rows.map((row) => toArticle(row, bookmarkedIds)),
+        ...originals,
+      ]
+        .sort((a, b) => {
+          if (a.publishedAt !== b.publishedAt) {
+            return a.publishedAt < b.publishedAt ? 1 : -1;
+          }
+          return b.id - a.id;
+        })
+        .slice(0, args.limit);
       return {
-        articles: rows.map((row) => toArticle(row, bookmarkedIds)),
+        articles,
         lastUpdated: await lastUpdatedIso(ctx),
-        total: countRows[0]?.n ?? 0,
+        total: rssTotal + origTotal,
       };
     },
   }),
@@ -2803,6 +3089,16 @@ export const Actions = {
     response: z.object({ bookmarked: z.boolean() }),
     async handler(ctx, args) {
       const db = ctx.db();
+      // Bookmarks reference RSS rows only (the bookmarks table's
+      // article_id points at the articles table), so an original
+      // cannot be saved — but that is a limit of saving, not a
+      // missing story: say so plainly instead of the old "no longer
+      // available" error.
+      if (originalIdFromPublicId(args.articleId) !== null) {
+        throw new Error(
+          "Original stories can't be saved yet — saving works for wire stories only.",
+        );
+      }
       const existing = await db
         .select({ id: schema.bookmarks.id })
         .from(schema.bookmarks)
@@ -2837,6 +3133,22 @@ export const Actions = {
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
       const db = ctx.db();
+      // C6: an original article's view counts on its own row (its
+      // public id is offset by ORIGINAL_ID_OFFSET); read history is
+      // RSS-only, so an original view is counted but not historied.
+      const origId = originalIdFromPublicId(args.articleId);
+      if (origId !== null) {
+        await db
+          .update(schema.originalArticles)
+          .set({ views: sql`${schema.originalArticles.views} + 1` })
+          .where(
+            and(
+              eq(schema.originalArticles.id, origId),
+              eq(schema.originalArticles.status, "published"),
+            ),
+          );
+        return { ok: true };
+      }
       // A story can age out of the cache between the reader seeing it
       // and this call landing; writing history for a missing article
       // failed the whole batch (and lost the view count with it). A
@@ -2931,10 +3243,25 @@ export const Actions = {
         )
         .orderBy(desc(schema.articles.views), desc(schema.articles.publishedAt))
         .limit(args.limit);
+      // Portal originals rank in with the wire stories by the same
+      // rule — most views first, ties by recency — so a widely read
+      // original makes the Top 5 like any wire story. (Original
+      // views are counted by recordView; before that fix they stayed
+      // at zero and originals could never rank here at all.)
+      const { rows: origRows } = await originalsInWindow(ctx, {
+        since,
+        limit: args.limit,
+        byViews: true,
+      });
+      const articles = mergeByViews(
+        rows.map((row) => toArticle(row, bookmarkedIds)),
+        origRows.map((row) => toOriginalPublic(row)),
+        args.limit,
+      );
       return {
-        articles: rows.map((row) => toArticle(row, bookmarkedIds)),
+        articles,
         lastUpdated: await lastUpdatedIso(ctx),
-        total: rows.length,
+        total: articles.length,
       };
     },
   }),
@@ -2962,10 +3289,22 @@ export const Actions = {
         )
         .orderBy(desc(schema.articles.views), desc(schema.articles.publishedAt))
         .limit(args.limit);
+      // Originals rank in by the same views-then-recency rule as the
+      // wire stories (see listTopStories).
+      const { rows: origRows } = await originalsInWindow(ctx, {
+        since,
+        limit: args.limit,
+        byViews: true,
+      });
+      const articles = mergeByViews(
+        rows.map((row) => toArticle(row, bookmarkedIds)),
+        origRows.map((row) => toOriginalPublic(row)),
+        args.limit,
+      );
       return {
-        articles: rows.map((row) => toArticle(row, bookmarkedIds)),
+        articles,
         lastUpdated: await lastUpdatedIso(ctx),
-        total: rows.length,
+        total: articles.length,
       };
     },
   }),
@@ -3061,10 +3400,23 @@ export const Actions = {
         )
         .orderBy(desc(schema.articles.views), desc(schema.articles.publishedAt))
         .limit(args.limit);
+      // Originals carrying a picture rank in by the same
+      // views-then-recency rule.
+      const { rows: origRows } = await originalsInWindow(ctx, {
+        since,
+        limit: args.limit,
+        byViews: true,
+        imageOnly: true,
+      });
+      const articles = mergeByViews(
+        rows.map((row) => toArticle(row, bookmarkedIds)),
+        origRows.map((row) => toOriginalPublic(row)),
+        args.limit,
+      );
       return {
-        articles: rows.map((row) => toArticle(row, bookmarkedIds)),
+        articles,
         lastUpdated: await lastUpdatedIso(ctx),
-        total: rows.length,
+        total: articles.length,
       };
     },
   }),
@@ -3121,10 +3473,21 @@ export const Actions = {
         .select({ n: sql<number>`count(*)` })
         .from(schema.articles)
         .where(dayWindow);
+      // Originals published that Dhaka day belong in the archive
+      // too, newest first with the wire stories.
+      const { rows: origRows, total: origTotal } = await originalsInWindow(
+        ctx,
+        { since: start, until: end, limit: args.limit },
+      );
+      const articles = mergeByRecency(
+        rows.map((row) => toArticle(row, bookmarkedIds)),
+        origRows.map((row) => toOriginalPublic(row)),
+        args.limit,
+      );
       return {
-        articles: rows.map((row) => toArticle(row, bookmarkedIds)),
+        articles,
         lastUpdated: await lastUpdatedIso(ctx),
-        total: countRows[0]?.n ?? rows.length,
+        total: (countRows[0]?.n ?? rows.length) + origTotal,
       };
     },
   }),
@@ -3155,10 +3518,21 @@ export const Actions = {
         .where(windowCond)
         .orderBy(desc(schema.articles.publishedAt))
         .limit(args.limit);
+      // Originals published in the window join the rolling timeline
+      // newest-first with the wire stories.
+      const { rows: origRows, total: origTotal } = await originalsInWindow(
+        ctx,
+        { since, limit: args.limit },
+      );
+      const articles = mergeByRecency(
+        rows.map((row) => toArticle(row, bookmarkedIds)),
+        origRows.map((row) => toOriginalPublic(row)),
+        args.limit,
+      );
       return {
-        articles: rows.map((row) => toArticle(row, bookmarkedIds)),
+        articles,
         lastUpdated: await lastUpdatedIso(ctx),
-        total: countRows[0]?.n ?? 0,
+        total: (countRows[0]?.n ?? 0) + origTotal,
       };
     },
   }),
@@ -3392,10 +3766,10 @@ export const Actions = {
 
   sendMorningBriefing: defineAction({
     description:
-      "Emails The Morning Briefing — the day's most-read stories — to every newsletter subscriber from info@thebangladeshtimes.asf.run via Resend. Each subscriber gets only the topics they picked (empty choice means every topic). Runs on the daily 7:00 AM Asia/Dhaka schedule and can also be triggered from the signup box. A no-op when today's briefing already went out or when nobody is subscribed.",
+      "Emails The Morning Briefing — the day's most-read stories — to every newsletter subscriber from info@thebangladeshtimes.asf.run via Resend. Each subscriber gets only the topics they picked (empty choice means every topic). Runs on the daily 7:00 AM Asia/Dhaka schedule and can also be triggered from the signup box. A no-op when today's briefing already went out or when nobody is subscribed. H14: honours the admin briefing setting — when briefing_enabled is 0 in admin_settings the scheduled send is skipped and reports status disabled instead of sending.",
     request: z.object({}),
     response: z.object({
-      status: z.enum(["sent", "already_sent", "no_subscribers"]),
+      status: z.enum(["sent", "already_sent", "no_subscribers", "disabled"]),
       recipients: z.number(),
       stories: z.number(),
       dateKey: z.string(),
@@ -3404,6 +3778,25 @@ export const Actions = {
     async handler(ctx) {
       const db = ctx.db();
       const { key: dateKey, label: dateLabel } = dhakaToday();
+
+      // H14: the scheduled send honours the admin setting. A missing
+      // setting (or a missing admin_settings table) means enabled —
+      // the daily 07:00 briefing must keep going out by default.
+      let briefingDisabled = false;
+      try {
+        briefingDisabled =
+          (await getSetting(ctx, "briefing_enabled")) === "0";
+      } catch {
+        briefingDisabled = false;
+      }
+      if (briefingDisabled) {
+        return {
+          status: "disabled" as const,
+          recipients: 0,
+          stories: 0,
+          dateKey,
+        };
+      }
 
       const already = await db
         .select()
@@ -3913,9 +4306,13 @@ export const Actions = {
           id: r.id,
           name: r.name,
           slot: r.slot,
-          code: r.code ?? "",
-          imageUrl: r.imageUrl ?? null,
-          targetUrl: r.targetUrl ?? null,
+          // H17 — defence in depth: even a malicious row written
+          // before sanitising existed is cleaned here, at serve time,
+          // before it can reach a reader's browser. Unsafe link /
+          // image URLs are dropped the same way.
+          code: sanitizeAdHtml(r.code ?? ""),
+          imageUrl: safeAdUrl(r.imageUrl),
+          targetUrl: safeAdUrl(r.targetUrl),
         })),
       };
     },
@@ -3953,7 +4350,7 @@ export const Actions = {
 
   listBreaking: defineAction({
     description:
-      "Lists the stories the admin marked as breaking (article_overrides breaking flag), newest first, plus the homepage's chosen breaking story first when one is set (homepage.breaking_article_id). The breaking banner reads this first and falls back to the freshest wires when nothing is flagged — so a breaking flag set in the panel actually leads the banner.",
+      "Lists the stories the admin marked as breaking (article_overrides breaking flag for wire stories, the breaking flag on published originals), newest first, plus the homepage's chosen breaking story first when one is set (homepage.breaking_article_id — a wire story id or an original's real id). The breaking banner reads this first and falls back to the freshest wires when nothing is flagged — so a breaking flag set in the panel actually leads the banner.",
     request: z.object({
       limit: z.number().int().positive().max(10).default(10),
     }),
@@ -3962,7 +4359,8 @@ export const Actions = {
       const db = ctx.db();
       const bookmarkedIds = await bookmarkedIdSet(ctx);
       const { hiddenIds, breakingIds } = await loadPublicOverrides(ctx);
-      // The homepage's chosen breaking story, if one is set.
+      // The homepage's chosen breaking story, if one is set. The id
+      // is a real id: a wire story's id, or an original's real id.
       let pinnedId: number | null = null;
       try {
         const raw = await getSetting(ctx, "homepage.breaking_article_id");
@@ -3974,29 +4372,64 @@ export const Actions = {
       const ids = new Set<number>(breakingIds);
       if (pinnedId !== null) ids.add(pinnedId);
       const wanted = [...ids].filter((id) => !hiddenIds.has(id));
-      if (wanted.length === 0) {
+      const rows =
+        wanted.length > 0
+          ? await db
+              .select()
+              .from(schema.articles)
+              .where(inArray(schema.articles.id, wanted))
+              .orderBy(desc(schema.articles.publishedAt))
+          : [];
+      const byId = new Map(rows.map((r) => [r.id, r]));
+      // Originals flagged breaking in the panel carry their own
+      // breaking flag (original_articles.breaking), so they belong
+      // in the banner with the same ranking as wire stories — and
+      // the pinned story may itself be an original.
+      await publishDueOriginals(ctx);
+      let origRows: (typeof schema.originalArticles.$inferSelect)[] = [];
+      try {
+        const due = originalDueCondition();
+        const conds: SQL[] = [
+          eq(schema.originalArticles.status, "published"),
+          eq(schema.originalArticles.breaking, 1),
+        ];
+        if (due) conds.push(due);
+        origRows = await db
+          .select()
+          .from(schema.originalArticles)
+          .where(and(...conds))
+          .orderBy(desc(schema.originalArticles.publishedAt));
+      } catch (err) {
+        if (!(err instanceof Error && /no such table/i.test(err.message))) {
+          throw err;
+        }
+      }
+      let pinnedOrig: (typeof schema.originalArticles.$inferSelect) | null =
+        null;
+      if (pinnedId !== null && !byId.has(pinnedId)) {
+        pinnedOrig = await liveOriginalById(ctx, pinnedId);
+      }
+      if (rows.length === 0 && origRows.length === 0 && !pinnedOrig) {
         return { articles: [], lastUpdated: await lastUpdatedIso(ctx), total: 0 };
       }
-      const rows = await db
-        .select()
-        .from(schema.articles)
-        .where(inArray(schema.articles.id, wanted))
-        .orderBy(desc(schema.articles.publishedAt));
-      const byId = new Map(rows.map((r) => [r.id, r]));
-      const ordered = wanted
-        .map((id) => byId.get(id))
-        .filter((r): r is NonNullable<typeof r> => r !== undefined);
+      const ordered: ArticleOut[] = [];
       // Pinned story first, then the rest newest first.
-      ordered.sort((a, b) => {
-        if (pinnedId !== null) {
-          if (a.id === pinnedId) return -1;
-          if (b.id === pinnedId) return 1;
-        }
-        return b.publishedAt.getTime() - a.publishedAt.getTime();
-      });
+      const pinnedRss = pinnedId !== null ? byId.get(pinnedId) : undefined;
+      if (pinnedRss) ordered.push(toArticle(pinnedRss, bookmarkedIds));
+      if (pinnedOrig) ordered.push(toOriginalPublic(pinnedOrig));
+      const rest = mergeByRecency(
+        rows
+          .filter((r) => r.id !== pinnedId)
+          .map((row) => toArticle(row, bookmarkedIds)),
+        origRows
+          .filter((r) => r.id !== pinnedId)
+          .map((row) => toOriginalPublic(row)),
+        args.limit,
+      );
+      ordered.push(...rest);
       const slice = ordered.slice(0, args.limit);
       return {
-        articles: slice.map((row) => toArticle(row, bookmarkedIds)),
+        articles: slice,
         lastUpdated: await lastUpdatedIso(ctx),
         total: slice.length,
       };
@@ -4076,6 +4509,53 @@ export const Actions = {
       args,
     ): Promise<z.infer<typeof articleBodyResponse>> {
       const db = ctx.db();
+      // C6: an original article's public id is offset by
+      // ORIGINAL_ID_OFFSET and its body lives in original_articles —
+      // the RSS lookup below can never find it. Serve the stored body
+      // directly (split on blank lines), with related originals and
+      // RSS stories from the same section.
+      const origId = originalIdFromPublicId(args.articleId);
+      if (origId !== null) {
+        const origRows = await db
+          .select()
+          .from(schema.originalArticles)
+          .where(
+            and(
+              eq(schema.originalArticles.id, origId),
+              eq(schema.originalArticles.status, "published"),
+            ),
+          )
+          .limit(1);
+        const orig = origRows[0];
+        if (!orig) throw new Error("That story is no longer available.");
+        const paragraphs = orig.body
+          .split(/\n\s*\n/)
+          .map((p) => p.trim())
+          .filter((p) => p.length > 0);
+        const bookmarkedIds = await bookmarkedIdSet(ctx);
+        const related: ArticleOut[] = [];
+        for (const other of await publishedOriginals(ctx, orig.section)) {
+          if (other.id === orig.id || related.length >= 4) continue;
+          related.push(toOriginalPublic(other));
+        }
+        if (related.length < 4) {
+          const rssRows = await db
+            .select()
+            .from(schema.articles)
+            .where(eq(schema.articles.section, orig.section))
+            .orderBy(desc(schema.articles.publishedAt))
+            .limit(4);
+          for (const row of rssRows) {
+            if (related.length >= 4) break;
+            related.push(toArticle(row, bookmarkedIds));
+          }
+        }
+        return {
+          status: paragraphs.length > 0 ? "ok" : "unavailable",
+          paragraphs,
+          related,
+        };
+      }
       const rows = await db
         .select()
         .from(schema.articles)
@@ -4339,12 +4819,10 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       const db = ctx.db();
-      const article = await db
-        .select({ id: schema.articles.id })
-        .from(schema.articles)
-        .where(eq(schema.articles.id, args.articleId))
-        .limit(1);
-      if (!article[0]) throw new Error("That story is no longer available.");
+      // C6: a published original (offset public id) has reactions and
+      // comments just like an RSS story.
+      if (!(await storyExists(ctx, args.articleId)))
+        throw new Error("That story is no longer available.");
 
       const empty = { like: 0, love: 0, care: 0, angry: 0, total: 0 };
       const count = (
@@ -4469,12 +4947,9 @@ export const Actions = {
       const mode = await requireWritableSite(ctx);
       await requireBotCheckIfUnderAttack(ctx, mode, args);
       const db = ctx.db();
-      const article = await db
-        .select({ id: schema.articles.id })
-        .from(schema.articles)
-        .where(eq(schema.articles.id, args.articleId))
-        .limit(1);
-      if (!article[0]) throw new Error("That story is no longer available.");
+      // C6: a published original (offset public id) accepts comments.
+      if (!(await storyExists(ctx, args.articleId)))
+        throw new Error("That story is no longer available.");
       let replyToName: string | null = null;
       if (args.parentId) {
         const parent = await db
@@ -4554,12 +5029,9 @@ export const Actions = {
     async handler(ctx, args) {
       await requireWritableSite(ctx);
       const db = ctx.db();
-      const article = await db
-        .select({ id: schema.articles.id })
-        .from(schema.articles)
-        .where(eq(schema.articles.id, args.articleId))
-        .limit(1);
-      if (!article[0]) throw new Error("That story is no longer available.");
+      // C6: a published original (offset public id) accepts reactions.
+      if (!(await storyExists(ctx, args.articleId)))
+        throw new Error("That story is no longer available.");
       const existing = await db
         .select()
         .from(schema.storyReactions)
