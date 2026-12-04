@@ -153,7 +153,7 @@ async function main() {
     .replace(devTag, "")
     .replace(
       "</head>",
-      `<link rel="stylesheet" crossorigin href="./assets/${cssName}"><script type="module" crossorigin src="./assets/${jsName}"></script></head>`,
+      `<link rel="stylesheet" crossorigin href="/assets/${cssName}"><script type="module" crossorigin src="/assets/${jsName}"></script></head>`,
     );
   await writeFile(join(DIST, "index.html"), built);
   console.log(`html index.html`);

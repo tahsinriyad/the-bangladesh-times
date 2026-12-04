@@ -38,6 +38,7 @@ import {
   localUrl,
   removeJsonLd,
   setJsonLd,
+  storyIdFromPath,
   storyUrlFor,
   type UrlParams,
 } from "./seo";
@@ -158,6 +159,16 @@ function initialPage(): PageKey | null {
 }
 
 function initialStoryId(): number | null {
+  // Headline deep link first: /news/<headline-slug>-<id> opens the
+  // story directly (only the trailing id matters — the slug text is
+  // cosmetic, so an old headline URL still resolves after a title
+  // correction).
+  try {
+    const fromPath = storyIdFromPath(window.location.pathname);
+    if (fromPath != null) return fromPath;
+  } catch {
+    /* pathname unavailable in some embedded contexts */
+  }
   const raw = INITIAL_PARAMS.get("story");
   if (!raw) return null;
   // Original articles share legacy ?story=original-<id> links
