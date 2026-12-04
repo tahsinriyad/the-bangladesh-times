@@ -34,8 +34,9 @@ import * as schema from "../server/src/schema.js";
 // imports, no browser APIs), so it bundles cleanly into this
 // serverless function.
 import { PAGE_DOCS, type PageKey } from "../client/src/pages.js";
-import { desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { siteOrigin, type VercelReq, type VercelRes } from "./_lib.js";
+import { fetchPublisherBody } from "../server/src/actions.js";
 import {
   ORIGINAL_ID_OFFSET,
   originalIdFromPublicId,
@@ -209,7 +210,22 @@ type Story = {
   // aggregated stories — the author rule differs between the two.
   isOriginal: boolean;
   portalUrl: string;
+  // The portal's own original articles carry their full text in the
+  // stored body (split into paragraphs by loadStory); wire stories
+  // carry null here and their paragraphs come from loadBodyParagraphs
+  // (the article_bodies cache, or a live fetch of the publisher page).
+  body: string[] | null;
 };
+
+/** An original article's stored body, split into paragraphs on
+ *  blank lines — the same split the reader (getArticleBody) uses,
+ *  so the prerendered text and the reader text can never drift. */
+function originalBodyParagraphs(body: string): string[] {
+  return body
+    .split(/\n\s*\n/)
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
+}
 
 /** The story's own page — its headline URL (/news/<slug>-<id>),
  *  or null when it is not in the cache, is an original that is not
@@ -248,6 +264,7 @@ async function loadStory(
           row.title,
           row.id + ORIGINAL_ID_OFFSET,
         ),
+        body: originalBodyParagraphs(row.body),
       };
     }
     const id = Number(raw);
@@ -281,6 +298,7 @@ async function loadStory(
           row.title,
           row.id + ORIGINAL_ID_OFFSET,
         ),
+        body: originalBodyParagraphs(row.body),
       };
     }
     const rows = await db
@@ -311,12 +329,93 @@ async function loadStory(
       updatedAt: row.updatedAt.toISOString(),
       isOriginal: false,
       portalUrl: storyUrlFor(storedSlug(row), row.title, row.id),
+      body: null,
     };
   } catch {
     return null;
   }
 }
 
+
+// A failed body fetch is retried at most once per six hours per
+// story — the same rule the reader (ensureOriginalBody) uses, so a
+// publisher outage does not turn every crawler hit into a fresh
+// fetch of a page that cannot be read.
+const BODY_FAILURE_RETRY_MS = 6 * 60 * 60 * 1000;
+
+/** The story's full body paragraphs for the prerendered page:
+ *  the portal's own originals from their stored body; wire stories
+ *  from the article_bodies cache the reader fills (same rows, same
+ *  extraction), or — when no cached copy exists — a live fetch of
+ *  the publisher's page with the reader's own extractor, cached
+ *  back into article_bodies so the next crawler and the next reader
+ *  both reuse it. Every paragraph is the publisher's own text, with
+ *  the source attribution and the link to the source kept in the
+ *  page; a page that cannot be read (paywall, blocked, failed
+ *  fetch — NYT returns 403) yields no paragraphs, never invented
+ *  text, and the summary + source link still render. */
+async function loadBodyParagraphs(story: Story): Promise<string[]> {
+  if (story.body && story.body.length > 0) return story.body;
+  if (typeof story.id !== "number") return [];
+  try {
+    const db = getDb();
+    const rows = await db
+      .select()
+      .from(schema.articleBodies)
+      .where(
+        and(
+          eq(schema.articleBodies.articleId, story.id),
+          eq(schema.articleBodies.lang, story.language),
+        ),
+      )
+      .limit(1);
+    const row = rows[0];
+    if (row) {
+      if (row.status === "ok") {
+        try {
+          const parsed: unknown = JSON.parse(row.paragraphs);
+          if (Array.isArray(parsed)) {
+            const paras = parsed.filter(
+              (p): p is string => typeof p === "string" && p.length > 0,
+            );
+            if (paras.length > 0) return paras;
+          }
+        } catch {
+          /* a corrupt cached row falls through to a fresh fetch */
+        }
+      } else if (Date.now() - row.fetchedAt.getTime() < BODY_FAILURE_RETRY_MS) {
+        return [];
+      }
+    }
+    const fetched = await fetchPublisherBody({
+      url: story.url,
+      title: story.title,
+      description: story.description,
+      imageUrl: story.imageUrl,
+    } as unknown as typeof schema.articles.$inferSelect);
+    const paragraphs = fetched?.paragraphs ?? [];
+    await db
+      .insert(schema.articleBodies)
+      .values({
+        articleId: story.id,
+        lang: story.language,
+        paragraphs: JSON.stringify(paragraphs),
+        status: paragraphs.length > 0 ? "ok" : "failed",
+        fetchedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: [schema.articleBodies.articleId, schema.articleBodies.lang],
+        set: {
+          paragraphs: JSON.stringify(paragraphs),
+          status: paragraphs.length > 0 ? "ok" : "failed",
+          fetchedAt: new Date(),
+        },
+      });
+    return paragraphs;
+  } catch {
+    return [];
+  }
+}
 
 /** A stored slug when the row carries one (originals always do; RSS
  *  rows only once the headline-URL migration lands). Undefined falls
@@ -380,6 +479,7 @@ async function loadHeadlines(
         updatedAt: row.updatedAt.toISOString(),
         isOriginal: false,
         portalUrl: storyUrlFor(storedSlug(row), row.title, row.id),
+        body: null,
       }));
   } catch {
     return [];
@@ -509,7 +609,7 @@ function absoluteImageUrl(imageUrl: string | null): string | null {
   return imageUrl;
 }
 
-export function storyJsonLd(story: Story): string {
+export function storyJsonLd(story: Story, paragraphs: string[] = []): string {
   const data: Record<string, unknown> = {
     "@context": "https://schema.org",
     "@type": "NewsArticle",
@@ -551,6 +651,11 @@ export function storyJsonLd(story: Story): string {
   // of datePublished. Omit it entirely when no updated value is
   // stored, rather than faking one.
   if (story.updatedAt) data.dateModified = story.updatedAt;
+  // The full body text in the structured data, so AI assistants
+  // quoting the story see the article itself, not just its
+  // description. Only when paragraphs were actually read — never
+  // invented, never a copy of the description.
+  if (paragraphs.length > 0) data.articleBody = paragraphs.join("\n\n");
   // isBasedOn points at the original report — only wire stories
   // have one; an original IS the portal's own reporting.
   if (!story.isOriginal) data.isBasedOn = story.url;
@@ -774,7 +879,10 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       image = story.imageUrl;
       publishedAt = story.publishedAt;
       modifiedAt = story.updatedAt;
-      jsonLd = storyJsonLd(story);
+      // The full body, so a crawler or AI assistant reads the story
+      // itself — not just its headline and summary — in raw HTML.
+      const paragraphs = await loadBodyParagraphs(story);
+      jsonLd = storyJsonLd(story, paragraphs);
       const related = await loadHeadlines(story.section, 5);
       const others = related.filter(
         (r) => String(r.id) !== String(story.id),
@@ -785,6 +893,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         story.description
           ? `        <p>${escapeHtml(story.description)}</p>`
           : "",
+        ...paragraphs.map((p) => `        <p>${escapeHtml(p)}</p>`),
         `        <p><small>${escapeHtml(story.source)}${publishedAt ? ` · ${escapeHtml(fmtDate(publishedAt))}` : ""}</small></p>`,
         `        <p><a href="${escapeAttr(story.url)}">Read the full report at ${escapeHtml(story.source)}</a></p>`,
         others.length > 0

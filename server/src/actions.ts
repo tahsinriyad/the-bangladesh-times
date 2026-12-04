@@ -1943,7 +1943,7 @@ function isFetchableArticleUrl(raw: string): boolean {
 // caller then caches the failure and the reader shows the summary
 // plus the source link. A page that reads but carries no usable
 // photo still returns its paragraphs, with imageUrl null.
-async function fetchPublisherBody(
+export async function fetchPublisherBody(
   article: ArticleRow,
 ): Promise<{ paragraphs: string[]; imageUrl: string | null } | null> {
   if (!isFetchableArticleUrl(article.url)) return null;
