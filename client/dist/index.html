@@ -8,6 +8,32 @@
       function gtag(){dataLayer.push(arguments);}
       gtag('js', new Date());
     </script>
+    <!-- Monetag In-Page Push (zone 12422549) — gentle load only: the tag
+         is fetched after the page has fully loaded (+1.5s), so it never
+         blocks first paint or news reading, never pops up on load, and
+         never takes over the screen. Dynamically inserted scripts load
+         async by default. No other Monetag format is installed. -->
+    <script>
+      (function () {
+        function loadMonetag() {
+          try {
+            var el = document.createElement('script');
+            el.dataset.zone = '12422549';
+            el.src = 'https://nap5k.com/tag.min.js';
+            el.onload = function () {
+              window.__tbtAdsLive = true;
+              window.dispatchEvent(new Event('tbt-ads-live'));
+            };
+            [document.documentElement, document.body].filter(Boolean).pop().appendChild(el);
+          } catch (e) { /* ads must never break the news page */ }
+        }
+        if (document.readyState === 'complete') {
+          setTimeout(loadMonetag, 1500);
+        } else {
+          window.addEventListener('load', function () { setTimeout(loadMonetag, 1500); });
+        }
+      })();
+    </script>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
@@ -128,7 +154,7 @@
       } catch (e) {}
     </script>
     
-  <link rel="stylesheet" crossorigin href="./assets/index-882c9e34.css"><script type="module" crossorigin src="./assets/index-JTXSES3F.js"></script></head>
+  <link rel="stylesheet" crossorigin href="./assets/index-882c9e34.css"><script type="module" crossorigin src="./assets/index-DGURJZTG.js"></script></head>
   <body>
     <div
       data-generated-space-root=""

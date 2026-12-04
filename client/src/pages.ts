@@ -76,7 +76,7 @@ const en: Record<PageKey, PageDoc> = {
       {
         heading: "What we do not do",
         paragraphs: [
-          "We do not sell, rent or trade reader information. We do not run third-party advertising trackers in the news pages, and the advertisement spaces on this portal are placeholders that load no advertising network and set no advertising cookies. Push notifications are the one exception, and only if you choose them — they are delivered through Monetag, as described in the Push notifications section below. Story photographs are served from the publishers' own content networks; those networks receive the same request any image on the web receives.",
+          "We do not sell, rent or trade reader information. In-page advertisements on this portal are served by Monetag (nap5k.com, zone 12422549): a small ad tag loads after the page has finished loading and may show in-page ads in the spaces set aside for advertising. Monetag may set advertising cookies under its own policy. Push notifications are separate, and only if you choose them — they are delivered through Monetag, as described in the Push notifications section below. Story photographs are served from the publishers' own content networks; those networks receive the same request any image on the web receives.",
           "We do not build profiles of readers, and we do not combine information across services.",
         ],
       },
@@ -208,7 +208,7 @@ const en: Record<PageKey, PageDoc> = {
       {
         heading: "Third parties",
         paragraphs: [
-          "Story photographs load from the publishers' own content networks, which may use their own technical cookies under their own policies; we do not control those. The advertisement spaces on this portal are currently placeholders: no advertising network is loaded, so no advertising cookies are set through them. If advertising is introduced later, this policy will be updated first to say which network is used and what it sets, and the change will be dated at the top of this page.",
+          "Story photographs load from the publishers' own content networks, which may use their own technical cookies under their own policies; we do not control those. In-page advertisements are served by Monetag (nap5k.com), which may use advertising cookies under its own policy; we do not control those. This policy was updated when in-page advertising was introduced.",
         ],
       },
       {

@@ -807,6 +807,25 @@ function AdSlot({
   className?: string;
 }) {
   const { t } = useUi();
+  // Once the Monetag In-Page Push tag (loaded after page load from
+  // index.html) has actually loaded, its own in-page ads fill the
+  // page — so the empty dashed "Your ad here" boxes close up instead
+  // of sitting empty on every page. If the tag never loads (blocked /
+  // offline), the placeholders stay exactly as before.
+  const [adsLive, setAdsLive] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      Boolean(
+        (window as unknown as { __tbtAdsLive?: boolean }).__tbtAdsLive,
+      ),
+  );
+  useEffect(() => {
+    if (adsLive) return;
+    const onLive = () => setAdsLive(true);
+    window.addEventListener("tbt-ads-live", onLive);
+    return () => window.removeEventListener("tbt-ads-live", onLive);
+  }, [adsLive]);
+  if (adsLive) return null;
   const heights: Record<typeof variant, string> = {
     leaderboard: "min-h-24",
     "in-feed": "min-h-56",
