@@ -41,6 +41,14 @@ import {
   type UrlParams,
 } from "./seo";
 import wordmarkColor from "./assets/wordmark-color.png";
+import developerPhoto from "./assets/developer-photo.jpg";
+import bbcLogo from "./assets/source-logos/bbc.png";
+import bbcBanglaLogo from "./assets/source-logos/bbc-bangla.png";
+import alJazeeraLogo from "./assets/source-logos/al-jazeera.png";
+import nytLogo from "./assets/source-logos/new-york-times.png";
+import prothomAloLogo from "./assets/source-logos/prothom-alo.png";
+import dailyStarLogo from "./assets/source-logos/daily-star.svg";
+import dhakaTribuneLogo from "./assets/source-logos/dhaka-tribune.png";
 
 // Form field props, one { name } per request field — what the
 // actionFields build macro used to generate from the actions' request
@@ -2095,12 +2103,34 @@ function PhotoLightbox({
 // MERN), and email. No projects are listed, per the owner's instruction.
 // No photo, bio, phone or social links are invented.
 //
-// PHOTO: no photo of the developer has been supplied yet, so the card
-// shows a clean "TR" initials avatar. To swap in his real photo once
-// he sends one, set DEVELOPER_PHOTO_URL below to the photo's URL
-// (e.g. an asset in client/src/assets/) — the card will render the
-// photo in the same round frame, with no other change needed.
-const DEVELOPER_PHOTO_URL: string | null = null;
+// PHOTO: the developer's own photo, supplied 2026-12-05, cropped to a
+// square portrait (face centred, flowers background kept) and bundled as
+// client/src/assets/developer-photo.jpg. The card renders it in the same
+// round frame that used to hold the "TR" initials.
+const DEVELOPER_PHOTO_URL: string | null = developerPhoto;
+
+// Footer "Including stories from" — logos only, no source names and no
+// story titles. Each logo is the publisher's own mark, fetched from the
+// publisher's own site/favicon (BBC, Al Jazeera, NYT, Prothom Alo and
+// Daily Star direct; Dhaka Tribune's favicon came via Google's favicon
+// service because dhakatribune.com blocks direct downloads with a bot
+// check). The Daily Star mark is its official site wordmark (SVG), so it
+// gets a wider tile; the rest are square tiles. Names survive only as
+// invisible alt text / aria-labels for screen readers.
+const FOOTER_SOURCES: {
+  name: string;
+  href: string;
+  logo: string;
+  wide?: boolean;
+}[] = [
+  { name: "BBC News", href: "https://www.bbc.co.uk/news", logo: bbcLogo },
+  { name: "Al Jazeera", href: "https://www.aljazeera.com", logo: alJazeeraLogo },
+  { name: "The New York Times", href: "https://www.nytimes.com", logo: nytLogo },
+  { name: "Prothom Alo", href: "https://www.prothomalo.com", logo: prothomAloLogo },
+  { name: "The Daily Star", href: "https://www.thedailystar.net", logo: dailyStarLogo, wide: true },
+  { name: "Dhaka Tribune", href: "https://www.dhakatribune.com/", logo: dhakaTribuneLogo },
+  { name: "BBC Bangla", href: "https://www.bbc.com/bengali", logo: bbcBanglaLogo },
+];
 
 function DeveloperCard({ onClose }: { onClose: () => void }) {
   useEffect(() => {
@@ -3836,15 +3866,26 @@ export function App() {
           <p className="mt-4 text-center text-[11px] font-bold uppercase tracking-[0.18em] text-[var(--dim)]">
             {EXTRA_STRINGS[lang].footerFrom}
           </p>
-          <p className="mt-2 flex flex-wrap justify-center gap-x-5 gap-y-2 text-sm font-semibold">
-            <a href="https://www.bbc.co.uk/news" target="_blank" rel="noopener noreferrer" className="py-1">BBC News</a>
-            <a href="https://www.aljazeera.com" target="_blank" rel="noopener noreferrer" className="py-1">Al Jazeera</a>
-            <a href="https://www.nytimes.com" target="_blank" rel="noopener noreferrer" className="py-1">The New York Times</a>
-            <a href="https://www.prothomalo.com" target="_blank" rel="noopener noreferrer" className="py-1">{uiValue.source("প্রথম আলো")}</a>
-            <a href="https://www.thedailystar.net" target="_blank" rel="noopener noreferrer" className="py-1">The Daily Star</a>
-            <a href="https://www.dhakatribune.com/" target="_blank" rel="noopener noreferrer" className="py-1">Dhaka Tribune</a>
-            <a href="https://www.bbc.com/bengali" target="_blank" rel="noopener noreferrer" className="py-1">{uiValue.source("BBC বাংলা")}</a>
-          </p>
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-2.5">
+            {FOOTER_SOURCES.map((s) => (
+              <a
+                key={s.name}
+                href={s.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={s.name}
+                title={s.name}
+                className="flex h-10 items-center justify-center rounded-lg bg-white px-2 shadow-sm ring-1 ring-black/10 transition-transform hover:scale-105"
+              >
+                <img
+                  src={s.logo}
+                  alt={s.name}
+                  loading="lazy"
+                  className={s.wide ? "h-6 w-auto" : "h-7 w-7 object-contain"}
+                />
+              </a>
+            ))}
+          </div>
           {main.data?.lastUpdated ? (
             <p className="mt-4 text-center text-xs text-[var(--dim)]">
               {t.lastUpdatedLabel} {fullDateTime(main.data.lastUpdated, lang)}
