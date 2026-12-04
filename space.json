@@ -1,0 +1,19 @@
+{
+  "runtime": "typescript",
+  "platformVersion": 31,
+  "entry": "client/dist/index.html",
+  "name": "The Bangladesh Times",
+  "slug": "news-portal",
+  "managedCronJobs": [
+    {
+      "id": "news-portal-hourly-refresh",
+      "action": "refreshFeed",
+      "schedule": "interval 1h"
+    },
+    {
+      "id": "news-portal-morning-briefing",
+      "action": "sendMorningBriefing",
+      "schedule": "daily 07:00 Asia/Dhaka"
+    }
+  ]
+}

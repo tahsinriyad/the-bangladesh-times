@@ -1,0 +1,3663 @@
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import type { Actions } from "../../server/src/actions";
+import { api, type ApiResponse } from "./api";
+import {
+  EXTRA_STRINGS,
+  LANG_CODES,
+  LANG_NAMES,
+  RTL_LANGS,
+  STRINGS,
+  clockTime,
+  containsBangla,
+  dhakaTodayLabel,
+  fill,
+  fullDateTime,
+  isLangCode,
+  localeOf,
+  longDhakaDate,
+  sourceLabel,
+  timeAgo,
+  type LangCode,
+  type UiStrings,
+} from "./i18n";
+import { PAGE_DOCS, type PageKey } from "./pages";
+import {
+  SEO_VIEWS,
+  SITE_ORIGIN,
+  applyPageMeta,
+  articleJsonLd,
+  localUrl,
+  removeJsonLd,
+  setJsonLd,
+  type UrlParams,
+} from "./seo";
+import wordmarkColor from "./assets/wordmark-color.png";
+import monogramColor from "./assets/monogram-color.png";
+
+const FIELDS = actionFields<typeof Actions>();
+
+type Article = ApiResponse<typeof api, "listArticles">["articles"][number];
+
+type SectionKey =
+  | "front"
+  | "world"
+  | "bangladesh"
+  | "opinion"
+  | "business"
+  | "technology"
+  | "sports"
+  | "entertainment"
+  | "health"
+  | "science"
+  | "bangla";
+type TabKey = SectionKey | "live" | "saved" | "history" | "photos" | "archive";
+
+/* ------------------------- deep links (SEO URLs) ------------------------ */
+
+// The portal's URLs are real and shareable: ?section= opens a section,
+// ?page= a trust page, ?q= a search, ?story= one story, and ?lang= any
+// of the ten languages. The same parameters are what the canonical
+// URLs, hreflang alternates and the sitemap advertise (see seo.ts),
+// and the address bar is kept in sync as the reader moves.
+const INITIAL_PARAMS = (() => {
+  try {
+    return new URLSearchParams(window.location.search);
+  } catch {
+    return new URLSearchParams();
+  }
+})();
+
+const TAB_KEYS: readonly string[] = [
+  "front",
+  "live",
+  "world",
+  "bangladesh",
+  "opinion",
+  "business",
+  "technology",
+  "sports",
+  "entertainment",
+  "health",
+  "science",
+  "bangla",
+  "photos",
+  "archive",
+  "saved",
+  "history",
+];
+
+const PAGE_KEYS: readonly string[] = [
+  "about",
+  "privacy",
+  "contact",
+  "terms",
+  "disclaimer",
+  "cookies",
+];
+
+function initialTab(): TabKey {
+  const section = INITIAL_PARAMS.get("section");
+  return section && TAB_KEYS.includes(section) ? (section as TabKey) : "front";
+}
+
+function initialPage(): PageKey | null {
+  const page = INITIAL_PARAMS.get("page");
+  return page && PAGE_KEYS.includes(page) ? (page as PageKey) : null;
+}
+
+function initialStoryId(): number | null {
+  const raw = INITIAL_PARAMS.get("story");
+  if (!raw) return null;
+  const id = Number(raw);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+const NAV: { key: TabKey }[] = [
+  { key: "front" },
+  { key: "live" },
+  { key: "world" },
+  { key: "bangladesh" },
+  { key: "opinion" },
+  { key: "business" },
+  { key: "technology" },
+  { key: "sports" },
+  { key: "entertainment" },
+  { key: "health" },
+  { key: "science" },
+  { key: "bangla" },
+  { key: "photos" },
+  { key: "archive" },
+  { key: "saved" },
+  { key: "history" },
+];
+
+/* ------------------------------ localization ------------------------------ */
+
+// The active interface language, its string table, and a story-text
+// resolver: a story renders in the reader's language when a translation
+// exists for it. When the story's own language differs from the chosen
+// one and no translation has arrived yet, the story is hidden
+// everywhere — no placeholder, and never the original text in the
+// wrong language — until its translation is complete. `ready` reports
+// whether a story already reads completely in the chosen language, and
+// every list on the page is gated on it; the resolver's own fallback
+// is empty text, so nothing of an untranslated story can render even
+// by accident.
+type ArticleText = {
+  title: string;
+  description: string;
+  topic: string | null;
+  author: string | null;
+};
+type UiValue = {
+  lang: LangCode;
+  t: UiStrings;
+  text: (a: Article) => ArticleText;
+  ready: (a: Article) => boolean;
+  source: (name: string) => string;
+};
+
+const UiContext = createContext<UiValue>({
+  lang: "en",
+  t: STRINGS.en,
+  text: (a) => ({
+    title: a.title,
+    description: a.description,
+    topic: a.topic,
+    author: a.author,
+  }),
+  ready: () => true,
+  source: (name) => name,
+});
+
+function useUi(): UiValue {
+  return useContext(UiContext);
+}
+
+function sectionLabel(t: UiStrings, section: string): string {
+  return (t.sections as Record<string, string>)[section] ?? section;
+}
+
+const PREVIEW_ORDER: SectionKey[] = [
+  "world",
+  "bangladesh",
+  "opinion",
+  "business",
+  "technology",
+  "sports",
+  "entertainment",
+  "bangla",
+];
+
+/* ------------------------------- formatting ------------------------------- */
+
+// "YYYY-MM-DD" for a Dhaka calendar day (today by default) — the Archive's
+// date values. en-CA formats as YYYY-MM-DD.
+function dhakaDateString(offsetDays = 0): string {
+  const when = new Date(Date.now() + offsetDays * 24 * 60 * 60 * 1000);
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Dhaka",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(when);
+}
+
+/* --------------------------------- pieces --------------------------------- */
+
+function StoryImage({
+  src,
+  alt,
+  className,
+}: {
+  src: string | null;
+  alt: string;
+  className?: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  // No-upscale guard: once the file's true size is known, a photo that is
+  // narrower than its frame is shown at its own width, centred, instead
+  // of being stretched across the frame and going soft. Wide-enough
+  // photos fill their frame exactly as before.
+  const [cap, setCap] = useState<number | null>(null);
+  // The component instance is reused when the story it shows changes
+  // (the reader moving between stories, lists re-rendering): a photo
+  // that failed — or a width cap measured for a smaller photo — must
+  // not follow the next story, or its picture would be hidden or
+  // shrunk by the previous one's state.
+  const [prevSrc, setPrevSrc] = useState(src);
+  if (src !== prevSrc) {
+    setPrevSrc(src);
+    setFailed(false);
+    setCap(null);
+  }
+  if (!src || failed) return null;
+  const guard = (img: HTMLImageElement | null) => {
+    if (img && img.complete && img.naturalWidth > 0) {
+      if (img.naturalWidth < img.clientWidth) setCap(img.naturalWidth);
+    }
+  };
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      decoding="async"
+      ref={guard}
+      onLoad={(e) => guard(e.currentTarget)}
+      onError={() => setFailed(true)}
+      style={
+        cap !== null ? { maxWidth: `${cap}px`, marginInline: "auto" } : undefined
+      }
+      className={`bg-[var(--space-surface-alt)] ${className ?? ""}`}
+    />
+  );
+}
+
+function BookmarkButton({
+  article,
+  onToggle,
+}: {
+  article: Article;
+  onToggle: (article: Article) => void;
+}) {
+  const { t } = useUi();
+  return (
+    <button
+      type="button"
+      aria-label={article.bookmarked ? t.removeSaved : t.saveStory}
+      title={article.bookmarked ? t.savedLabel : t.saveForLater}
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle(article);
+      }}
+      className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--dim)] transition-colors hover:bg-[var(--space-surface-alt)] hover:text-[var(--accent)]"
+    >
+      <svg
+        width="17"
+        height="17"
+        viewBox="0 0 24 24"
+        fill={article.bookmarked ? "var(--accent)" : "none"}
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+      </svg>
+    </button>
+  );
+}
+
+function ShareButton({ article }: { article: Article }) {
+  const { t, text } = useUi();
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const share = async () => {
+    const payload = { title: article.title, text: article.title, url: article.url };
+    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+      try {
+        await navigator.share(payload);
+      } catch {
+        /* the reader dismissed the share sheet */
+      }
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(article.url);
+      setFeedback(t.linkCopied);
+    } catch {
+      /* clipboard unavailable — no message is shown */
+    }
+    window.setTimeout(() => setFeedback(null), 2500);
+  };
+
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1">
+      {feedback ? (
+        <span className="text-xs font-semibold text-[var(--accent)]" role="status">
+          {feedback}
+        </span>
+      ) : null}
+      <button
+        type="button"
+        aria-label={`${t.shareStory}: ${text(article).title}`}
+        title={t.shareStory}
+        onClick={(e) => {
+          e.stopPropagation();
+          void share();
+        }}
+        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--dim)] transition-colors hover:bg-[var(--space-surface-alt)] hover:text-[var(--accent)]"
+      >
+        <svg
+          width="17"
+          height="17"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="18" cy="5" r="3" />
+          <circle cx="6" cy="12" r="3" />
+          <circle cx="18" cy="19" r="3" />
+          <path d="M8.59 13.51l6.83 3.98" />
+          <path d="M15.41 6.51l-6.82 3.98" />
+        </svg>
+      </button>
+    </span>
+  );
+}
+
+function ThemeToggle() {
+  const { t } = useUi();
+  const [theme, setTheme] = useState<"light" | "dark">(() =>
+    typeof document !== "undefined" &&
+    document.documentElement.dataset.theme === "dark"
+      ? "dark"
+      : "light",
+  );
+
+  useEffect(() => {
+    // No saved choice yet: reflect the OS preference in the icon.
+    if (!document.documentElement.dataset.theme) {
+      setTheme(
+        window.matchMedia("(prefers-color-scheme: dark)").matches
+          ? "dark"
+          : "light",
+      );
+    }
+  }, []);
+
+  const toggle = () => {
+    const next = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem("news-portal-theme", next);
+    } catch {
+      /* private mode: the choice lasts for this visit only */
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      onClick={toggle}
+      aria-label={theme === "dark" ? t.switchToLight : t.switchToDark}
+      className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] py-1 pl-1 pr-3 text-xs font-semibold text-[var(--text)] shadow-[0_1px_2px_rgba(0,0,0,0.06)] transition-colors hover:border-[var(--accent-2)] hover:text-[var(--accent-2)]"
+    >
+      <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent)]">
+        {theme === "dark" ? (
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2" />
+            <path d="M12 20v2" />
+            <path d="M4.93 4.93l1.41 1.41" />
+            <path d="M17.66 17.66l1.41 1.41" />
+            <path d="M2 12h2" />
+            <path d="M20 12h2" />
+            <path d="M6.34 17.66l-1.41 1.41" />
+            <path d="M19.07 4.93l-1.41 1.41" />
+          </svg>
+        ) : (
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z" />
+          </svg>
+        )}
+      </span>
+      {theme === "dark" ? t.light : t.dark}
+    </button>
+  );
+}
+
+function LanguageMenu({
+  lang,
+  onChange,
+}: {
+  lang: LangCode;
+  onChange: (lang: LangCode) => void;
+}) {
+  const { t } = useUi();
+  return (
+    <span className="relative inline-flex items-center rounded-full border border-[var(--border)] bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)] transition-colors hover:border-[var(--accent-2)]">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="pointer-events-none absolute left-2.5 text-[var(--accent-2)]">
+        <circle cx="12" cy="12" r="10" />
+        <path d="M2 12h20" />
+        <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+      </svg>
+      <label htmlFor="language-select" className="sr-only">
+        {t.language}
+      </label>
+      <select
+        id="language-select"
+        value={lang}
+        onChange={(e) => {
+          if (isLangCode(e.target.value)) onChange(e.target.value);
+        }}
+        className="min-h-8 max-w-36 cursor-pointer appearance-none rounded-full bg-transparent py-1 pl-8 pr-7 text-xs font-semibold text-[var(--text)]"
+      >
+        {LANG_CODES.map((code) => (
+          <option key={code} value={code}>
+            {LANG_NAMES[code]}
+          </option>
+        ))}
+      </select>
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="pointer-events-none absolute right-2.5 text-[var(--dim)]">
+        <path d="m6 9 6 6 6-6" />
+      </svg>
+    </span>
+  );
+}
+
+function BreakingBanner({
+  items,
+  onOpen,
+}: {
+  items: Article[];
+  onOpen: (a: Article) => void;
+}) {
+  const { t, text } = useUi();
+  const [index, setIndex] = useState(0);
+  const [leaving, setLeaving] = useState(false);
+  const count = items.length;
+  // Rotate calmly: one headline at a time, a new one every 10 seconds,
+  // cycling through up to 10 stories and then back to the first. The
+  // outgoing headline fades/slides out before the next one eases in —
+  // never a hard cut.
+  useEffect(() => {
+    setIndex(0);
+    setLeaving(false);
+  }, [count]);
+  useEffect(() => {
+    if (count <= 1) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    let inner: number | undefined;
+    const id = window.setInterval(() => {
+      setLeaving(true);
+      inner = window.setTimeout(() => {
+        setIndex((i) => (i + 1) % count);
+        setLeaving(false);
+      }, 320);
+    }, 10000);
+    return () => {
+      window.clearInterval(id);
+      if (inner !== undefined) window.clearTimeout(inner);
+    };
+  }, [count]);
+  const safeIndex = count > 0 ? index % count : 0;
+  const article = items[safeIndex] ?? items[0];
+  if (!article) return null;
+  return (
+    <div className="relative overflow-hidden bg-[var(--accent)] pt-safe text-white shadow-[inset_0_-1px_0_rgba(0,0,0,0.12),0_10px_24px_-12px_rgba(160,0,0,0.55)]" role="region" aria-label={t.breaking}>
+      <div className="mx-auto flex w-full max-w-6xl items-stretch px-4 sm:px-6">
+        <button
+          type="button"
+          onClick={() => onOpen(article)}
+          className="flex min-w-0 flex-1 items-center gap-3.5 py-3 text-left"
+          aria-label={`${t.breaking}: ${text(article).title}`}
+        >
+          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-[3px] bg-white px-2.5 py-1 text-xs font-black uppercase tracking-[0.16em] text-[var(--accent)] shadow-[0_1px_3px_rgba(0,0,0,0.3)]">
+            <span className="live-dot inline-block h-2 w-2 rounded-full bg-[var(--accent)]" aria-hidden="true" />
+            {t.breaking}
+          </span>
+          <span
+            key={article.id}
+            className={`font-news min-w-0 flex-1 truncate text-base font-bold leading-snug [text-shadow:0_1px_2px_rgba(0,0,0,0.2)] transition-all duration-300 ease-out sm:text-lg ${leaving ? "breaking-out" : "breaking-in"}`}
+          >
+            {text(article).title}
+          </span>
+          <span className="hidden shrink-0 text-xs font-medium tabular-nums opacity-85 sm:inline">
+            {timeAgo(article.publishedAt, t)}
+          </span>
+        </button>
+        {count > 1 ? (
+          <div className="ml-2 hidden shrink-0 items-center gap-2 sm:flex" aria-hidden="true">
+            <span className="text-[11px] font-semibold tabular-nums tracking-wide opacity-90">
+              {safeIndex + 1} / {count}
+            </span>
+            <span className="flex items-center gap-1">
+              {items.map((item, i) => (
+                <span
+                  key={item.id}
+                  className={`h-1 rounded-full transition-all duration-500 ${i === safeIndex ? "w-4 bg-white" : "w-1 bg-white/45"}`}
+                />
+              ))}
+            </span>
+          </div>
+        ) : null}
+      </div>
+      {/* 10-second progress line — fills smoothly, then the next headline arrives */}
+      {count > 1 ? (
+        <span key={`progress-${safeIndex}-${article.id}`} className="breaking-progress" aria-hidden="true" />
+      ) : null}
+    </div>
+  );
+}
+
+// "05:06" (24h, Asia/Dhaka) → "5:06 AM" for the prayer strip.
+function to12h(hhmm: string): string {
+  const [hRaw = "0", m = "00"] = hhmm.split(":");
+  const h = Number(hRaw);
+  if (Number.isNaN(h)) return hhmm;
+  const suffix = h >= 12 ? "PM" : "AM";
+  const hour12 = h % 12 === 0 ? 12 : h % 12;
+  return `${hour12}:${m} ${suffix}`;
+}
+
+const PRAYER_KEYS = ["fajr", "dhuhr", "asr", "maghrib", "isha"] as const;
+
+function PrayerStrip() {
+  const { t, lang } = useUi();
+  const extra = EXTRA_STRINGS[lang];
+  const prayers = useQuery({
+    queryKey: ["prayer-times"],
+    queryFn: () => api.getPrayerTimes({}),
+    staleTime: 60 * 60 * 1000,
+  });
+  const cities = prayers.data?.cities ?? [];
+  if (cities.length === 0) return null;
+  // Every city is shown twice, compactly: its own Dhaka-time row and,
+  // directly beneath it, the same five times converted to UTC — each
+  // row carrying a small zone label so the two can never be confused.
+  // On phones each row is a single no-wrap line; from sm up the cities
+  // sit side by side on one centered band.
+  const zoneRow = (
+    zoneLabel: string,
+    times: { fajr: string; dhuhr: string; asr: string; maghrib: string; isha: string },
+    muted: boolean,
+  ) => (
+    <span className="flex flex-wrap items-center gap-x-2 gap-y-[3px] sm:flex-nowrap">
+      <span
+        className={`inline-block w-[4.7rem] shrink-0 rounded-full border px-1.5 py-px text-center text-[8.5px] font-bold uppercase tracking-[0.08em] ${
+          muted
+            ? "border-[var(--border)]/70 text-[var(--dim)]/80"
+            : "border-[var(--accent-2)]/50 text-[var(--accent-2)]"
+        }`}
+      >
+        {zoneLabel}
+      </span>
+      {PRAYER_KEYS.map((key) => (
+        <span key={key} className="shrink-0 whitespace-nowrap">
+          <span className="opacity-80">{t.prayers[key]}</span>{" "}
+          <span
+            className={`font-semibold tabular-nums ${muted ? "text-[var(--dim)]" : "text-[var(--text)]"}`}
+          >
+            {to12h(times[key])}
+          </span>
+        </span>
+      ))}
+    </span>
+  );
+  return (
+    <div
+      className="mt-5 border-t border-[var(--border)] pt-4"
+      aria-label={t.prayerAria}
+    >
+      <div className="flex flex-col items-stretch gap-y-[5px] sm:flex-row sm:flex-wrap sm:items-center sm:justify-center sm:gap-x-5 sm:gap-y-1">
+        <span className="hidden text-[9px] font-bold uppercase tracking-[0.22em] text-[var(--dim)]/90 sm:inline">
+          {t.prayerTimes}
+        </span>
+        {cities.map((c) => (
+          <div
+            key={c.city}
+            className="flex flex-col gap-y-[3px] text-[11px] leading-none text-[var(--dim)]"
+          >
+            <p className="flex flex-wrap items-center gap-x-1.5 gap-y-[3px] sm:flex-nowrap sm:overflow-x-auto sm:whitespace-nowrap">
+              <span className="shrink-0 font-semibold tracking-wide text-[var(--text)]">
+                {c.city}
+              </span>
+              <span aria-hidden="true" className="shrink-0 text-[var(--border)]">·</span>
+              {zoneRow(extra.dhakaTime, c, false)}
+            </p>
+            <p className="flex flex-wrap items-center gap-x-1.5 gap-y-[3px] sm:flex-nowrap sm:overflow-x-auto sm:whitespace-nowrap">
+              <span aria-hidden="true" className="shrink-0 font-semibold tracking-wide text-transparent">
+                {c.city}
+              </span>
+              <span aria-hidden="true" className="shrink-0 text-transparent">·</span>
+              {zoneRow(extra.utcTime, c.utc, true)}
+            </p>
+          </div>
+        ))}
+        {prayers.data?.hijriDate ? (
+          <span className="hidden items-center gap-2 text-[10px] tabular-nums text-[var(--dim)]/90 md:inline-flex">
+            <span aria-hidden="true" className="h-3 w-px bg-[var(--border)]" />
+            {prayers.data.hijriDate} AH
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function MarketsTicker() {
+  const { t, lang } = useUi();
+  const extra = EXTRA_STRINGS[lang];
+  const markets = useQuery({
+    queryKey: ["markets"],
+    queryFn: () => api.getMarkets({}),
+    staleTime: 15 * 60 * 1000,
+  });
+  const data = markets.data;
+  if (!data) return null;
+  // No figure arrived from any source: the bar simply does not render.
+  if (
+    data.usdBdt == null &&
+    data.goldUsdPerOz == null &&
+    data.dsexLevel == null
+  ) {
+    return null;
+  }
+
+  const items: { label: string; value: string; changePct?: number | null }[] = [];
+  if (data.usdBdt != null) {
+    items.push({
+      label: "USD / BDT",
+      // The taka sign (U+09F3) sits in the Bangla block, so outside
+      // the Bangla edition the rate prints with a Latin "BDT" prefix —
+      // English mode carries no Bangla characters at all.
+      value: `${lang === "bn" ? "৳" : "BDT "}${data.usdBdt.toLocaleString("en-US", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}`,
+    });
+  }
+  if (data.goldUsdPerOz != null) {
+    items.push({
+      label: t.gold,
+      value: `$${data.goldUsdPerOz.toLocaleString("en-US", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })} / oz`,
+    });
+  }
+  if (data.dsexLevel != null) {
+    items.push({
+      label: "DSEX · Dhaka",
+      value: data.dsexLevel.toLocaleString("en-US", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      }),
+      changePct: data.dsexChangePct,
+    });
+  }
+  if (items.length === 0) return null;
+  // Freshness rides along in the crawl: how current these figures are,
+  // as a short Dhaka clock time.
+  items.push({
+    label: fill(extra.marketsAsOf, { time: clockTime(data.asOf, lang) }),
+    value: "",
+  });
+
+  const renderItem = (
+    item: (typeof items)[number],
+    key: string,
+    hidden: boolean,
+  ) => (
+    <span
+      key={key}
+      className="flex items-center gap-2 whitespace-nowrap text-sm"
+      aria-hidden={hidden || undefined}
+    >
+      <span className="font-bold uppercase tracking-wider text-[var(--dim)]">
+        {item.label}
+      </span>
+      <span className="font-news font-bold text-[var(--text)]">{item.value}</span>
+      {item.changePct != null ? (
+        <span
+          className="font-semibold"
+          style={{
+            color:
+              item.changePct >= 0 ? "var(--up)" : "var(--accent)",
+          }}
+        >
+          {item.changePct >= 0 ? "▲" : "▼"}{" "}
+          {Math.abs(item.changePct).toFixed(2)}%
+        </span>
+      ) : null}
+    </span>
+  );
+
+  // Four copies: two identical halves so the -50% crawl loops seamlessly
+  // even when only a few figures are available.
+  const copies = [0, 1, 2, 3];
+  return (
+    <div
+      className="overflow-hidden border-b border-[var(--border)] bg-[var(--space-surface-alt)]"
+      aria-label={t.marketsAria}
+    >
+      <div className="ticker-track flex w-max items-center gap-10 py-1.5 pl-4">
+        {copies.map((copy) =>
+          items.map((item, i) =>
+            renderItem(item, `${copy}-${i}`, copy > 0),
+          ),
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Meta({ article, light }: { article: Article; light?: boolean }) {
+  const { t, text, source } = useUi();
+  const shown = text(article);
+  return (
+    <p
+      className={`text-xs tracking-wide ${light ? "text-[var(--dim)]" : "text-[var(--dim)]"}`}
+    >
+      <span className="font-semibold text-[var(--accent)]">{source(article.source)}</span>
+      {"  ·  "}
+      {timeAgo(article.publishedAt, t)}
+      {shown.topic ? `  ·  ${shown.topic}` : ""}
+    </p>
+  );
+}
+
+function Kicker({ article }: { article: Article }) {
+  const { t } = useUi();
+  return (
+    <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-[var(--accent)]">
+      {sectionLabel(t, article.section)}
+    </p>
+  );
+}
+
+/* --------------------------------- ad slots -------------------------------- */
+
+function AdSlot({
+  variant,
+  className = "",
+}: {
+  variant: "leaderboard" | "in-feed" | "sidebar" | "inline";
+  className?: string;
+}) {
+  const { t } = useUi();
+  const heights: Record<typeof variant, string> = {
+    leaderboard: "min-h-24",
+    "in-feed": "min-h-56",
+    sidebar: "min-h-72",
+    inline: "min-h-28",
+  };
+  return (
+    <div
+      role="complementary"
+      aria-label={t.advertisement}
+      className={`flex flex-col border border-dashed border-[var(--border)] bg-[var(--space-surface-alt)] ${heights[variant]} ${className}`}
+    >
+      <p className="border-b border-dashed border-[var(--border)] py-1 text-center text-[10px] uppercase tracking-[0.3em] text-[var(--dim)]">
+        {t.advertisement}
+      </p>
+      <div className="flex flex-1 flex-col items-center justify-center px-4 py-4 text-center">
+        <p className="font-news text-xl italic text-[var(--dim)]">{t.yourAdHere}</p>
+        <p className="mt-1 max-w-xs text-xs leading-relaxed text-[var(--dim)]">
+          {t.adText}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------- category filter ----------------------------- */
+
+function FilterBar({
+  sources,
+  topics,
+  source,
+  topic,
+  onSource,
+  onTopic,
+}: {
+  sources: { name: string; count: number }[];
+  topics: { name: string; label: string; count: number }[];
+  source: string | null;
+  topic: string | null;
+  onSource: (value: string | null) => void;
+  onTopic: (value: string | null) => void;
+}) {
+  const { t, source: localizeSource } = useUi();
+  if (sources.length <= 1 && topics.length === 0) return null;
+  const chip = (active: boolean) =>
+    `min-h-9 border px-3 text-sm ${
+      active
+        ? "border-[var(--accent)] bg-[var(--accent)] font-bold text-white"
+        : "border-[var(--border)] bg-[var(--surface)] font-medium text-[var(--text)]"
+    }`;
+  return (
+    <div
+      className="mt-4 border border-[var(--border)] bg-[var(--surface)] px-3 py-3"
+      aria-label={t.filterAria}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[11px] font-bold uppercase tracking-[0.18em] text-[var(--dim)]">
+          {t.publisher}
+        </span>
+        <button
+          type="button"
+          onClick={() => onSource(null)}
+          aria-pressed={source === null}
+          className={chip(source === null)}
+        >
+          {t.all}
+        </button>
+        {sources.map((s) => (
+          <button
+            key={s.name}
+            type="button"
+            onClick={() => onSource(source === s.name ? null : s.name)}
+            aria-pressed={source === s.name}
+            className={chip(source === s.name)}
+          >
+            {localizeSource(s.name)}
+            <span className="ml-1.5 text-xs opacity-75">{s.count}</span>
+          </button>
+        ))}
+      </div>
+      {topics.length > 0 ? (
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          <label
+            htmlFor="topic-filter"
+            className="text-[11px] font-bold uppercase tracking-[0.18em] text-[var(--dim)]"
+          >
+            {t.topic}
+          </label>
+          <select
+            id="topic-filter"
+            value={topic ?? ""}
+            onChange={(e) => onTopic(e.target.value ? e.target.value : null)}
+            className="min-h-9 border border-[var(--border)] bg-[var(--surface)] px-2 text-sm text-[var(--text)]"
+          >
+            <option value="">{t.allTopics}</option>
+            {topics.map((t) => (
+              <option key={t.name} value={t.name}>
+                {t.label} ({t.count})
+              </option>
+            ))}
+          </select>
+          {source || topic ? (
+            <button
+              type="button"
+              onClick={() => {
+                onSource(null);
+                onTopic(null);
+              }}
+              className="min-h-9 px-2 text-sm font-semibold text-[var(--accent)]"
+            >
+              {t.clearFilters}
+            </button>
+          ) : null}
+        </div>
+      ) : source ? (
+        <div className="mt-2.5">
+          <button
+            type="button"
+            onClick={() => onSource(null)}
+            className="min-h-9 px-2 text-sm font-semibold text-[var(--accent)]"
+          >
+            {t.clearFilters}
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/* ------------------------------ newsletter -------------------------------- */
+
+/* ------------------------- trust pages (footer) ------------------------- */
+
+// The About / Privacy / Contact / Terms / Disclaimer / Cookie pages,
+// opened from the footer. Body copy lives in pages.ts (English and
+// Bangla in full; other languages read the English body under their
+// localized title, the same fallback the compact string tables use).
+function pageTitle(extra: (typeof EXTRA_STRINGS)["en"], page: PageKey): string {
+  switch (page) {
+    case "about":
+      return extra.pageAbout;
+    case "privacy":
+      return extra.pagePrivacy;
+    case "contact":
+      return extra.pageContact;
+    case "terms":
+      return extra.pageTerms;
+    case "disclaimer":
+      return extra.pageDisclaimer;
+    case "cookies":
+      return extra.pageCookies;
+  }
+}
+
+function ContactForm() {
+  const { lang } = useUi();
+  const extra = EXTRA_STRINGS[lang];
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [subject, setSubject] = useState("");
+  const [message, setMessage] = useState("");
+  const [sent, setSent] = useState(false);
+
+  const send = useMutation({
+    mutationFn: async () =>
+      api.submitContactMessage({
+        name: name.trim(),
+        email: email.trim(),
+        subject: subject.trim(),
+        message: message.trim(),
+      }),
+    onSuccess: () => {
+      setSent(true);
+    },
+    // A send that does not go through shows no message; the form
+    // simply stays as the reader left it.
+    onError: () => undefined,
+  });
+
+  if (sent) {
+    return (
+      <p
+        className="mt-6 border border-[var(--accent-2)]/50 bg-[var(--surface)] px-4 py-3 text-sm font-semibold text-[var(--text)]"
+        role="status"
+      >
+        {extra.contactSent}
+      </p>
+    );
+  }
+
+  const inputClass =
+    "min-h-11 w-full border border-[var(--border)] bg-[var(--surface)] px-3 text-base text-[var(--text)] placeholder:text-[var(--dim)]";
+  const labelClass =
+    "text-xs font-bold uppercase tracking-[0.14em] text-[var(--dim)]";
+
+  return (
+    <form
+      className="mt-6 flex flex-col gap-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        send.mutate();
+      }}
+    >
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="contact-name" className={labelClass}>
+            {extra.contactName}
+          </label>
+          <input
+            id="contact-name"
+            type="text"
+            autoComplete="name"
+            {...FIELDS.submitContactMessage.name}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className={inputClass}
+          />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="contact-email" className={labelClass}>
+            {extra.contactEmail}
+          </label>
+          <input
+            id="contact-email"
+            type="email"
+            autoComplete="email"
+            {...FIELDS.submitContactMessage.email}
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="you@example.com"
+            className={inputClass}
+          />
+        </div>
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor="contact-subject" className={labelClass}>
+          {extra.contactSubject}
+        </label>
+        <input
+          id="contact-subject"
+          type="text"
+          {...FIELDS.submitContactMessage.subject}
+          value={subject}
+          onChange={(e) => setSubject(e.target.value)}
+          className={inputClass}
+        />
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor="contact-message" className={labelClass}>
+          {extra.contactMessage}
+        </label>
+        <textarea
+          id="contact-message"
+          rows={6}
+          {...FIELDS.submitContactMessage.message}
+          value={message}
+          onChange={(e) => setMessage(e.target.value)}
+          className="w-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-base leading-relaxed text-[var(--text)] placeholder:text-[var(--dim)]"
+        />
+      </div>
+      <div>
+        <button
+          type="submit"
+          disabled={send.isPending}
+          className="min-h-11 rounded-full bg-[var(--accent-2)] px-6 text-sm font-bold uppercase tracking-wider text-white shadow-[0_1px_3px_rgba(0,0,0,0.18)] transition-opacity hover:opacity-90 disabled:opacity-50"
+        >
+          {send.isPending ? extra.contactSending : extra.contactSend}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function InfoPage({
+  page,
+  onBack,
+}: {
+  page: PageKey;
+  onBack: () => void;
+}) {
+  const { lang } = useUi();
+  const extra = EXTRA_STRINGS[lang];
+  const doc = (lang === "bn" ? PAGE_DOCS.bn : PAGE_DOCS.en)[page];
+  return (
+    <article className="mx-auto max-w-3xl pt-6">
+      <button
+        type="button"
+        onClick={onBack}
+        className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--accent-2)] hover:underline"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="m15 18-6-6 6-6" />
+        </svg>
+        {extra.backToFront}
+      </button>
+      <h2 className="font-news mt-4 text-3xl font-black leading-tight sm:text-4xl">
+        {pageTitle(extra, page)}
+      </h2>
+      <div
+        aria-hidden="true"
+        className="mt-3 flex h-[3px] max-w-40 overflow-hidden rounded-full"
+      >
+        <span className="flex-1 bg-[var(--accent-2)]" />
+        <span className="flex-[2] bg-[var(--accent)]" />
+        <span className="flex-1 bg-[var(--accent-2)]" />
+      </div>
+      {doc.updated ? (
+        <p className="mt-3 text-xs font-semibold uppercase tracking-[0.14em] text-[var(--dim)]">
+          {doc.updated}
+        </p>
+      ) : null}
+      {doc.sections.map((section) => (
+        <section key={section.heading} className="mt-7">
+          <h3 className="font-news text-xl font-bold">{section.heading}</h3>
+          {section.paragraphs.map((paragraph, i) => (
+            <p
+              key={i}
+              className="mt-2.5 text-[15px] leading-relaxed text-[var(--text)]/90"
+            >
+              {paragraph}
+            </p>
+          ))}
+        </section>
+      ))}
+      {page === "contact" ? <ContactForm /> : null}
+    </article>
+  );
+}
+
+function NewsletterSignup() {
+  const { t } = useUi();
+  const queryClient = useQueryClient();
+  const [email, setEmail] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
+  const [subscribedEmail, setSubscribedEmail] = useState<string | null>(null);
+  // An address the reader entered that turned out to be on the list
+  // already (subscribed in an earlier session): the Unsubscribe control
+  // stays visible for exactly that address, next to the form.
+  const [alreadyEmail, setAlreadyEmail] = useState<string | null>(null);
+  const [sendNotice, setSendNotice] = useState<string | null>(null);
+
+  const status = useQuery({
+    queryKey: ["newsletter-status"],
+    queryFn: () => api.getNewsletterStatus({}),
+  });
+
+  const sendNow = useMutation({
+    mutationFn: async () => api.sendMorningBriefing({}),
+    onSuccess: (data) => {
+      setSendNotice(
+        data.status === "sent"
+          ? fill(t.nlSentTo, {
+              count: data.recipients,
+              word: fill(
+                data.recipients === 1 ? t.nlCountOne : t.nlCountMany,
+                { count: data.recipients },
+              ),
+            })
+          : data.status === "already_sent"
+            ? t.nlAlreadySent
+            : t.nlNoSubscribers,
+      );
+      queryClient.invalidateQueries({ queryKey: ["newsletter-status"] });
+    },
+    // A send that does not go through shows no message.
+    onError: () => undefined,
+  });
+
+  const subscribe = useMutation({
+    mutationFn: async (value: string) => api.subscribeNewsletter({ email: value }),
+    onSuccess: (data, value) => {
+      if (data.alreadySubscribed) {
+        // Already on the list from an earlier session: keep the form,
+        // show the "already on list" note, and keep an Unsubscribe
+        // control visible for this address.
+        setAlreadyEmail(value.trim().toLowerCase());
+        setNotice(t.nlAlreadyOnList);
+      } else {
+        setAlreadyEmail(null);
+        setSubscribedEmail(value.trim().toLowerCase());
+        setNotice(t.nlWelcome);
+      }
+      queryClient.invalidateQueries({ queryKey: ["newsletter-status"] });
+    },
+    // A signup that does not go through shows no message.
+    onError: () => undefined,
+  });
+
+  const unsubscribe = useMutation({
+    mutationFn: async (value: string) =>
+      api.unsubscribeNewsletter({ email: value }),
+    onSuccess: (data) => {
+      if (data.removed) {
+        setSubscribedEmail(null);
+        setAlreadyEmail(null);
+        setEmail("");
+        setNotice(t.nlRemoved);
+      } else {
+        setNotice(t.nlNotOnList);
+      }
+      queryClient.invalidateQueries({ queryKey: ["newsletter-status"] });
+    },
+    // A list change that does not go through shows no message.
+    onError: () => undefined,
+  });
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const value = email.trim();
+    if (!value) {
+      setNotice(t.nlEnterEmail);
+      return;
+    }
+    subscribe.mutate(value);
+  };
+
+  return (
+    <section
+      className="mt-10 border-2 border-[var(--text)] bg-[var(--surface)] p-5"
+      aria-label={t.nlKicker}
+    >
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="font-news text-2xl font-black">The Morning Briefing</h2>
+        <p className="text-xs font-bold uppercase tracking-[0.18em] text-[var(--dim)]">
+          {t.nlKicker}
+        </p>
+      </div>
+      <p className="mt-1 max-w-2xl text-sm leading-relaxed text-[var(--dim)]">
+        {t.nlIntro}
+      </p>
+      {status.data ? (
+        <p className="mt-2 text-xs font-semibold uppercase tracking-[0.14em] text-[var(--dim)]">
+          {fill(
+            status.data.subscriberCount === 1 ? t.nlCountOne : t.nlCountMany,
+            { count: status.data.subscriberCount },
+          )}
+          {" · "}
+          {status.data.lastBriefingAt
+            ? fill(t.nlLastSent, {
+                when: timeAgo(status.data.lastBriefingAt, t),
+                count: status.data.lastBriefingRecipients,
+              })
+            : t.nlNoneSent}
+        </p>
+      ) : null}
+      {subscribedEmail ? (
+        <div className="mt-4">
+          {notice ? (
+            <p className="text-sm font-semibold text-[var(--text)]" role="status">
+              {notice}
+            </p>
+          ) : null}
+          <p className="mt-1 text-sm text-[var(--dim)]">
+            {t.nlSignedUpAs}{" "}
+            <span className="font-semibold text-[var(--text)]">
+              {subscribedEmail}
+            </span>
+          </p>
+          <button
+            type="button"
+            onClick={() => unsubscribe.mutate(subscribedEmail)}
+            disabled={unsubscribe.isPending}
+            className="mt-2 min-h-9 border border-[var(--border)] px-3 text-sm font-semibold disabled:opacity-50"
+          >
+            {unsubscribe.isPending ? t.nlRemoving : t.nlUnsubscribe}
+          </button>
+        </div>
+      ) : (
+        <form onSubmit={submit} className="mt-4" noValidate>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <label htmlFor="newsletter-email" className="sr-only">
+              {t.nlEmailLabel}
+            </label>
+            <input
+              id="newsletter-email"
+              type="email"
+              autoComplete="email"
+              {...FIELDS.subscribeNewsletter.email}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="you@example.com"
+              className="min-h-11 flex-1 border border-[var(--border)] bg-[var(--bg)] px-3 text-base text-[var(--text)] placeholder:text-[var(--dim)]"
+            />
+            <button
+              type="submit"
+              disabled={subscribe.isPending}
+              className="min-h-11 bg-[var(--text)] px-5 text-sm font-bold uppercase tracking-wider text-[var(--bg)] disabled:opacity-50"
+            >
+              {subscribe.isPending ? t.nlJoining : t.nlJoin}
+            </button>
+          </div>
+          {notice ? (
+            <p className="mt-2 text-sm font-semibold text-[var(--text)]" role="status">
+              {notice}
+            </p>
+          ) : null}
+          {alreadyEmail ? (
+            <div className="mt-2 flex flex-wrap items-center gap-3">
+              <p className="text-sm text-[var(--dim)]">
+                {t.nlSignedUpAs}{" "}
+                <span className="font-semibold text-[var(--text)]">
+                  {alreadyEmail}
+                </span>
+              </p>
+              <button
+                type="button"
+                onClick={() => unsubscribe.mutate(alreadyEmail)}
+                disabled={unsubscribe.isPending}
+                className="min-h-9 border border-[var(--border)] px-3 text-sm font-semibold disabled:opacity-50"
+              >
+                {unsubscribe.isPending ? t.nlRemoving : t.nlUnsubscribe}
+              </button>
+            </div>
+          ) : null}
+        </form>
+      )}
+      <div className="mt-5 border-t border-[var(--border)] pt-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => sendNow.mutate()}
+            disabled={sendNow.isPending}
+            className="min-h-9 border border-[var(--text)] px-3 text-sm font-semibold disabled:opacity-50"
+          >
+            {sendNow.isPending ? t.nlSending : t.nlSendNow}
+          </button>
+          <p className="text-xs text-[var(--dim)]">{t.nlSendNote}</p>
+        </div>
+        {sendNotice ? (
+          <p className="mt-2 text-sm font-semibold text-[var(--text)]" role="status">
+            {sendNotice}
+          </p>
+        ) : null}
+      </div>
+      {/* The day's prayer times ride with the briefing now — moved
+          down here from the strip that used to sit at the very top of
+          the page. Renders nothing until the times load. */}
+      <PrayerStrip />
+    </section>
+  );
+}
+
+/* ------------------------------- story rows -------------------------------- */
+
+function HeadlineRow({
+  article,
+  onOpen,
+  onToggle,
+}: {
+  article: Article;
+  onOpen: (a: Article) => void;
+  onToggle: (a: Article) => void;
+}) {
+  const { text } = useUi();
+  return (
+    <div className="flex items-start gap-2 border-b border-[var(--border)] py-3 last:border-b-0">
+      <button
+        type="button"
+        onClick={() => onOpen(article)}
+        className="min-w-0 flex-1 text-left"
+      >
+        <h3 className="font-news text-[17px] font-bold leading-snug text-[var(--text)]">
+          {text(article).title}
+        </h3>
+        <div className="mt-1">
+          <Meta article={article} />
+        </div>
+      </button>
+      <div className="flex shrink-0 items-start">
+        <ShareButton article={article} />
+        <BookmarkButton article={article} onToggle={onToggle} />
+      </div>
+    </div>
+  );
+}
+
+function StoryCard({
+  article,
+  onOpen,
+  onToggle,
+}: {
+  article: Article;
+  onOpen: (a: Article) => void;
+  onToggle: (a: Article) => void;
+}) {
+  const { text } = useUi();
+  const shown = text(article);
+  return (
+    <article className="flex flex-col border-b border-[var(--border)] pb-5">
+      <button type="button" onClick={() => onOpen(article)} className="text-left">
+        <StoryImage
+          src={article.imageUrl}
+          alt=""
+          className="mb-3 aspect-[16/10] w-full object-cover"
+        />
+        <Kicker article={article} />
+        <h3 className="font-news mt-1 text-xl font-bold leading-tight text-[var(--text)]">
+          {shown.title}
+        </h3>
+        {shown.description ? (
+          <p className="mt-2 line-clamp-3 text-sm leading-relaxed text-[var(--dim)]">
+            {shown.description}
+          </p>
+        ) : null}
+      </button>
+      <div className="mt-2 flex items-center justify-between">
+        <Meta article={article} />
+        <div className="flex items-center">
+          <ShareButton article={article} />
+          <BookmarkButton article={article} onToggle={onToggle} />
+        </div>
+      </div>
+    </article>
+  );
+}
+
+function ThumbRow({
+  article,
+  onOpen,
+  onToggle,
+}: {
+  article: Article;
+  onOpen: (a: Article) => void;
+  onToggle: (a: Article) => void;
+}) {
+  const { text } = useUi();
+  const shown = text(article);
+  return (
+    <div className="flex gap-3 border-b border-[var(--border)] py-4 last:border-b-0">
+      <button
+        type="button"
+        onClick={() => onOpen(article)}
+        className="flex min-w-0 flex-1 gap-3 text-left"
+      >
+        <div className="min-w-0 flex-1">
+          <h3 className="font-news text-lg font-bold leading-snug text-[var(--text)]">
+            {shown.title}
+          </h3>
+          {shown.description ? (
+            <p className="mt-1 line-clamp-2 text-sm leading-relaxed text-[var(--dim)]">
+              {shown.description}
+            </p>
+          ) : null}
+          <div className="mt-1.5">
+            <Meta article={article} />
+          </div>
+        </div>
+        <StoryImage
+          src={article.imageUrl}
+          alt=""
+          className="h-20 w-28 shrink-0 object-cover sm:h-24 sm:w-36"
+        />
+      </button>
+      <div className="flex shrink-0 flex-col items-center">
+        <ShareButton article={article} />
+        <BookmarkButton article={article} onToggle={onToggle} />
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------- reader --------------------------------- */
+
+const READER_FONT_SIZES = [16, 18, 20, 22, 24];
+
+/* --------------------------- sitemap & robots --------------------------- */
+
+// The two files search engines read, shown inside the portal itself.
+// Both are generated by server actions from the live story cache at
+// the moment they are requested — the sitemap names the front page,
+// every section and trust page with hreflang alternates for the ten
+// languages, plus the newest stories with Google News data — so what
+// is shown here is exactly what the domain's sitemap.xml and
+// robots.txt serve. Copy and download buttons are provided so the
+// files can be lifted onto the domain's host as-is.
+function SeoFilesPage({ onBack }: { onBack: () => void }) {
+  const { lang } = useUi();
+  const extra = EXTRA_STRINGS[lang];
+  const sitemap = useQuery({
+    queryKey: ["seo-sitemap"],
+    queryFn: () => api.getSitemap({}),
+    staleTime: 60 * 1000,
+    retry: false,
+  });
+  const robots = useQuery({
+    queryKey: ["seo-robots"],
+    queryFn: () => api.getRobotsTxt({}),
+    staleTime: 60 * 1000,
+    retry: false,
+  });
+  const [copied, setCopied] = useState<string | null>(null);
+
+  const copy = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(key);
+      window.setTimeout(() => setCopied(null), 2500);
+    } catch {
+      /* clipboard unavailable — the text below stays selectable */
+    }
+  };
+  const download = (filename: string, text: string, mime: string) => {
+    const url = URL.createObjectURL(new Blob([text], { type: mime }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
+
+  const fileBlock = (
+    key: string,
+    label: string,
+    filename: string,
+    mime: string,
+    text: string | undefined,
+    pending: boolean,
+    note?: string,
+  ) => (
+    <section key={key} className="mt-8">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-news text-xl font-bold" dir="ltr">
+          {label}
+        </h3>
+        {text ? (
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => void copy(key, text)}
+              className="min-h-9 border border-[var(--text)] px-3 text-xs font-bold uppercase tracking-wider text-[var(--text)]"
+            >
+              {copied === key ? extra.seoCopied : extra.seoCopy}
+            </button>
+            <button
+              type="button"
+              onClick={() => download(filename, text, mime)}
+              className="min-h-9 border border-[var(--text)] px-3 text-xs font-bold uppercase tracking-wider text-[var(--text)]"
+            >
+              {extra.seoDownload}
+            </button>
+          </div>
+        ) : null}
+      </div>
+      {note ? (
+        <p className="mt-1 text-sm text-[var(--dim)]">{note}</p>
+      ) : null}
+      {text ? (
+        <pre
+          dir="ltr"
+          className="mt-3 max-h-96 overflow-auto border border-[var(--border)] bg-[var(--space-surface-alt)] p-3 text-left font-mono text-[11px] leading-relaxed text-[var(--text)]"
+        >
+          {text}
+        </pre>
+      ) : pending ? (
+        <p className="mt-3 text-sm italic text-[var(--dim)]" role="status">
+          {extra.bodyLoading}
+        </p>
+      ) : null}
+    </section>
+  );
+
+  return (
+    <article className="mx-auto max-w-3xl pt-6">
+      <button
+        type="button"
+        onClick={onBack}
+        className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--accent-2)] hover:underline"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="m15 18-6-6 6-6" />
+        </svg>
+        {extra.backToFront}
+      </button>
+      <h2 className="font-news mt-4 text-3xl font-black leading-tight sm:text-4xl">
+        {extra.seoTitle}
+      </h2>
+      <div
+        aria-hidden="true"
+        className="mt-3 flex h-[3px] max-w-40 overflow-hidden rounded-full"
+      >
+        <span className="flex-1 bg-[var(--accent-2)]" />
+        <span className="flex-[2] bg-[var(--accent)]" />
+        <span className="flex-1 bg-[var(--accent-2)]" />
+      </div>
+      <p className="mt-4 text-[15px] leading-relaxed text-[var(--text)]/90">
+        {extra.seoIntro}
+      </p>
+      <p className="mt-2 text-sm text-[var(--dim)]" dir="ltr">
+        {SITE_ORIGIN}/sitemap.xml · {SITE_ORIGIN}/robots.txt
+      </p>
+      {fileBlock(
+        "sitemap",
+        extra.seoSitemapLabel,
+        "sitemap.xml",
+        "application/xml",
+        sitemap.data?.xml,
+        sitemap.isPending,
+        sitemap.data
+          ? fill(extra.seoUrls, { count: sitemap.data.urlCount })
+          : undefined,
+      )}
+      {fileBlock(
+        "robots",
+        extra.seoRobotsLabel,
+        "robots.txt",
+        "text/plain",
+        robots.data?.text,
+        robots.isPending,
+      )}
+    </article>
+  );
+}
+
+function Reader({
+  article,
+  more,
+  onClose,
+  onOpen,
+  onToggle,
+  onRelated,
+}: {
+  article: Article;
+  more: Article[];
+  onClose: () => void;
+  onOpen: (a: Article) => void;
+  onToggle: (a: Article) => void;
+  onRelated: (items: Article[]) => void;
+}) {
+  const { t, lang, text, ready } = useUi();
+  const shown = text(article);
+  const extra = EXTRA_STRINGS[lang];
+
+  // The full story: the publisher's own article text, fetched and
+  // cached server-side (and translated into the reader's language when
+  // the story's own language differs). While it loads, the wire
+  // summary stands in; when the publisher page cannot be read, the
+  // summary stays, with a note and the link to the story at its source.
+  const body = useQuery({
+    queryKey: ["article-body", article.id, lang],
+    queryFn: () => api.getArticleBody({ articleId: article.id, lang }),
+    staleTime: 30 * 60 * 1000,
+    retry: false,
+  });
+  const fullParagraphs =
+    body.data?.status === "ok" ? body.data.paragraphs : null;
+  const relatedAll = body.data?.related ?? [];
+  // Related coverage and "More to read" obey the same rule as every
+  // other list on the page: a story whose translation has not arrived
+  // yet is not shown at all, in any language slot.
+  const related = relatedAll.filter((a) => ready(a));
+  // "More to read" comes from the page's own list, which can overlap
+  // the server's related picks (e.g. in a single-publisher filtered
+  // view both are the same stories): never show a story twice.
+  const moreShown = more
+    .filter((a) => ready(a) && !relatedAll.some((r) => r.id === a.id))
+    .slice(0, 4);
+
+  // Related stories arrive from the server, outside the page's lists:
+  // register them with the app so opening one works and the headline
+  // translation pass covers them like any other story on screen.
+  useEffect(() => {
+    if (relatedAll.length > 0) onRelated(relatedAll);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [body.data]);
+
+  const relatedHeading = related.some((a) => a.source === article.source)
+    ? fill(extra.moreFromSource, {
+        source: sourceLabel(article.source, lang),
+      })
+    : article.topic
+      ? extra.moreOnTopic
+      : t.moreToRead;
+  const [fontStep, setFontStep] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("news-portal-font-step"));
+      return Number.isInteger(saved) &&
+        saved >= 0 &&
+        saved < READER_FONT_SIZES.length
+        ? saved
+        : 1;
+    } catch {
+      return 1;
+    }
+  });
+
+  const changeFontStep = (next: number) => {
+    const clamped = Math.min(
+      READER_FONT_SIZES.length - 1,
+      Math.max(0, next),
+    );
+    setFontStep(clamped);
+    try {
+      localStorage.setItem("news-portal-font-step", String(clamped));
+    } catch {
+      /* private mode: the size lasts for this visit only */
+    }
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = "";
+    };
+  }, [onClose]);
+
+  // A story opened from "More to read" starts at its own top, not wherever
+  // the previous story was scrolled to.
+  const scrollRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: 0 });
+  }, [article.id]);
+
+  // An opened story owns the document head: the story's own headline
+  // and summary become the title, description and Open Graph/Twitter
+  // tags, the canonical URL is the shareable ?story= link with its
+  // hreflang set, and a NewsArticle JSON-LD block names the publisher
+  // as the story's creator and points back to the original report.
+  // When the reader closes, the app restores the view's head.
+  useEffect(() => {
+    applyPageMeta({
+      title: `${article.title} — The Bangladesh Times`,
+      description: article.description || article.title,
+      params: { story: article.id, lang },
+      ogType: "article",
+      image: article.imageUrl,
+      publishedAt: article.publishedAt,
+      sectionLabel: article.topic ?? article.section,
+    });
+    setJsonLd("article", articleJsonLd(article));
+    return () => removeJsonLd("article");
+  }, [article, lang]);
+
+  return (
+    <div
+      ref={scrollRef}
+      className="fixed inset-0 z-50 overflow-y-auto bg-[var(--bg)]"
+    >
+      <div className="mx-auto max-w-3xl px-4 pb-16 pt-safe sm:px-6">
+        <div className="flex items-center justify-between border-b-2 border-[var(--text)] py-3">
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--text)]"
+            aria-label={t.backAria}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M19 12H5" />
+              <path d="M12 19l-7-7 7-7" />
+            </svg>
+            {t.back}
+          </button>
+          <div className="flex items-center gap-1">
+            <div
+              className="mr-1 flex items-center border border-[var(--border)]"
+              role="group"
+              aria-label={t.textSize}
+            >
+              <button
+                type="button"
+                onClick={() => changeFontStep(fontStep - 1)}
+                disabled={fontStep === 0}
+                aria-label={t.textSmaller}
+                className="flex h-9 w-9 items-center justify-center text-sm font-bold text-[var(--text)] disabled:opacity-40"
+              >
+                A−
+              </button>
+              <button
+                type="button"
+                onClick={() => changeFontStep(fontStep + 1)}
+                disabled={fontStep === READER_FONT_SIZES.length - 1}
+                aria-label={t.textBigger}
+                className="flex h-9 w-9 items-center justify-center text-base font-bold text-[var(--text)] disabled:opacity-40"
+              >
+                A+
+              </button>
+            </div>
+            <ShareButton article={article} />
+            <BookmarkButton article={article} onToggle={onToggle} />
+          </div>
+        </div>
+
+        <div className="pt-6">
+          <Kicker article={article} />
+          <h1 className="font-news mt-2 text-3xl font-black leading-tight text-[var(--text)] sm:text-4xl">
+            {shown.title}
+          </h1>
+          <p className="mt-3 border-b border-[var(--border)] pb-4 text-sm text-[var(--dim)]">
+            {shown.author ? <>{t.by} {shown.author} · </> : null}
+            <span className="font-semibold text-[var(--text)]">{sourceLabel(article.source, lang)}</span>
+            {" · "}
+            {fullDateTime(article.publishedAt, lang)}
+          </p>
+        </div>
+
+        <StoryImage
+          src={article.imageUrl}
+          alt={shown.title}
+          className="mt-5 aspect-[16/9] w-full object-cover"
+        />
+        {article.imageUrl ? (
+          <p className="mt-2 text-xs text-[var(--dim)]">
+            {fill(extra.photoCredit, {
+              source: sourceLabel(article.source, lang),
+            })}
+          </p>
+        ) : null}
+
+        {fullParagraphs ? (
+          <div className="mt-6">
+            <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[var(--accent-2)]">
+              {fill(extra.fullStoryFrom, {
+                source: sourceLabel(article.source, lang),
+              })}
+            </p>
+            <div
+              className="font-news leading-relaxed text-[var(--text)]"
+              style={{ fontSize: READER_FONT_SIZES[fontStep] }}
+            >
+              {fullParagraphs.map((paragraph, i) => (
+                <p key={i} className={i === 0 ? "mt-3" : "mt-4"}>
+                  {paragraph}
+                </p>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <>
+            {shown.description ? (
+              <p
+                className="font-news mt-6 leading-relaxed text-[var(--text)]"
+                style={{ fontSize: READER_FONT_SIZES[fontStep] }}
+              >
+                {shown.description}
+              </p>
+            ) : (
+              <p
+                className="font-news mt-6 italic leading-relaxed text-[var(--dim)]"
+                style={{ fontSize: READER_FONT_SIZES[fontStep] }}
+              >
+                {t.noSummary}
+              </p>
+            )}
+            {body.isPending ? (
+              <p className="mt-4 text-sm italic text-[var(--dim)]" role="status">
+                {extra.bodyLoading}
+              </p>
+            ) : body.data?.status === "unavailable" ? (
+              <div className="mt-5">
+                <a
+                  href={article.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-9 items-center border border-[var(--text)] px-3.5 text-xs font-bold uppercase tracking-wider text-[var(--text)]"
+                >
+                  {fill(t.readFullAt, {
+                    source: sourceLabel(article.source, lang),
+                  })}
+                </a>
+              </div>
+            ) : null}
+          </>
+        )}
+
+        <AdSlot variant="inline" className="mt-8" />
+
+        <a
+          href={article.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="mt-8 flex min-h-12 items-center justify-center bg-[var(--text)] px-5 text-sm font-bold uppercase tracking-wider text-[var(--bg)]"
+        >
+          {fill(t.readFullAt, { source: sourceLabel(article.source, lang) })}
+        </a>
+
+        {related.length > 0 ? (
+          <section className="mt-10 border-t-2 border-[var(--text)] pt-4" aria-label={relatedHeading}>
+            <h2 className="text-xs font-bold uppercase tracking-[0.2em] text-[var(--text)]">
+              {relatedHeading}
+            </h2>
+            <div>
+              {related.map((a) => (
+                <HeadlineRow key={a.id} article={a} onOpen={onOpen} onToggle={onToggle} />
+              ))}
+            </div>
+          </section>
+        ) : null}
+
+        {moreShown.length > 0 ? (
+          <section className="mt-10 border-t-2 border-[var(--text)] pt-4" aria-label={t.moreToRead}>
+            <h2 className="text-xs font-bold uppercase tracking-[0.2em] text-[var(--text)]">
+              {t.moreToRead}
+            </h2>
+            <div>
+              {moreShown.map((a) => (
+                <HeadlineRow key={a.id} article={a} onOpen={onOpen} onToggle={onToggle} />
+              ))}
+            </div>
+          </section>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function PhotoLightbox({
+  photos,
+  index,
+  onClose,
+  onNavigate,
+  onRead,
+}: {
+  photos: Article[];
+  index: number;
+  onClose: () => void;
+  onNavigate: (index: number) => void;
+  onRead: (a: Article) => void;
+}) {
+  const { t, lang, text } = useUi();
+  const photo = photos[index];
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+      if (e.key === "ArrowRight") {
+        onNavigate(Math.min(photos.length - 1, index + 1));
+      }
+      if (e.key === "ArrowLeft") {
+        onNavigate(Math.max(0, index - 1));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = "";
+    };
+  }, [index, photos.length, onClose, onNavigate]);
+
+  if (!photo) return null;
+  const shown = text(photo);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 overflow-y-auto bg-black text-white"
+      role="dialog"
+      aria-modal="true"
+      aria-label={shown.title}
+    >
+      <div className="mx-auto flex min-h-full max-w-5xl flex-col px-4 pb-10 pt-safe sm:px-6">
+        <div className="flex items-center justify-between py-3">
+          <p className="text-xs font-bold uppercase tracking-[0.2em] text-white/70">
+            {fill(t.photoOf, { n: index + 1, total: photos.length })}
+          </p>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t.closePhoto}
+            className="inline-flex h-10 w-10 items-center justify-center rounded-full text-white hover:bg-white/10"
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <path d="M18 6L6 18" />
+              <path d="M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <StoryImage
+          src={photo.imageUrl}
+          alt={shown.title}
+          className="max-h-[62vh] w-full object-contain"
+        />
+        {photo.imageUrl ? (
+          <p className="pt-2 text-xs text-white/50">
+            {fill(EXTRA_STRINGS[lang].photoCredit, {
+              source: sourceLabel(photo.source, lang),
+            })}
+          </p>
+        ) : null}
+
+        <div className="mx-auto w-full max-w-3xl pt-5">
+          <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-white/60">
+            {sectionLabel(t, photo.section)}
+          </p>
+          <h2 className="font-news mt-1 text-2xl font-bold leading-tight sm:text-3xl">
+            {shown.title}
+          </h2>
+          {shown.description ? (
+            <p className="mt-2 line-clamp-3 text-sm leading-relaxed text-white/75">
+              {shown.description}
+            </p>
+          ) : null}
+          <p className="mt-3 text-xs tracking-wide text-white/60">
+            <span className="font-semibold text-white">{sourceLabel(photo.source, lang)}</span>
+            {"  ·  "}
+            {fullDateTime(photo.publishedAt, lang)}
+          </p>
+
+          <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onNavigate(index - 1)}
+                disabled={index === 0}
+                aria-label={t.photoPrev}
+                className="min-h-11 border border-white/40 px-4 text-sm font-semibold disabled:opacity-40"
+              >
+                {t.photoPrev}
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate(index + 1)}
+                disabled={index >= photos.length - 1}
+                aria-label={t.photoNext}
+                className="min-h-11 border border-white/40 px-4 text-sm font-semibold disabled:opacity-40"
+              >
+                {t.photoNext}
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => onRead(photo)}
+              className="min-h-11 bg-white px-5 text-sm font-bold uppercase tracking-wider text-black"
+            >
+              {t.readTheStory}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ----------------------------------- app ----------------------------------- */
+
+export function App() {
+  const queryClient = useQueryClient();
+  // Interface language: a ?lang= in the shared URL wins on arrival,
+  // then the remembered choice, then English on a first visit.
+  const [lang, setLang] = useState<LangCode>(() => {
+    const fromUrl = INITIAL_PARAMS.get("lang");
+    if (isLangCode(fromUrl)) return fromUrl;
+    try {
+      const saved = localStorage.getItem("news-portal-lang");
+      return isLangCode(saved) ? saved : "en";
+    } catch {
+      return "en";
+    }
+  });
+  const t = STRINGS[lang];
+  const changeLang = (next: LangCode) => {
+    setLang(next);
+    try {
+      localStorage.setItem("news-portal-lang", next);
+    } catch {
+      /* private mode: the choice lasts for this visit only */
+    }
+  };
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
+
+  // The reader's own TBT monogram is the tab / app icon.
+  useEffect(() => {
+    const icon =
+      document.querySelector<HTMLLinkElement>("link[rel='icon']") ??
+      document.createElement("link");
+    icon.rel = "icon";
+    icon.type = "image/png";
+    icon.href = monogramColor;
+    document.head.appendChild(icon);
+    const touch = document.createElement("link");
+    touch.rel = "apple-touch-icon";
+    touch.href = monogramColor;
+    document.head.appendChild(touch);
+  }, []);
+
+  const [tab, setTab] = useState<TabKey>(() => initialTab());
+  // A trust page (About, Privacy, …) opened from the footer replaces
+  // the news body until the reader goes back or picks a section.
+  const [page, setPage] = useState<PageKey | null>(() => initialPage());
+  // The sitemap & robots.txt viewer, opened from the footer like a
+  // trust page but fed by the getSitemap / getRobotsTxt actions.
+  const [seoOpen, setSeoOpen] = useState<boolean>(
+    () => INITIAL_PARAMS.get("page") === "seo",
+  );
+  const [searchInput, setSearchInput] = useState(
+    () => INITIAL_PARAMS.get("q") ?? "",
+  );
+  const [submittedQuery, setSubmittedQuery] = useState(
+    () => INITIAL_PARAMS.get("q") ?? "",
+  );
+  const [readerId, setReaderId] = useState<number | null>(() =>
+    initialStoryId(),
+  );
+  const [searchHint, setSearchHint] = useState<string | null>(null);
+  const [archiveDate, setArchiveDate] = useState<string>(() => dhakaDateString());
+  const [photoIndex, setPhotoIndex] = useState<number | null>(null);
+  const [sourceFilter, setSourceFilter] = useState<string | null>(null);
+  const [topicFilter, setTopicFilter] = useState<string | null>(null);
+  // Live blog paging: starts at the full first page of the 12-hour
+  // window and grows by a page each time the reader asks for older
+  // updates, until the whole window is on screen.
+  const [liveLimit, setLiveLimit] = useState(60);
+
+  const searching = submittedQuery.trim().length >= 2;
+  const isSaved = tab === "saved";
+  const isHistory = tab === "history";
+  const isPhotos = tab === "photos";
+  const isArchive = tab === "archive";
+  const isLive = tab === "live";
+  const isSectionTab =
+    !searching &&
+    !isSaved &&
+    !isHistory &&
+    !isPhotos &&
+    !isArchive &&
+    !isLive &&
+    tab !== "front";
+  const filtersActive = sourceFilter !== null || topicFilter !== null;
+
+  // Refresh the wires on open when the cache is stale (server decides).
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .refreshFeed({ force: false })
+      .then(() => {
+        if (!cancelled) {
+          queryClient.invalidateQueries({ queryKey: ["articles"] });
+          queryClient.invalidateQueries({ queryKey: ["headlines"] });
+          queryClient.invalidateQueries({ queryKey: ["trending"] });
+          queryClient.invalidateQueries({ queryKey: ["top5"] });
+          queryClient.invalidateQueries({ queryKey: ["live"] });
+          queryClient.invalidateQueries({ queryKey: ["photos"] });
+          queryClient.invalidateQueries({ queryKey: ["filter-options"] });
+        }
+      })
+      .catch(() => {
+        /* the cached edition still renders */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [queryClient]);
+
+  const headlines = useQuery({
+    queryKey: ["headlines"],
+    queryFn: () => api.listArticles({ section: "front", limit: 12 }),
+  });
+
+  const trending = useQuery({
+    queryKey: ["trending"],
+    queryFn: () => api.listTrending({ limit: 10 }),
+  });
+
+  const top5 = useQuery({
+    queryKey: ["top5"],
+    // Ten candidates for five slots: the digest only prints stories
+    // that already read completely in the chosen language, so the
+    // extra candidates fill the five slots while some of the day's
+    // most-read stories are still being translated.
+    queryFn: () => api.listTopStories({ limit: 10 }),
+  });
+
+  const main = useQuery({
+    queryKey: [
+      "articles",
+      searching ? "search" : tab,
+      submittedQuery,
+      archiveDate,
+      sourceFilter,
+      topicFilter,
+      liveLimit,
+    ],
+    queryFn: async () => {
+      if (searching) {
+        return api.searchArticles({
+          query: submittedQuery.trim(),
+          limit: 40,
+          source: sourceFilter ?? undefined,
+          topic: topicFilter ?? undefined,
+        });
+      }
+      if (isSaved) return api.listBookmarks({});
+      if (isHistory) return api.listRecentlyRead({ limit: 30 });
+      if (isPhotos) return api.listPhotos({ limit: 18 });
+      if (isLive) return api.listLiveUpdates({ limit: liveLimit });
+      if (isArchive) return api.listArticlesByDate({ date: archiveDate, limit: 120 });
+      return api.listArticles({
+        section: tab as SectionKey,
+        limit: tab === "front" ? 80 : 60,
+        source: sourceFilter ?? undefined,
+        topic: topicFilter ?? undefined,
+      });
+    },
+    // The live blog polls the wire cache while it is on screen, so new
+    // stories appear without the reader touching anything.
+    refetchInterval: isLive && !searching ? 60_000 : false,
+  });
+
+  const filterOptions = useQuery({
+    queryKey: [
+      "filter-options",
+      searching ? "front" : isSectionTab ? tab : "front",
+      lang,
+      submittedQuery,
+      sourceFilter,
+      topicFilter,
+    ],
+    queryFn: () =>
+      api.listFilterOptions({
+        section: (searching || !isSectionTab
+          ? "front"
+          : tab) as SectionKey,
+        lang,
+        query: searching ? submittedQuery.trim() : undefined,
+        source: sourceFilter ?? undefined,
+        topic: topicFilter ?? undefined,
+      }),
+    enabled: searching || isSectionTab,
+    staleTime: 5 * 60 * 1000,
+  });
+
+  // While the Live Blog is open, the 60-second poll also asks the
+  // server to refresh the wires when the cache has gone stale, so
+  // genuinely new stories reach the timeline within minutes instead of
+  // waiting for the hourly run.
+  useEffect(() => {
+    if (!isLive || searching) return;
+    const id = window.setInterval(() => {
+      api
+        .refreshFeed({ force: false })
+        .then(() => {
+          queryClient.invalidateQueries({ queryKey: ["articles"] });
+          queryClient.invalidateQueries({ queryKey: ["headlines"] });
+        })
+        .catch(() => {
+          /* the cached timeline still renders */
+        });
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, [isLive, searching, queryClient]);
+
+  const photosFront = useQuery({
+    queryKey: ["photos", "front"],
+    queryFn: () => api.listPhotos({ limit: 6 }),
+    staleTime: 5 * 60 * 1000,
+  });
+
+  const refresh = useMutation({
+    mutationFn: async () => api.refreshFeed({ force: true }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["articles"] });
+      queryClient.invalidateQueries({ queryKey: ["headlines"] });
+      queryClient.invalidateQueries({ queryKey: ["trending"] });
+      queryClient.invalidateQueries({ queryKey: ["top5"] });
+      queryClient.invalidateQueries({ queryKey: ["photos"] });
+      queryClient.invalidateQueries({ queryKey: ["filter-options"] });
+    },
+    // A refresh that does not complete shows no message; whatever
+    // stories are already on the page stay exactly as they are.
+    onError: () => undefined,
+  });
+
+  const bookmark = useMutation({
+    mutationFn: async (article: Article) =>
+      api.toggleBookmark({ articleId: article.id }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["articles"] });
+      queryClient.invalidateQueries({ queryKey: ["headlines"] });
+      queryClient.invalidateQueries({ queryKey: ["trending"] });
+      queryClient.invalidateQueries({ queryKey: ["top5"] });
+      queryClient.invalidateQueries({ queryKey: ["photos"] });
+    },
+    onError: () => undefined,
+  });
+
+  const recordView = useMutation({
+    mutationFn: async (articleId: number) => api.recordView({ articleId }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["trending"] });
+      queryClient.invalidateQueries({ queryKey: ["top5"] });
+      // The story just opened now belongs at the top of Recently Read.
+      queryClient.invalidateQueries({
+        queryKey: ["articles", "history"],
+      });
+    },
+    // A missed count is not worth interrupting the reader over.
+    onError: () => undefined,
+  });
+
+  const clearHistory = useMutation({
+    mutationFn: async () => api.clearReadHistory({}),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["articles"] });
+    },
+    onError: () => undefined,
+  });
+
+  const onToggle = (article: Article) => bookmark.mutate(article);
+  const openArticle = (article: Article) => {
+    setReaderId(article.id);
+    recordView.mutate(article.id);
+  };
+  const openPhoto = (article: Article) => {
+    const idx = visibleArticles.findIndex((a) => a.id === article.id);
+    setPhotoIndex(idx >= 0 ? idx : 0);
+  };
+
+  // Stories the reader's related-coverage section surfaces: they are
+  // not part of any list on the page, so they register here to stay
+  // openable and to join the headline translation pass.
+  const [extraArticles, setExtraArticles] = useState<Map<number, Article>>(
+    () => new Map(),
+  );
+  const registerRelated = (items: Article[]) => {
+    setExtraArticles((prev) => {
+      let changed = false;
+      const next = new Map(prev);
+      for (const a of items) {
+        if (!next.has(a.id)) {
+          next.set(a.id, a);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  };
+
+  const articles = main.data?.articles ?? [];
+  const allKnown = useMemo(() => {
+    const map = new Map<number, Article>();
+    for (const a of headlines.data?.articles ?? []) map.set(a.id, a);
+    for (const a of trending.data?.articles ?? []) map.set(a.id, a);
+    for (const a of top5.data?.articles ?? []) map.set(a.id, a);
+    for (const a of photosFront.data?.articles ?? []) map.set(a.id, a);
+    for (const a of articles) map.set(a.id, a);
+    for (const a of extraArticles.values()) map.set(a.id, a);
+    return map;
+  }, [articles, headlines.data, trending.data, top5.data, photosFront.data, extraArticles]);
+  const readerArticle = readerId != null ? (allKnown.get(readerId) ?? null) : null;
+  const readerMore = readerArticle
+    ? articles.filter((a) => a.id !== readerArticle.id).slice(0, 4)
+    : [];
+
+  // A story that arrived through a shared or indexed ?story= link is
+  // usually not part of any list on the page: fetch it by id, register
+  // it with the known-stories map so the reader can open it, and count
+  // the view like any other open.
+  const deepLinkId = initialStoryId();
+  const deepLink = useQuery({
+    queryKey: ["article-by-id", deepLinkId],
+    queryFn: () => api.getArticleById({ articleId: deepLinkId ?? 0 }),
+    enabled: deepLinkId != null,
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  });
+  const deepLinkCounted = useRef(false);
+  useEffect(() => {
+    const found = deepLink.data?.article;
+    if (!found) return;
+    registerRelated([found]);
+    if (!deepLinkCounted.current) {
+      deepLinkCounted.current = true;
+      recordView.mutate(found.id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deepLink.data]);
+
+  // Keep the address bar describing the current view — section, trust
+  // page, search, story and language — so every view is shareable and
+  // its canonical URL (seo.ts) is the one in the bar.
+  useEffect(() => {
+    const params: UrlParams = { lang };
+    if (readerId != null) params.story = readerId;
+    if (seoOpen) params.page = "seo";
+    else if (page) params.page = page;
+    else if (searching) params.q = submittedQuery.trim();
+    else if (tab !== "front") params.section = tab;
+    try {
+      window.history.replaceState(null, "", localUrl(params));
+    } catch {
+      /* history is unavailable in some embedded contexts */
+    }
+  }, [tab, page, seoOpen, searching, submittedQuery, readerId, lang]);
+
+  // Keep the document head describing the current view — its own
+  // title, description, canonical URL, hreflang set and Open Graph /
+  // Twitter cards. While a story is open the Reader owns the head (it
+  // adds the NewsArticle JSON-LD); when it closes, this effect runs
+  // again and restores the view's head.
+  useEffect(() => {
+    if (readerArticle) return;
+    const extra = EXTRA_STRINGS[lang];
+    let viewKey: string;
+    let params: UrlParams = { lang };
+    if (seoOpen) {
+      viewKey = "seo";
+      params = { ...params, page: "seo" };
+    } else if (page) {
+      viewKey = page;
+      params = { ...params, page };
+    } else if (searching) {
+      viewKey = "search";
+      params = { ...params, q: submittedQuery.trim() };
+    } else {
+      viewKey = tab;
+      if (tab !== "front") params = { ...params, section: tab };
+    }
+    const view = SEO_VIEWS[viewKey] ?? SEO_VIEWS.front;
+    if (!view) return;
+    if (lang === "en") {
+      applyPageMeta({
+        title: view.title,
+        description: view.description,
+        params,
+      });
+    } else {
+      // Other languages get their own localized title and the portal's
+      // localized description; the per-view English description stays
+      // on the English edition the hreflang set points back to.
+      const label = seoOpen
+        ? extra.seoTitle
+        : page
+          ? pageTitle(extra, page)
+          : searching
+            ? t.searchLabel
+            : (t.nav[viewKey as keyof typeof t.nav] ?? view.title);
+      applyPageMeta({
+        title: `${label} — The Bangladesh Times`,
+        description: t.footerAbout,
+        params,
+      });
+    }
+  }, [tab, page, seoOpen, searching, submittedQuery, lang, readerArticle, t]);
+
+  // Story translations for the chosen language: fetched in batches for
+  // the stories on screen (the server caches each one, so this is a
+  // one-time cost per story per language) and kept in a map the whole
+  // page reads through the Ui context.
+  const [txMap, setTxMap] = useState<Map<string, ArticleText>>(new Map());
+  const txRequested = useRef<Set<string>>(new Set());
+  // A story "reads ready" in the chosen language when it was published
+  // in that language or its translation has already arrived.
+  const isReady = (a: Article) =>
+    a.language === lang || txMap.has(`${lang}:${a.id}`);
+
+  // Until a story reads ready it is not shown anywhere on the page:
+  // every rendered list below draws from this filtered set, while the
+  // raw `articles` still feeds the translation pass, so a hidden
+  // story's translation is requested and the story appears the moment
+  // it completes.
+  const visibleArticles = useMemo(
+    () => articles.filter(isReady),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [articles, lang, txMap],
+  );
+
+  // The lead story is a high-visibility slot: only stories that already
+  // read completely in the chosen language can lead the page.
+  const hero = useMemo(
+    () =>
+      visibleArticles.find((a) => a.imageUrl) ?? visibleArticles[0] ?? null,
+    [visibleArticles],
+  );
+  const rest = useMemo(
+    () =>
+      hero
+        ? visibleArticles.filter((a) => a.id !== hero.id)
+        : visibleArticles,
+    [visibleArticles, hero],
+  );
+  const latestRail = rest.slice(0, 8);
+  const gridStories = rest.slice(0, 9);
+  const bySection = useMemo(() => {
+    const map = new Map<string, Article[]>();
+    for (const a of visibleArticles) {
+      const list = map.get(a.section) ?? [];
+      list.push(a);
+      map.set(a.section, list);
+    }
+    return map;
+  }, [visibleArticles]);
+
+  const submitSearch = (e: FormEvent) => {
+    e.preventDefault();
+    const q = searchInput.trim();
+    if (q.length === 1) {
+      setSearchHint(t.searchHint);
+      return;
+    }
+    setSearchHint(null);
+    // A new search starts from the full result set: filters left over
+    // from the previous view never silently narrow it.
+    setSourceFilter(null);
+    setTopicFilter(null);
+    setSubmittedQuery(searchInput);
+  };
+  const clearSearch = () => {
+    setSearchInput("");
+    setSubmittedQuery("");
+    setSearchHint(null);
+  };
+  const pickTab = (key: TabKey) => {
+    setTab(key);
+    setPage(null);
+    setSeoOpen(false);
+    setPhotoIndex(null);
+    setSourceFilter(null);
+    setTopicFilter(null);
+    setLiveLimit(60);
+    clearSearch();
+  };
+  const openPage = (key: PageKey) => {
+    setPage(key);
+    setSeoOpen(false);
+    setReaderId(null);
+    setPhotoIndex(null);
+    window.scrollTo({ top: 0 });
+  };
+  const openSeo = () => {
+    setSeoOpen(true);
+    setPage(null);
+    setReaderId(null);
+    setPhotoIndex(null);
+    window.scrollTo({ top: 0 });
+  };
+  const clearFilters = () => {
+    setSourceFilter(null);
+    setTopicFilter(null);
+  };
+
+  const tickerItems = headlines.data?.articles ?? [];
+  // The breaking banner rotates through the freshest wires: stories
+  // from the last 3 hours when there are enough of them, otherwise the
+  // newest handful overall — up to 10 headlines, one every 10 seconds.
+  const breakingItems = useMemo(() => {
+    // The banner is a high-visibility slot: only stories that already
+    // read completely in the chosen language may appear in it.
+    const ready = tickerItems.filter(isReady);
+    const fresh = ready.filter(
+      (a) => Date.now() - new Date(a.publishedAt).getTime() <= 3 * 60 * 60 * 1000,
+    );
+    return (fresh.length >= 2 ? fresh : ready).slice(0, 10);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tickerItems, lang, txMap]);
+
+  // The headline ticker obeys the same rule as every other list: a
+  // headline whose translation is still on its way does not appear.
+  const tickerShown = tickerItems.filter(isReady);
+
+  // (The translation map itself is declared above, with the hero, so
+  // the high-visibility slots can be gated on it.)
+  useEffect(() => {
+    const ordered: Article[] = [];
+    const seen = new Set<number>();
+    for (const a of [
+      ...articles,
+      ...(headlines.data?.articles ?? []),
+      ...(top5.data?.articles ?? []),
+      ...(trending.data?.articles ?? []),
+      ...(photosFront.data?.articles ?? []),
+      ...extraArticles.values(),
+    ]) {
+      if (!seen.has(a.id)) {
+        seen.add(a.id);
+        ordered.push(a);
+      }
+    }
+    const fresh = ordered
+      .filter(
+        (a) =>
+          a.language !== lang &&
+          !txMap.has(`${lang}:${a.id}`) &&
+          !txRequested.current.has(`${lang}:${a.id}`),
+      )
+      .slice(0, 96)
+      .map((a) => a.id);
+    if (fresh.length === 0) return;
+    // Small batches, three at a time: the stories at the top of the page
+    // convert within a second or two instead of waiting on one big batch.
+    const chunks: number[][] = [];
+    for (let i = 0; i < fresh.length; i += 12) {
+      chunks.push(fresh.slice(i, i + 12));
+    }
+    const runChunk = async (chunk: number[]) => {
+      // Ids are marked only when their batch actually launches, and a
+      // batch's results are applied even when this effect run has since
+      // been superseded by a newer one. The previous version marked
+      // every id up front and dropped in-flight results on cleanup:
+      // the first finished batch re-rendered the page, the cleanup
+      // discarded the batches still in flight, and their stories —
+      // marked as requested but never retried — stayed hidden for the
+      // rest of the visit.
+      const ids = chunk.filter(
+        (id) => !txRequested.current.has(`${lang}:${id}`),
+      );
+      if (ids.length === 0) return;
+      for (const id of ids) txRequested.current.add(`${lang}:${id}`);
+      try {
+        const res = await api.translateArticles({ lang, ids });
+        if (res.translations.length === 0) {
+          // Nothing came back: un-mark the batch so the next pass (a
+          // language switch, a refresh, new data) asks again instead of
+          // leaving the stories hidden forever.
+          for (const id of ids) txRequested.current.delete(`${lang}:${id}`);
+          return;
+        }
+        const returned = new Set(res.translations.map((tr) => tr.id));
+        for (const id of ids) {
+          if (!returned.has(id)) txRequested.current.delete(`${lang}:${id}`);
+        }
+        setTxMap((prev) => {
+          const next = new Map(prev);
+          for (const tr of res.translations) {
+            next.set(`${lang}:${tr.id}`, {
+              title: tr.title,
+              description: tr.description,
+              topic: tr.topic,
+              author: null,
+            });
+          }
+          return next;
+        });
+      } catch {
+        // Translation failed: the stories stay hidden (never the
+        // original text), and un-marking the batch lets the next
+        // language switch or refresh retry it.
+        for (const id of ids) txRequested.current.delete(`${lang}:${id}`);
+      }
+    };
+    void (async () => {
+      for (let i = 0; i < chunks.length; i += 3) {
+        await Promise.all(chunks.slice(i, i + 3).map(runChunk));
+      }
+    })();
+  }, [lang, articles, headlines.data, top5.data, trending.data, photosFront.data, extraArticles, txMap]);
+
+  const uiValue = useMemo<UiValue>(
+    () => ({
+      lang,
+      t,
+      text: (a) => {
+        if (a.language === lang) {
+          return {
+            title: a.title,
+            description: a.description,
+            topic: a.topic,
+            author: a.author,
+          };
+        }
+        const translated = txMap.get(`${lang}:${a.id}`);
+        if (translated) {
+          // Bylines are not part of the translation cache: a byline
+          // stands as printed, except that a Bangla-script byline
+          // never prints outside the Bangla edition.
+          const author =
+            a.author && lang !== "bn" && containsBangla(a.author)
+              ? null
+              : a.author;
+          return { ...translated, author };
+        }
+        // No translation yet: the story is filtered out of every list
+        // before it can render, and this fallback is empty text as a
+        // second line of defence — never the original words in the
+        // wrong language, and no placeholder either.
+        return { title: "", description: "", topic: null, author: null };
+      },
+      ready: (a) => a.language === lang || txMap.has(`${lang}:${a.id}`),
+      source: (name) => sourceLabel(name, lang),
+    }),
+    [lang, t, txMap],
+  );
+
+  return (
+    <UiContext.Provider value={uiValue}>
+    <div
+      className="min-h-screen bg-[var(--bg)] text-[var(--text)]"
+      dir={RTL_LANGS.has(lang) ? "rtl" : "ltr"}
+      lang={lang}
+    >
+      {/* Breaking news banner */}
+      {breakingItems.length > 0 ? (
+        <BreakingBanner items={breakingItems} onOpen={openArticle} />
+      ) : null}
+
+      {/* Dateline bar */}
+      <div className="border-b border-[var(--border)] pt-safe">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2 text-xs text-[var(--dim)] sm:px-6">
+          <p>
+            {dhakaTodayLabel(lang)} · {t.dhakaEdition}
+          </p>
+          <p className="flex flex-wrap items-center gap-2">
+            {main.data?.lastUpdated ? (
+              <span className="mr-1">
+                {t.updated} {timeAgo(main.data.lastUpdated, t)}
+              </span>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => refresh.mutate()}
+              disabled={refresh.isPending}
+              className="inline-flex items-center gap-2 rounded-full border border-[var(--accent-2)]/60 bg-[var(--surface)] py-1 pl-1 pr-3 text-xs font-semibold text-[var(--text)] shadow-[0_1px_2px_rgba(0,0,0,0.06)] transition-all hover:border-[var(--accent-2)] hover:text-[var(--accent-2)] disabled:opacity-60"
+              aria-label={t.refreshAria}
+            >
+              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[var(--accent-2)] text-white">
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  className={refresh.isPending ? "animate-spin" : ""}
+                >
+                  <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                  <path d="M21 3v6h-6" />
+                </svg>
+              </span>
+              {refresh.isPending ? t.updating : t.refresh}
+            </button>
+            <ThemeToggle />
+            <LanguageMenu lang={lang} onChange={changeLang} />
+          </p>
+        </div>
+      </div>
+
+      {/* The prayer times no longer sit at the top of the page: they
+          live down in The Morning Briefing section (PrayerStrip is
+          rendered inside NewsletterSignup), alongside the briefing. */}
+
+      {/* Masthead — the reader's own "The Bangladesh Times" wordmark,
+          colours and letterforms untouched; on a light panel in dark
+          mode so the deep green keeps its contrast. */}
+      <header className="mx-auto max-w-6xl px-4 sm:px-6">
+        <h1 className="pb-2 pt-5">
+          <span className="sr-only">The Bangladesh Times</span>
+          <img
+            src={wordmarkColor}
+            alt=""
+            className="brand-panel mx-auto block h-auto w-full max-w-xl"
+          />
+        </h1>
+        <p className="pb-3 text-center text-xs uppercase tracking-[0.25em] text-[var(--dim)]">
+          {t.tagline}
+        </p>
+        {/* The wordmark's own colours, drawn as a rule: green · red · green. */}
+        <div
+          aria-hidden="true"
+          className="mb-4 flex h-[3px] overflow-hidden rounded-full"
+        >
+          <span className="flex-1 bg-[var(--accent-2)]" />
+          <span className="flex-[2] bg-[var(--accent)]" />
+          <span className="flex-1 bg-[var(--accent-2)]" />
+        </div>
+      </header>
+
+      {/* Headline ticker */}
+      {tickerShown.length > 0 ? (
+        <div
+          className="overflow-hidden border-y-2 border-[var(--text)] bg-[var(--surface)]"
+          aria-label={t.latestHeadlines}
+        >
+          <div className="ticker-track flex w-max items-center gap-10 py-3 pl-4">
+            {[...tickerShown, ...tickerShown].map((a, i) => (
+              <span
+                key={`${a.id}-${i}`}
+                className="flex items-center gap-3 whitespace-nowrap text-base sm:text-lg"
+                aria-hidden={i >= tickerShown.length}
+              >
+                <span className="font-bold tabular-nums text-[var(--accent)]">
+                  {clockTime(a.publishedAt, lang)}
+                </span>
+                <span className="font-news font-bold leading-snug">{uiValue.text(a).title}</span>
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]"
+                />
+              </span>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {/* Markets ticker */}
+      <MarketsTicker />
+
+      {/* Section nav + search */}
+      <div className="sticky top-0 z-40 border-b border-[var(--border)] bg-[var(--bg)]">
+        <nav
+          className="mx-auto flex max-w-6xl items-center gap-1 overflow-x-auto px-2 sm:px-4"
+          aria-label={t.sectionsAria}
+        >
+          {NAV.map((item) => {
+            const active = !searching && !page && tab === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => pickTab(item.key)}
+                aria-current={active ? "page" : undefined}
+                className={`inline-flex items-center whitespace-nowrap px-3 py-2.5 text-sm ${
+                  active
+                    ? "font-bold text-[var(--accent)] underline decoration-2 underline-offset-8"
+                    : "font-medium text-[var(--text)]"
+                }`}
+              >
+                {item.key === "live" ? (
+                  <span
+                    className="live-dot mr-1.5 inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--accent)]"
+                    aria-hidden="true"
+                  />
+                ) : null}
+                {t.nav[item.key]}
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+
+      <main className="mx-auto max-w-6xl px-4 pb-10 sm:px-6">
+        {page ? (
+          <InfoPage page={page} onBack={() => setPage(null)} />
+        ) : seoOpen ? (
+          <SeoFilesPage onBack={() => setSeoOpen(false)} />
+        ) : (
+          <>
+        <form
+          onSubmit={submitSearch}
+          className="flex items-center gap-2 pt-4"
+          role="search"
+        >
+          <label htmlFor="news-search" className="sr-only">
+            {t.searchLabel}
+          </label>
+          <input
+            id="news-search"
+            type="search"
+            {...FIELDS.searchArticles.query}
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            placeholder={t.searchPlaceholder}
+            className="min-h-11 flex-1 border border-[var(--border)] bg-[var(--surface)] px-3 text-base text-[var(--text)] placeholder:text-[var(--dim)]"
+          />
+          <button
+            type="submit"
+            className="min-h-11 bg-[var(--text)] px-4 text-sm font-bold uppercase tracking-wider text-[var(--bg)]"
+          >
+            {t.search}
+          </button>
+          {searching ? (
+            <button
+              type="button"
+              onClick={clearSearch}
+              className="min-h-11 border border-[var(--border)] px-3 text-sm font-semibold"
+            >
+              {t.clear}
+            </button>
+          ) : null}
+        </form>
+
+        {searchHint ? (
+          <p className="mt-2 text-sm text-[var(--dim)]">{searchHint}</p>
+        ) : null}
+
+        {tab === "front" && !searching ? (
+          <AdSlot variant="leaderboard" className="mt-4" />
+        ) : null}
+
+        {/* Body states */}
+        {main.isPending ? (
+          <div className="py-20 text-center" role="status">
+            <p className="font-news text-2xl italic text-[var(--dim)]">
+              {t.loadingTitle}
+            </p>
+            <p className="mt-2 text-sm text-[var(--dim)]">{t.loadingSub}</p>
+          </div>
+        ) : visibleArticles.length === 0 ? (
+          <div className="py-20 text-center">
+            <p className="font-news text-2xl font-bold">
+              {filtersActive
+                ? t.emptyFilterTitle
+                : searching
+                  ? fill(t.emptySearchTitle, { query: submittedQuery.trim() })
+                  : isSaved
+                    ? t.emptySavedTitle
+                    : isHistory
+                      ? t.emptyHistoryTitle
+                      : isPhotos
+                        ? t.emptyPhotosTitle
+                        : isLive
+                          ? t.emptyLiveTitle
+                          : isArchive
+                            ? t.emptyArchiveTitle
+                            : t.emptyDefaultTitle}
+            </p>
+            <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-[var(--dim)]">
+              {filtersActive
+                ? t.emptyFilterSub
+                : searching
+                  ? t.emptySearchSub
+                  : isSaved
+                    ? t.emptySavedSub
+                    : isHistory
+                      ? t.emptyHistorySub
+                      : isPhotos
+                        ? t.emptyPhotosSub
+                        : isLive
+                          ? t.emptyLiveSub
+                          : isArchive
+                            ? t.emptyArchiveSub
+                            : t.emptyDefaultSub}
+            </p>
+            {filtersActive ? (
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="mt-4 min-h-11 bg-[var(--text)] px-5 text-sm font-bold uppercase tracking-wider text-[var(--bg)]"
+              >
+                {t.clearFilters}
+              </button>
+            ) : !searching && !isSaved && !isHistory && !isPhotos && !isArchive && !isLive ? (
+              <button
+                type="button"
+                onClick={() => refresh.mutate()}
+                disabled={refresh.isPending}
+                className="mt-4 min-h-11 bg-[var(--text)] px-5 text-sm font-bold uppercase tracking-wider text-[var(--bg)] disabled:opacity-50"
+              >
+                {refresh.isPending ? t.updating : t.refreshWires}
+              </button>
+            ) : null}
+          </div>
+        ) : searching ? (
+          <section className="pt-6" aria-label={fill(t.resultsFor, { query: submittedQuery.trim() })}>
+            <h2 className="font-news text-2xl font-black">
+              {fill(t.resultsFor, { query: submittedQuery.trim() })}
+            </h2>
+            <p className="mt-1 text-sm text-[var(--dim)]">
+              {fill(t.resultsSub, {
+                count: visibleArticles.length,
+                word:
+                  visibleArticles.length === 1 ? t.storyWord : t.storiesWord,
+              })}
+            </p>
+            <FilterBar
+              sources={filterOptions.data?.sources ?? []}
+              topics={filterOptions.data?.topics ?? []}
+              source={sourceFilter}
+              topic={topicFilter}
+              onSource={setSourceFilter}
+              onTopic={setTopicFilter}
+            />
+            <div className="mt-2">
+              {visibleArticles.map((a) => (
+                <ThumbRow key={a.id} article={a} onOpen={openArticle} onToggle={onToggle} />
+              ))}
+            </div>
+          </section>
+        ) : isLive ? (
+          <section className="pt-6" aria-label={t.liveBlog}>
+            <div className="flex flex-wrap items-center gap-3 border-b-2 border-[var(--text)] pb-2">
+              <span
+                className="live-dot inline-block h-3 w-3 shrink-0 rounded-full bg-[var(--accent)]"
+                aria-hidden="true"
+              />
+              <h2 className="font-news text-3xl font-black">{t.liveBlog}</h2>
+              <span className="text-xs font-bold uppercase tracking-[0.18em] text-[var(--accent)]">
+                {t.rollingCoverage}
+              </span>
+            </div>
+            <p className="mt-2 text-sm text-[var(--dim)]">
+              {fill(t.liveIntro, {
+                count: main.data?.total ?? articles.length,
+                word:
+                  (main.data?.total ?? articles.length) === 1
+                    ? t.updateWord
+                    : t.updatesWord,
+              })}
+            </p>
+            <ol className="mt-2">
+              {visibleArticles.map((a) => (
+                <li
+                  key={a.id}
+                  className="flex gap-3 border-b border-[var(--border)] py-4 last:border-b-0 sm:gap-4"
+                >
+                  <div className="w-[4.5rem] shrink-0 pt-0.5 text-right sm:w-24">
+                    <p className="text-sm font-bold text-[var(--accent)]">
+                      {clockTime(a.publishedAt, lang)}
+                    </p>
+                    <p className="text-[11px] leading-tight text-[var(--dim)]">
+                      {timeAgo(a.publishedAt, t)}
+                    </p>
+                  </div>
+                  <div className="relative min-w-0 flex-1 border-l border-[var(--border)] pl-3 sm:pl-4">
+                    <span
+                      className="absolute -left-[5px] top-2 h-2.5 w-2.5 rounded-full bg-[var(--accent)]"
+                      aria-hidden="true"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => openArticle(a)}
+                      className="block w-full text-left"
+                    >
+                      <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-[var(--dim)]">
+                        {sectionLabel(t, a.section)} · {sourceLabel(a.source, lang)}
+                      </p>
+                      <h3 className="font-news mt-0.5 text-lg font-bold leading-snug text-[var(--text)]">
+                        {uiValue.text(a).title}
+                      </h3>
+                      {uiValue.text(a).description ? (
+                        <p className="mt-1 line-clamp-2 text-sm leading-relaxed text-[var(--dim)]">
+                          {uiValue.text(a).description}
+                        </p>
+                      ) : null}
+                    </button>
+                    <div className="mt-1 flex items-center justify-end">
+                      <ShareButton article={a} />
+                      <BookmarkButton article={a} onToggle={onToggle} />
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ol>
+            {(main.data?.total ?? 0) > articles.length && liveLimit < 240 ? (
+              <div className="mt-4 text-center">
+                <button
+                  type="button"
+                  onClick={() => setLiveLimit((n) => Math.min(240, n + 60))}
+                  className="min-h-11 border border-[var(--text)] px-5 text-sm font-bold uppercase tracking-wider"
+                >
+                  {EXTRA_STRINGS[lang].showOlder}
+                </button>
+              </div>
+            ) : null}
+          </section>
+        ) : isSaved ? (
+          <section className="pt-6" aria-label={t.nav.saved}>
+            <h2 className="font-news border-b-2 border-[var(--text)] pb-2 text-3xl font-black">
+              {t.nav.saved}
+            </h2>
+            <div>
+              {visibleArticles.map((a) => (
+                <ThumbRow key={a.id} article={a} onOpen={openArticle} onToggle={onToggle} />
+              ))}
+            </div>
+          </section>
+        ) : isHistory ? (
+          <section className="pt-6" aria-label={t.nav.history}>
+            <div className="flex flex-wrap items-end justify-between gap-3 border-b-2 border-[var(--text)] pb-2">
+              <h2 className="font-news text-3xl font-black">{t.nav.history}</h2>
+              <button
+                type="button"
+                onClick={() => clearHistory.mutate()}
+                disabled={clearHistory.isPending}
+                className="min-h-9 border border-[var(--border)] px-3 text-sm font-semibold disabled:opacity-50"
+                aria-label={t.clearHistoryAria}
+              >
+                {clearHistory.isPending ? t.clearing : t.clearHistoryBtn}
+              </button>
+            </div>
+            <p className="mt-2 text-sm text-[var(--dim)]">{t.historyIntro}</p>
+            <div>
+              {visibleArticles.map((a) => (
+                <ThumbRow key={a.id} article={a} onOpen={openArticle} onToggle={onToggle} />
+              ))}
+            </div>
+          </section>
+        ) : isPhotos ? (
+          <section className="pt-6" aria-label={t.photoOfDay}>
+            <h2 className="font-news border-b-2 border-[var(--text)] pb-2 text-3xl font-black">
+              {t.photoOfDay}
+            </h2>
+            <p className="mt-2 text-sm text-[var(--dim)]">{t.photosIntro}</p>
+            {(() => {
+              const [leadPhoto, ...otherPhotos] = visibleArticles;
+              if (!leadPhoto) return null;
+              return (
+                <>
+                  <figure className="mt-4">
+                    <button
+                      type="button"
+                      onClick={() => openPhoto(leadPhoto)}
+                      className="block w-full text-left"
+                      aria-label={fill(t.viewPhoto, { title: uiValue.text(leadPhoto).title })}
+                    >
+                      <StoryImage
+                        src={leadPhoto.imageUrl}
+                        alt={uiValue.text(leadPhoto).title}
+                        className="aspect-[16/9] w-full object-cover"
+                      />
+                    </button>
+                    <figcaption className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--border)] py-3">
+                      <div className="min-w-0">
+                        <p className="font-news text-lg font-bold leading-snug">
+                          {uiValue.text(leadPhoto).title}
+                        </p>
+                        <p className="mt-0.5 text-xs tracking-wide text-[var(--dim)]">
+                          <span className="font-semibold text-[var(--accent)]">
+                            {sourceLabel(leadPhoto.source, lang)}
+                          </span>
+                          {"  ·  "}
+                          {timeAgo(leadPhoto.publishedAt, t)}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center">
+                        <ShareButton article={leadPhoto} />
+                        <BookmarkButton article={leadPhoto} onToggle={onToggle} />
+                      </div>
+                    </figcaption>
+                  </figure>
+                  <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+                    {otherPhotos.map((a) => (
+                      <figure key={a.id}>
+                        <button
+                          type="button"
+                          onClick={() => openPhoto(a)}
+                          className="block w-full text-left"
+                          aria-label={fill(t.viewPhoto, { title: uiValue.text(a).title })}
+                        >
+                          <StoryImage
+                            src={a.imageUrl}
+                            alt=""
+                            className="aspect-[4/3] w-full object-cover"
+                          />
+                          <span className="font-news mt-1.5 line-clamp-2 block text-sm font-bold leading-snug">
+                            {uiValue.text(a).title}
+                          </span>
+                          <span className="mt-0.5 block text-[11px] tracking-wide text-[var(--dim)]">
+                            {sourceLabel(a.source, lang)} · {timeAgo(a.publishedAt, t)}
+                          </span>
+                        </button>
+                      </figure>
+                    ))}
+                  </div>
+                </>
+              );
+            })()}
+          </section>
+        ) : isArchive ? (
+          <section className="pt-6" aria-label={t.nav.archive}>
+            <h2 className="font-news border-b-2 border-[var(--text)] pb-2 text-3xl font-black">
+              {t.nav.archive}
+            </h2>
+            <div className="mt-4 flex flex-wrap items-end gap-3">
+              <div>
+                <label
+                  htmlFor="archive-date"
+                  className="text-xs font-bold uppercase tracking-[0.18em] text-[var(--dim)]"
+                >
+                  {t.pickDay}
+                </label>
+                <input
+                  id="archive-date"
+                  type="date"
+                  value={archiveDate}
+                  min={dhakaDateString(-60)}
+                  max={dhakaDateString()}
+                  onChange={(e) => {
+                    if (e.target.value) setArchiveDate(e.target.value);
+                  }}
+                  className="mt-1 block min-h-11 border border-[var(--border)] bg-[var(--surface)] px-3 text-base text-[var(--text)]"
+                />
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setArchiveDate(dhakaDateString())}
+                  className="min-h-11 border border-[var(--border)] px-3 text-sm font-semibold"
+                >
+                  {t.today}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setArchiveDate(dhakaDateString(-1))}
+                  className="min-h-11 border border-[var(--border)] px-3 text-sm font-semibold"
+                >
+                  {t.yesterday}
+                </button>
+              </div>
+            </div>
+            <p className="mt-3 text-sm text-[var(--dim)]">
+              {fill(t.archiveIntro, {
+                date: longDhakaDate(archiveDate, lang),
+                count: main.data?.total ?? articles.length,
+                word:
+                  (main.data?.total ?? articles.length) === 1
+                    ? t.storyWord
+                    : t.storiesWord,
+              })}
+            </p>
+            <div>
+              {visibleArticles.map((a) => (
+                <ThumbRow key={a.id} article={a} onOpen={openArticle} onToggle={onToggle} />
+              ))}
+            </div>
+          </section>
+        ) : tab === "front" ? (
+          <>
+            {/* Front page: hero + latest rail */}
+            <div className="grid gap-8 pt-6 lg:grid-cols-3">
+              <div className="lg:col-span-2">
+                {hero ? (
+                  <article>
+                    <button type="button" onClick={() => openArticle(hero)} className="block w-full text-left">
+                      <StoryImage
+                        src={hero.imageUrl}
+                        alt=""
+                        className="aspect-[16/9] w-full object-cover"
+                      />
+                      <div className="mt-4">
+                        <Kicker article={hero} />
+                      </div>
+                      <h2 className="font-news mt-1 text-3xl font-black leading-tight sm:text-[2.6rem] sm:leading-[1.1]">
+                        {uiValue.text(hero).title}
+                      </h2>
+                      {uiValue.text(hero).description ? (
+                        <p className="font-news mt-3 text-lg leading-relaxed text-[var(--dim)]">
+                          {uiValue.text(hero).description}
+                        </p>
+                      ) : null}
+                    </button>
+                    <div className="mt-3 flex items-center justify-between border-b border-[var(--border)] pb-4">
+                      <Meta article={hero} />
+                      <div className="flex items-center">
+                        <ShareButton article={hero} />
+                        <BookmarkButton article={hero} onToggle={onToggle} />
+                      </div>
+                    </div>
+                  </article>
+                ) : null}
+
+                {/* Top stories grid with an in-feed ad */}
+                <div className="mt-6 grid gap-x-6 sm:grid-cols-2">
+                  {gridStories.slice(0, 4).map((a) => (
+                    <StoryCard key={a.id} article={a} onOpen={openArticle} onToggle={onToggle} />
+                  ))}
+                  <AdSlot variant="in-feed" className="mb-5" />
+                  {gridStories.slice(4).map((a) => (
+                    <StoryCard key={a.id} article={a} onOpen={openArticle} onToggle={onToggle} />
+                  ))}
+                </div>
+              </div>
+
+              {/* Latest rail */}
+              <aside className="lg:border-l lg:border-[var(--border)] lg:pl-6" aria-label={t.theLatest}>
+                <h2 className="border-b-2 border-[var(--text)] pb-2 text-xs font-bold uppercase tracking-[0.2em]">
+                  {t.theLatest}
+                </h2>
+                <div>
+                  {latestRail.map((a) => (
+                    <div key={a.id} className="border-b border-[var(--border)] py-3 last:border-b-0">
+                      <p className="text-xs font-bold text-[var(--accent)]">
+                        {clockTime(a.publishedAt, lang)} · {sourceLabel(a.source, lang)}
+                      </p>
+                      <button type="button" onClick={() => openArticle(a)} className="mt-0.5 text-left">
+                        <span className="font-news text-[17px] font-bold leading-snug">
+                          {uiValue.text(a).title}
+                        </span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <AdSlot variant="sidebar" className="mt-6" />
+              </aside>
+            </div>
+
+            {/* Today's Top 5 digest — gated to stories that already read
+                completely in the chosen language */}
+            {(top5.data?.articles ?? []).filter((a) => uiValue.ready(a)).slice(0, 5).length > 0 ? (
+              <section
+                className="mt-10 border-2 border-[var(--text)] bg-[var(--surface)] p-5"
+                aria-label={t.top5Title}
+              >
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h2 className="font-news text-2xl font-black">{t.top5Title}</h2>
+                  <p className="text-xs font-bold uppercase tracking-[0.18em] text-[var(--dim)]">
+                    {t.top5Kicker}
+                  </p>
+                </div>
+                <p className="mt-1 text-sm text-[var(--dim)]">{t.top5Intro}</p>
+                <ol className="mt-3 divide-y divide-[var(--border)]">
+                  {(top5.data?.articles ?? []).filter((a) => uiValue.ready(a)).slice(0, 5).map((a, i) => (
+                    <li key={a.id} className="flex items-start gap-3 py-3">
+                      <span
+                        className="font-news w-9 shrink-0 text-4xl font-black leading-none text-[var(--accent-2)]"
+                        aria-hidden="true"
+                      >
+                        {i + 1}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openArticle(a)}
+                        className="min-w-0 flex-1 text-left"
+                      >
+                        <h3 className="font-news text-lg font-bold leading-snug text-[var(--text)]">
+                          {uiValue.text(a).title}
+                        </h3>
+                        {uiValue.text(a).description ? (
+                          <p className="mt-0.5 line-clamp-2 text-sm leading-relaxed text-[var(--dim)]">
+                            {uiValue.text(a).description}
+                          </p>
+                        ) : null}
+                        <p className="mt-1 text-xs tracking-wide text-[var(--dim)]">
+                          <span className="font-semibold text-[var(--accent)]">
+                            {sourceLabel(a.source, lang)}
+                          </span>
+                          {"  ·  "}
+                          {timeAgo(a.publishedAt, t)}
+                        </p>
+                      </button>
+                      <div className="flex shrink-0 items-start">
+                        <BookmarkButton article={a} onToggle={onToggle} />
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+            ) : null}
+
+            {/* Section previews */}
+            {PREVIEW_ORDER.map((key) => {
+              const items = bySection.get(key) ?? [];
+              if (items.length < 3) return null;
+              const [lead, ...headlinesOnly] = items;
+              if (!lead) return null;
+              return (
+                <section key={key} className="mt-10 border-t-2 border-[var(--text)] pt-4" aria-label={sectionLabel(t, key)}>
+                  <div className="flex items-baseline justify-between">
+                    <h2 className="font-news text-2xl font-black">{sectionLabel(t, key)}</h2>
+                    <button
+                      type="button"
+                      onClick={() => pickTab(key)}
+                      className="text-xs font-bold uppercase tracking-wider text-[var(--accent)]"
+                    >
+                      {fill(t.moreLink, { section: sectionLabel(t, key) })}
+                    </button>
+                  </div>
+                  <div className="mt-3 grid gap-x-8 lg:grid-cols-2">
+                    <article>
+                      <button type="button" onClick={() => openArticle(lead)} className="block text-left">
+                        <StoryImage src={lead.imageUrl} alt="" className="aspect-[16/9] w-full object-cover" />
+                        <h3 className="font-news mt-2 text-2xl font-bold leading-tight">{uiValue.text(lead).title}</h3>
+                        {uiValue.text(lead).description ? (
+                          <p className="mt-1.5 line-clamp-2 text-sm leading-relaxed text-[var(--dim)]">
+                            {uiValue.text(lead).description}
+                          </p>
+                        ) : null}
+                      </button>
+                      <div className="mt-2">
+                        <Meta article={lead} />
+                      </div>
+                    </article>
+                    <div>
+                      {headlinesOnly.slice(0, 4).map((a) => (
+                        <HeadlineRow key={a.id} article={a} onOpen={openArticle} onToggle={onToggle} />
+                      ))}
+                    </div>
+                  </div>
+                </section>
+              );
+            })}
+
+            {/* Photo of the Day — never the lead story itself: the
+                front page's first story (and the hero actually shown)
+                are excluded, and the slot is gated to stories that
+                already read completely in the chosen language. */}
+            {(() => {
+              const leadPhoto = (photosFront.data?.articles ?? []).find(
+                (a) =>
+                  a.id !== articles[0]?.id &&
+                  a.id !== hero?.id &&
+                  uiValue.ready(a),
+              );
+              if (!leadPhoto) return null;
+              return (
+                <section
+                  className="mt-10 border-t-2 border-[var(--text)] pt-4"
+                  aria-label={t.photoOfDay}
+                >
+                  <div className="flex items-baseline justify-between">
+                    <h2 className="font-news text-2xl font-black">{t.photoOfDay}</h2>
+                    <button
+                      type="button"
+                      onClick={() => pickTab("photos")}
+                      className="text-xs font-bold uppercase tracking-wider text-[var(--accent)]"
+                    >
+                      {t.galleryLink}
+                    </button>
+                  </div>
+                  <figure className="mt-3">
+                    <button
+                      type="button"
+                      onClick={() => pickTab("photos")}
+                      className="block w-full text-left"
+                      aria-label={fill(t.viewPhoto, { title: uiValue.text(leadPhoto).title })}
+                    >
+                      <StoryImage
+                        src={leadPhoto.imageUrl}
+                        alt={uiValue.text(leadPhoto).title}
+                        className="aspect-[16/9] w-full object-cover"
+                      />
+                    </button>
+                    <figcaption className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--border)] py-3">
+                      <div className="min-w-0">
+                        <p className="font-news text-lg font-bold leading-snug">
+                          {uiValue.text(leadPhoto).title}
+                        </p>
+                        <p className="mt-0.5 text-xs tracking-wide text-[var(--dim)]">
+                          <span className="font-semibold text-[var(--accent)]">
+                            {sourceLabel(leadPhoto.source, lang)}
+                          </span>
+                          {"  ·  "}
+                          {timeAgo(leadPhoto.publishedAt, t)}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center">
+                        <ShareButton article={leadPhoto} />
+                        <BookmarkButton article={leadPhoto} onToggle={onToggle} />
+                      </div>
+                    </figcaption>
+                  </figure>
+                </section>
+              );
+            })()}
+
+            {/* Most Read — same translation gate as the Top 5 */}
+            {(trending.data?.articles ?? []).filter((a) => uiValue.ready(a)).length > 0 ? (
+              <section className="mt-10 border-t-2 border-[var(--text)] pt-4" aria-label={t.mostRead}>
+                <h2 className="font-news text-2xl font-black">{t.mostRead}</h2>
+                <p className="mt-1 text-sm text-[var(--dim)]">{t.mostReadIntro}</p>
+                <ol className="mt-2 grid gap-x-8 lg:grid-cols-2">
+                  {(trending.data?.articles ?? []).filter((a) => uiValue.ready(a)).map((a, i) => (
+                    <li
+                      key={a.id}
+                      className="flex items-start gap-3 border-b border-[var(--border)] py-3"
+                    >
+                      <span
+                        className="font-news w-8 shrink-0 text-3xl font-black leading-none text-[var(--accent-2)]"
+                        aria-hidden="true"
+                      >
+                        {i + 1}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openArticle(a)}
+                        className="min-w-0 flex-1 text-left"
+                      >
+                        <h3 className="font-news text-[17px] font-bold leading-snug text-[var(--text)]">
+                          {uiValue.text(a).title}
+                        </h3>
+                        <p className="mt-1 text-xs tracking-wide text-[var(--dim)]">
+                          <span className="font-semibold text-[var(--accent)]">
+                            {sourceLabel(a.source, lang)}
+                          </span>
+                          {"  ·  "}
+                          {timeAgo(a.publishedAt, t)}
+                          {a.views > 0
+                            ? `  ·  ${a.views} ${a.views === 1 ? t.readWord : t.readsWord}`
+                            : ""}
+                        </p>
+                      </button>
+                      <div className="flex shrink-0 items-start">
+                        <ShareButton article={a} />
+                        <BookmarkButton article={a} onToggle={onToggle} />
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+            ) : null}
+          </>
+        ) : (
+          /* Section page */
+          <section className="pt-6" aria-label={sectionLabel(t, tab)}>
+            <h2 className="font-news border-b-2 border-[var(--text)] pb-2 text-3xl font-black sm:text-4xl">
+              {sectionLabel(t, tab)}
+            </h2>
+            <FilterBar
+              sources={filterOptions.data?.sources ?? []}
+              topics={filterOptions.data?.topics ?? []}
+              source={sourceFilter}
+              topic={topicFilter}
+              onSource={setSourceFilter}
+              onTopic={setTopicFilter}
+            />
+            {filtersActive ? (
+              <p className="mt-3 text-sm text-[var(--dim)]">
+                {visibleArticles.length}{" "}
+                {visibleArticles.length === 1 ? t.storyWord : t.storiesWord}
+                {sourceFilter ? (
+                  <>
+                    {" "}
+                    {t.fromWord}{" "}
+                    <span className="font-semibold text-[var(--text)]">
+                      {sourceFilter}
+                    </span>
+                  </>
+                ) : null}
+                {topicFilter ? (
+                  <>
+                    {" "}
+                    {t.onWord}{" "}
+                    <span className="font-semibold text-[var(--text)]">
+                      {topicFilter}
+                    </span>
+                  </>
+                ) : null}
+                .
+              </p>
+            ) : null}
+            {hero ? (
+              <article className="border-b border-[var(--border)] py-5">
+                <button type="button" onClick={() => openArticle(hero)} className="block w-full text-left">
+                  <StoryImage src={hero.imageUrl} alt="" className="aspect-[16/9] w-full object-cover" />
+                  <h3 className="font-news mt-3 text-2xl font-black leading-tight sm:text-3xl">
+                    {uiValue.text(hero).title}
+                  </h3>
+                  {uiValue.text(hero).description ? (
+                    <p className="mt-2 max-w-3xl text-base leading-relaxed text-[var(--dim)]">
+                      {uiValue.text(hero).description}
+                    </p>
+                  ) : null}
+                </button>
+                <div className="mt-2 flex items-center justify-between">
+                  <Meta article={hero} />
+                  <div className="flex items-center">
+                    <ShareButton article={hero} />
+                    <BookmarkButton article={hero} onToggle={onToggle} />
+                  </div>
+                </div>
+              </article>
+            ) : null}
+            <div>
+              {rest.slice(0, 5).map((a) => (
+                <ThumbRow key={a.id} article={a} onOpen={openArticle} onToggle={onToggle} />
+              ))}
+            </div>
+            <AdSlot variant="leaderboard" className="my-5" />
+            <div>
+              {rest.slice(5).map((a) => (
+                <ThumbRow key={a.id} article={a} onOpen={openArticle} onToggle={onToggle} />
+              ))}
+            </div>
+          </section>
+        )}
+
+        {!searching && !main.isPending && !main.isError ? (
+          <NewsletterSignup />
+        ) : null}
+          </>
+        )}
+      </main>
+
+      {/* Footer */}
+      <footer className="border-t-2 border-[var(--text)]">
+        <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+          <p>
+            <span className="sr-only">The Bangladesh Times</span>
+            <img
+              src={wordmarkColor}
+              alt=""
+              className="brand-panel mx-auto block h-auto w-full max-w-xs"
+            />
+          </p>
+          <p className="mx-auto mt-3 max-w-2xl text-center text-sm leading-relaxed text-[var(--dim)]">
+            {t.footerAbout}
+          </p>
+          <nav
+            className="mt-5 flex flex-wrap justify-center gap-x-1 gap-y-1"
+            aria-label={EXTRA_STRINGS[lang].pageAbout}
+          >
+            {(
+              [
+                ["about", EXTRA_STRINGS[lang].pageAbout],
+                ["privacy", EXTRA_STRINGS[lang].pagePrivacy],
+                ["contact", EXTRA_STRINGS[lang].pageContact],
+                ["terms", EXTRA_STRINGS[lang].pageTerms],
+                ["disclaimer", EXTRA_STRINGS[lang].pageDisclaimer],
+                ["cookies", EXTRA_STRINGS[lang].pageCookies],
+              ] as [PageKey, string][]
+            ).map(([key, label], i) => (
+              <span key={key} className="inline-flex items-center">
+                {i > 0 ? (
+                  <span aria-hidden="true" className="mx-1.5 text-[var(--border)]">
+                    ·
+                  </span>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => openPage(key)}
+                  aria-current={page === key ? "page" : undefined}
+                  className={`rounded-full px-2 py-1 text-sm font-semibold transition-colors hover:text-[var(--accent-2)] ${
+                    page === key ? "text-[var(--accent-2)] underline underline-offset-4" : "text-[var(--text)]"
+                  }`}
+                >
+                  {label}
+                </button>
+              </span>
+            ))}
+            <span className="inline-flex items-center">
+              <span aria-hidden="true" className="mx-1.5 text-[var(--border)]">
+                ·
+              </span>
+              <button
+                type="button"
+                onClick={openSeo}
+                aria-current={seoOpen ? "page" : undefined}
+                className={`rounded-full px-2 py-1 text-sm font-semibold transition-colors hover:text-[var(--accent-2)] ${
+                  seoOpen ? "text-[var(--accent-2)] underline underline-offset-4" : "text-[var(--text)]"
+                }`}
+              >
+                {EXTRA_STRINGS[lang].seoTitle}
+              </button>
+            </span>
+          </nav>
+          <p className="mt-4 text-center text-[11px] font-bold uppercase tracking-[0.18em] text-[var(--dim)]">
+            {EXTRA_STRINGS[lang].footerFrom}
+          </p>
+          <p className="mt-2 flex flex-wrap justify-center gap-x-5 gap-y-2 text-sm font-semibold">
+            <a href="https://www.bbc.co.uk/news" target="_blank" rel="noopener noreferrer" className="py-1">BBC News</a>
+            <a href="https://www.aljazeera.com" target="_blank" rel="noopener noreferrer" className="py-1">Al Jazeera</a>
+            <a href="https://www.nytimes.com" target="_blank" rel="noopener noreferrer" className="py-1">The New York Times</a>
+            <a href="https://www.prothomalo.com" target="_blank" rel="noopener noreferrer" className="py-1">{uiValue.source("প্রথম আলো")}</a>
+            <a href="https://www.thedailystar.net" target="_blank" rel="noopener noreferrer" className="py-1">The Daily Star</a>
+            <a href="https://www.dhakatribune.com/" target="_blank" rel="noopener noreferrer" className="py-1">Dhaka Tribune</a>
+            <a href="https://www.bbc.com/bengali" target="_blank" rel="noopener noreferrer" className="py-1">{uiValue.source("BBC বাংলা")}</a>
+          </p>
+          {main.data?.lastUpdated ? (
+            <p className="mt-4 text-center text-xs text-[var(--dim)]">
+              {t.lastUpdatedLabel} {fullDateTime(main.data.lastUpdated, lang)}
+              {!searching && !isSaved && !isHistory && !isLive && !filtersActive
+                ? ` ${fill(t.editionCount, {
+                    count: main.data.total.toLocaleString(localeOf(lang)),
+                  })}`
+                : ""}
+            </p>
+          ) : null}
+          <p className="mt-3 text-center text-xs text-[var(--dim)]">
+            © {new Date().getFullYear()} The Bangladesh Times
+          </p>
+        </div>
+      </footer>
+
+      {readerArticle && isReady(readerArticle) ? (
+        <Reader
+          article={readerArticle}
+          more={readerMore}
+          onClose={() => setReaderId(null)}
+          onOpen={openArticle}
+          onToggle={onToggle}
+          onRelated={registerRelated}
+        />
+      ) : null}
+
+      {isPhotos && photoIndex != null ? (
+        <PhotoLightbox
+          photos={visibleArticles}
+          index={Math.min(photoIndex, Math.max(0, visibleArticles.length - 1))}
+          onClose={() => setPhotoIndex(null)}
+          onNavigate={setPhotoIndex}
+          onRead={(a) => {
+            setPhotoIndex(null);
+            openArticle(a);
+          }}
+        />
+      ) : null}
+    </div>
+    </UiContext.Provider>
+  );
+}

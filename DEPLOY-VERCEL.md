@@ -1,0 +1,200 @@
+# Deploying The Bangladesh Times to Vercel
+
+Canonical domain: **https://thebangladeshtimes.asf.run/**
+GitHub repository: **https://github.com/tahsinriyad/the-bangladesh-times**
+Vercel team: **MARTELLO-CUP** · Project: **the-bangladesh-times**
+
+This runbook is the whole deployment: what is already ready in this
+repository, the exact Vercel project settings, every environment
+variable, the database, the scheduled jobs, and the exact DNS records
+to add at ready.bd. Nothing here costs money: GitHub, Vercel's free
+plan and Turso's free tier are enough. **Do not buy anything.**
+
+---
+
+## 1. What is deploy-ready in this repository
+
+- **Canonical domain everywhere.** `client/index.html` (canonical,
+  Open Graph, hreflang ×10, JSON-LD), `client/src/seo.ts` and the
+  server's sitemap/robots builders all use
+  `https://thebangladeshtimes.asf.run`. On the Vercel side the origin
+  is environment-based: `api/_lib.ts` reads `SITE_URL` /
+  `NEXT_PUBLIC_SITE_URL` and falls back to the canonical domain, so
+  previews can override it without touching the canonical default.
+- **Portable database.** The schema (`server/src/schema.ts`) is
+  Drizzle's SQLite dialect, so it runs unchanged on libSQL.
+  `deploy/db.ts` builds the database client from environment
+  variables; `deploy/migrate.mjs` applies the existing `drizzle/*.sql`
+  migrations, in order, to the target database. The Muse runtime's
+  `app.db` file itself is **not** deployed (Vercel functions have no
+  persistent disk) and is excluded from git.
+- **Vercel server functions** (`api/`): `actions` (the actions
+  endpoint), `sitemap` (full sitemap from the portable database),
+  `robots`, `health` (configuration check), and the two cron
+  endpoints. `vercel.json` rewrites `/sitemap.xml` → `/api/sitemap`,
+  `/robots.txt` → `/api/robots`, and `/actions` → `/api/actions` (the
+  path the built client already calls).
+- **Scheduled jobs** (`vercel.json` → `crons`): the hourly feed
+  refresh and the daily briefing, mapped from `space.json` — see §5.
+- **Static front page.** Vercel serves the built site from
+  `client/dist` (committed to the repository; `buildCommand` is empty
+  because the bundle is produced by the Muse toolchain — see §7).
+
+## 2. Vercel project settings
+
+Create the project by importing this GitHub repository
+(**Add New → Project → Import** `tahsinriyad/the-bangladesh-times`,
+team **MARTELLO-CUP**), or it may already exist if it was created by
+the deployment pass — check first. Settings:
+
+| Setting | Value |
+| --- | --- |
+| Project name | `the-bangladesh-times` |
+| Framework Preset | **Other** |
+| Root Directory | `./` (repository root) |
+| Build Command | *(empty — `vercel.json` sets it; the static bundle is committed under `client/dist`)* |
+| Output Directory | `client/dist` *(set in `vercel.json`)* |
+| Install Command | default (`npm install`) — installs the `api/` functions' dependencies (`@libsql/client`, `drizzle-orm`, `zod`) |
+| Node.js Version | 20.x or newer |
+
+`vercel.json` in the repository root carries the rewrites, cron
+schedules, function `maxDuration` (60s default, 300s for the cron
+endpoints — 300s needs the Pro plan; on the free plan Vercel caps at
+60s, which the refresh fits because feeds are fetched in parallel) and
+the security/cache headers, so nothing else needs configuring by hand.
+
+## 3. Environment variables
+
+Set these in **Project → Settings → Environment Variables** (Production
+unless noted). `.env.example` in the repository lists them all. Never
+commit real values.
+
+| Variable | Required | Value / purpose |
+| --- | --- | --- |
+| `SITE_URL` | No | `https://thebangladeshtimes.asf.run` — the public origin. Unset also works: the canonical domain is the built-in default. Set it on Preview only if previews must canonicalise elsewhere. |
+| `NEXT_PUBLIC_SITE_URL` | No | Same value; the client-side twin of `SITE_URL`. |
+| `TURSO_DATABASE_URL` | **Yes, for live data** | `libsql://<db>-<org>.turso.io` from the Turso dashboard (see §4). |
+| `TURSO_AUTH_TOKEN` | **Yes, for live data** | The Turso database token (see §4). |
+| `CRON_SECRET` | **Yes** | Any long random string (`openssl rand -hex 32`). Vercel Cron sends it automatically; external schedulers send it as a Bearer header. The value set during the deployment pass is stored only in Vercel — it is not in this repository. |
+| `ACTIONS_ENDPOINT` | **Yes, for cron** | This deployment's own actions URL: `https://<production-domain>/api/actions` (the vercel.app URL first, the custom domain after DNS is live). |
+| `OPENAI_API_KEY` | For translations on Vercel | The Muse runtime translates with `ctx.inference`; the Vercel adapter uses an OpenAI-compatible API instead (see §7). |
+| `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN`, `GMAIL_SENDER` | For the briefing email on Vercel | Gmail API OAuth credentials for the sending account (see §7). Note (2026-12-04): the owner is opening a new sender email account — the briefing keeps sending from the current account until he provides the new address, and only then is the sender switched to it. Nothing is paused in the meantime. |
+
+## 4. Database — free Turso (libSQL)
+
+Vercel's serverless functions cannot keep the SQLite file, so the
+portal's database moves to **Turso**, whose free tier needs no card:
+
+1. Sign up at https://turso.tech (GitHub login works).
+2. Create a database named `the-bangladesh-times` (nearest region:
+   Singapore or Mumbai).
+3. Copy its URL (`libsql://…turso.io`) into `TURSO_DATABASE_URL` and
+   create a token for `TURSO_AUTH_TOKEN` in the Vercel project.
+4. Apply the schema once, from any machine with this repository:
+   `TURSO_DATABASE_URL=… TURSO_AUTH_TOKEN=… node deploy/migrate.mjs`
+   (re-running is safe — applied migrations are skipped).
+5. Check `https://<deployment>/api/health` — it reports
+   `"database": "ok"` when the database answers.
+
+Until this is done the site still serves: the front page loads, and
+`/sitemap.xml` lists every view (story entries join once the database
+is connected and the first refresh has run). Alternatives if Turso is
+ever unwanted: any libSQL server, or a `file:` URL on a host with a
+disk — Vercel Postgres/Neon would work too but needs the schema
+rewritten to the Postgres dialect, so it is not the prepared path.
+
+**Moving the existing stories (optional):** the Muse cache
+(`app.db`, ~3,000+ stories) can be copied once with Turso's CLI
+(`turso db shell` + `.import`) or by pointing `deploy/migrate.mjs`'s
+pattern at a dump; skipping it is fine — the hourly refresh rebuilds
+the cache from the feeds within a day.
+
+## 5. Scheduled jobs
+
+| Job | Muse runtime (`space.json`) | Vercel (`vercel.json` crons) |
+| --- | --- | --- |
+| Feed refresh | `refreshFeed`, every 1 hour | `0 * * * *` → `GET /api/cron/refresh-feed` |
+| Morning Briefing | `sendMorningBriefing`, daily 07:00 Asia/Dhaka | `0 1 * * *` → `GET /api/cron/morning-briefing` (01:00 UTC = 07:00 in Dhaka, UTC+6 year-round) |
+
+Both endpoints require the `CRON_SECRET` bearer header and simply hand
+the job to `ACTIONS_ENDPOINT`, so the logic stays in the actions.
+
+**Free-plan caveat:** on Vercel's Hobby plan, Cron Jobs run **once a
+day at most** — the hourly schedule will not fire hourly there. Two
+no-cost ways to keep the hourly refresh on the free plan:
+
+- Point a free external scheduler (e.g. cron-job.org) at
+  `https://thebangladeshtimes.asf.run/api/cron/refresh-feed` every
+  hour, with the header `Authorization: Bearer <CRON_SECRET>`; or
+- Upgrade the project to Pro later (not required, and not done here).
+
+The daily briefing cron is within Hobby limits as declared (its
+firing time can drift within the hour on Hobby; the action itself
+guarantees one send per Dhaka day).
+
+## 6. Custom domain — the exact DNS records for ready.bd
+
+In the Vercel project: **Settings → Domains → Add** →
+`thebangladeshtimes.asf.run`. Vercel then asks for this record in the
+DNS of the parent domain. Add it in the **ready.bd** account, in the
+DNS management for `asf.run`:
+
+| Type | Name / Host | Value / Points to | TTL |
+| --- | --- | --- | --- |
+| `CNAME` | `thebangladeshtimes` | `cname.vercel-dns.com` | default (3600) |
+
+Notes:
+
+- Add **only** this record. Do **not** change the domain's
+  nameservers, and do not add A/AAAA records for the subdomain —
+  Vercel's CNAME target handles the rest, and HTTPS (Let's Encrypt)
+  is issued automatically once the record resolves (usually minutes,
+  up to a few hours).
+- If ready.bd's DNS panel refuses a CNAME for this name, use the
+  alternative Vercel shows for the domain instead: an **A** record,
+  name `thebangladeshtimes`, value `76.76.21.21`. (Use one or the
+  other, never both.)
+- If Vercel reports the domain is already used by another Vercel
+  account, it will show a **TXT** verification record named `_vercel`
+  with a one-time value — add that TXT record exactly as shown, wait
+  for verification, and keep the CNAME in place.
+- After DNS is live, set `ACTIONS_ENDPOINT` to
+  `https://thebangladeshtimes.asf.run/api/actions` and redeploy.
+
+## 7. The one remaining code step (adapter)
+
+Everything above is ready. One piece of code is deliberately *not*
+faked: inside Muse, the actions in `server/src/actions.ts` receive
+three things from the runtime — `ctx.db`, `ctx.inference` and the
+privileged Gmail sender — and `api/actions.ts` currently answers
+`501` with that explanation rather than pretending to run them. To
+finish the Vercel runtime, rebind exactly those three seams (the
+business logic does not change):
+
+1. `ctx.db` → `deploy/db.ts`'s `getDb()` (same Drizzle schema, Turso).
+2. `ctx.inference.complete(...)` → an OpenAI-compatible chat call
+   using `OPENAI_API_KEY` (same prompts, same Zod response schemas).
+3. `sendBriefingEmail` → the Gmail API (`googleapis` package,
+   `gmail.users.messages.send`) using the `GMAIL_*` variables, with
+   subscribers in BCC exactly as now.
+4. Client transport: point `client/src/api.ts` at `/api/actions`
+   (the rewrite already maps `/actions` there) and rebuild the bundle
+   with Vite/esbuild in place of the Muse bundler, then commit the
+   fresh `client/dist`.
+
+Until step 7 is done, the vercel.app deployment serves the complete
+front page, `/sitemap.xml`, `/robots.txt` and `/api/health` for real,
+and the story data continues to be served by the Muse deployment —
+no reader-facing feature is simulated in the meantime.
+
+## 8. Deploy checklist
+
+1. ✅ Source published to GitHub (`tahsinriyad/the-bangladesh-times`).
+2. ✅ Vercel project created from that repository; production
+   deployment live on its vercel.app URL.
+3. ✅ `CRON_SECRET` and `ACTIONS_ENDPOINT` set in Vercel.
+4. ⬜ Turso database created; `TURSO_*` variables set; migrations run
+   (§4) — needs the owner's Turso sign-up.
+5. ⬜ Domain added in Vercel; the §6 CNAME added at ready.bd — the
+   owner adds DNS himself.
+6. ⬜ Adapter step (§7) wired for live story data on Vercel.

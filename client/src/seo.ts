@@ -1,0 +1,331 @@
+// SEO plumbing for The Bangladesh Times.
+//
+// The portal's canonical home is https://thebangladeshtimes.asf.run —
+// the domain the reader chose for the site. index.html carries the
+// static head for the front page (canonical, Open Graph, Twitter card,
+// hreflang, NewsMediaOrganization + WebSite JSON-LD); this module keeps
+// the head correct as the reader moves: every section, trust page,
+// search and opened story gets its own title, description, canonical
+// URL, Open Graph/Twitter tags and hreflang set, and an opened story
+// also gets a NewsArticle JSON-LD block crediting its publisher.
+//
+// URLs are real and deep-linkable: the front page is the bare origin,
+// a section is ?section=<key>, a trust page ?page=<key>, a search
+// ?q=<terms>, an opened story ?story=<id>, and a non-default language
+// adds &lang=<code>. App reads the same parameters on load, so every
+// URL the head advertises is a URL that opens that exact view.
+
+import { LANG_CODES, type LangCode } from "./i18n";
+
+export const SITE_ORIGIN = "https://thebangladeshtimes.asf.run";
+export const SITE_NAME = "The Bangladesh Times";
+
+export type UrlParams = {
+  section?: string;
+  page?: string;
+  story?: number;
+  q?: string;
+  lang?: LangCode;
+};
+
+function queryString(params: UrlParams): string {
+  const qs = new URLSearchParams();
+  if (params.section && params.section !== "front") {
+    qs.set("section", params.section);
+  }
+  if (params.page) qs.set("page", params.page);
+  if (params.story != null) qs.set("story", String(params.story));
+  if (params.q) qs.set("q", params.q);
+  if (params.lang && params.lang !== "en") qs.set("lang", params.lang);
+  const s = qs.toString();
+  return s ? `?${s}` : "";
+}
+
+/** The canonical absolute URL for a view (or a story) of the portal. */
+export function siteUrl(params: UrlParams): string {
+  return `${SITE_ORIGIN}/${queryString(params)}`;
+}
+
+/** The same URL as a local path, for history.replaceState. */
+export function localUrl(params: UrlParams): string {
+  const path = typeof window !== "undefined" ? window.location.pathname : "/";
+  return `${path}${queryString(params)}`;
+}
+
+/* --------------------------- per-view metadata --------------------------- */
+
+export type SeoView = { title: string; description: string };
+
+const HOME_DESCRIPTION =
+  "Breaking news from Bangladesh and the world — politics, business, technology, sports, entertainment, health and science from more than fifty publishers, including the BBC, Al Jazeera, The New York Times, Prothom Alo and the Dhaka Tribune. Refreshed every hour, in ten languages.";
+
+export const SEO_VIEWS: Record<string, SeoView> = {
+  front: {
+    title: "The Bangladesh Times — Bangladesh & World News, Updated Hourly",
+    description: HOME_DESCRIPTION,
+  },
+  live: {
+    title: "Live News Blog — Latest Updates as They Happen",
+    description:
+      "The Bangladesh Times live blog: the last twelve hours of news from Bangladesh and the world, timestamped and updated as new stories arrive from the wires.",
+  },
+  world: {
+    title: "World News — International Headlines",
+    description:
+      "World news and international headlines from the BBC, Al Jazeera, The New York Times, The Guardian and more — gathered by The Bangladesh Times and refreshed hourly.",
+  },
+  bangladesh: {
+    title: "Bangladesh News — Latest Headlines from Dhaka & Beyond",
+    description:
+      "The latest Bangladesh news: politics, society, business and sport from Prothom Alo, the Dhaka Tribune, The Daily Star and BBC Bangla, refreshed every hour.",
+  },
+  opinion: {
+    title: "Opinion — Comment & Analysis",
+    description:
+      "Opinion, comment and analysis from The New York Times, the Dhaka Tribune, The Daily Star and more, gathered by The Bangladesh Times.",
+  },
+  business: {
+    title: "Business News — Markets, Trade & the Economy",
+    description:
+      "Business news from Bangladesh and the world: markets, trade, banking and the economy, from the BBC, The New York Times, The Guardian and the Dhaka Tribune.",
+  },
+  technology: {
+    title: "Technology News — Gadgets, AI & the Internet",
+    description:
+      "Technology news: gadgets, artificial intelligence, startups and the internet, from the BBC, The Guardian, TechCrunch, Ars Technica and Wired.",
+  },
+  sports: {
+    title: "Sports News — Cricket, Football & More",
+    description:
+      "Sports news from Bangladesh and the world — cricket, football and more, from the BBC, ESPN, The Guardian and the Dhaka Tribune, refreshed hourly.",
+  },
+  entertainment: {
+    title: "Entertainment News — Film, Music & Culture",
+    description:
+      "Entertainment news: film, music, television and culture from the BBC, The New York Times, The Guardian and the Dhaka Tribune's Showtime.",
+  },
+  health: {
+    title: "Health News — Medicine & Wellbeing",
+    description:
+      "Health news and medical reporting from the BBC and the world's wires, gathered by The Bangladesh Times and refreshed every hour.",
+  },
+  science: {
+    title: "Science News — Space, Climate & Discovery",
+    description:
+      "Science news: space, climate, the environment and new discoveries, from the BBC, The Guardian and ScienceDaily, refreshed hourly.",
+  },
+  bangla: {
+    title: "বাংলা খবর — সর্বশেষ সংবাদ",
+    description:
+      "বাংলায় সর্বশেষ খবর: প্রথম আলো, বিবিসি বাংলা, আজকের পত্রিকা, সামকাল ও যুগান্তরের প্রতিবেদন — প্রতি ঘণ্টায় হালনাগাদ, দ্য বাংলাদেশ টাইমসে।",
+  },
+  photos: {
+    title: "Photo of the Day — News in Pictures",
+    description:
+      "The day's news in pictures: the most-read photographed stories from Bangladesh and the world, on The Bangladesh Times.",
+  },
+  archive: {
+    title: "News Archive — Past Editions by Date",
+    description:
+      "Browse The Bangladesh Times archive by date: every story the portal has gathered, day by day, from more than fifty publishers.",
+  },
+  search: {
+    title: "Search the News",
+    description:
+      "Search the headlines and summaries gathered by The Bangladesh Times from more than fifty publishers, in English and Bangla.",
+  },
+  about: {
+    title: "About The Bangladesh Times",
+    description:
+      "What The Bangladesh Times is: an online news portal bringing the day's reporting from more than fifty publishers together in one calm, readable front page, in ten languages.",
+  },
+  privacy: {
+    title: "Privacy Policy",
+    description:
+      "The Bangladesh Times privacy policy: what the portal stores about its readers, why, and the choices readers have.",
+  },
+  contact: {
+    title: "Contact The Bangladesh Times",
+    description:
+      "Corrections, tips and questions for The Bangladesh Times — write to the team through the contact form.",
+  },
+  terms: {
+    title: "Terms of Use",
+    description: "The terms of use for reading and using The Bangladesh Times.",
+  },
+  disclaimer: {
+    title: "Disclaimer",
+    description:
+      "The Bangladesh Times disclaimer: headlines, summaries and photographs belong to their publishers; every story links to the full report at its source.",
+  },
+  cookies: {
+    title: "Cookie Policy",
+    description:
+      "The Bangladesh Times cookie policy: the portal sets no advertising or tracking cookies; language and theme preferences stay in the reader's own browser.",
+  },
+  seo: {
+    title: "Sitemap & robots.txt",
+    description:
+      "The Bangladesh Times sitemap and robots.txt, generated from the live story cache so search engines always index the newest edition.",
+  },
+};
+
+/* ------------------------------ head manager ----------------------------- */
+
+function setMeta(
+  attr: "name" | "property",
+  key: string,
+  content: string | null,
+): void {
+  const selector = `meta[${attr}="${key}"]`;
+  let el = document.head.querySelector<HTMLMetaElement>(selector);
+  if (content == null) {
+    el?.remove();
+    return;
+  }
+  if (!el) {
+    el = document.createElement("meta");
+    el.setAttribute(attr, key);
+    document.head.appendChild(el);
+  }
+  el.setAttribute("content", content);
+}
+
+function setCanonical(href: string): void {
+  let el = document.head.querySelector<HTMLLinkElement>(
+    'link[rel="canonical"]',
+  );
+  if (!el) {
+    el = document.createElement("link");
+    el.rel = "canonical";
+    document.head.appendChild(el);
+  }
+  el.href = href;
+}
+
+function setHreflangs(params: UrlParams): void {
+  document.head
+    .querySelectorAll('link[rel="alternate"][hreflang]')
+    .forEach((el) => el.remove());
+  for (const code of LANG_CODES) {
+    const link = document.createElement("link");
+    link.rel = "alternate";
+    link.hreflang = code;
+    link.href = siteUrl({ ...params, lang: code });
+    document.head.appendChild(link);
+  }
+  const fallback = document.createElement("link");
+  fallback.rel = "alternate";
+  fallback.hreflang = "x-default";
+  fallback.href = siteUrl({ ...params, lang: undefined });
+  document.head.appendChild(fallback);
+}
+
+export type PageMeta = {
+  title: string;
+  description: string;
+  params: UrlParams;
+  ogType?: string;
+  image?: string | null;
+  publishedAt?: string;
+  sectionLabel?: string;
+};
+
+/** Applies a full head state: title, description, canonical, hreflang
+ *  alternates, and the Open Graph / Twitter cards that mirror them. */
+export function applyPageMeta(meta: PageMeta): void {
+  const canonical = siteUrl(meta.params);
+  document.title = meta.title;
+  setMeta("name", "description", meta.description);
+  setCanonical(canonical);
+  setHreflangs(meta.params);
+  setMeta("property", "og:type", meta.ogType ?? "website");
+  setMeta("property", "og:site_name", SITE_NAME);
+  setMeta("property", "og:title", meta.title);
+  setMeta("property", "og:description", meta.description);
+  setMeta("property", "og:url", canonical);
+  setMeta("property", "og:image", meta.image ?? null);
+  setMeta(
+    "name",
+    "twitter:card",
+    meta.image ? "summary_large_image" : "summary",
+  );
+  setMeta("name", "twitter:title", meta.title);
+  setMeta("name", "twitter:description", meta.description);
+  setMeta("name", "twitter:image", meta.image ?? null);
+  setMeta("property", "article:published_time", meta.publishedAt ?? null);
+  setMeta("property", "article:section", meta.sectionLabel ?? null);
+}
+
+/* -------------------------------- JSON-LD -------------------------------- */
+
+export function setJsonLd(id: string, data: unknown): void {
+  let el = document.head.querySelector<HTMLScriptElement>(
+    `script[type="application/ld+json"][data-jsonld="${id}"]`,
+  );
+  if (!el) {
+    el = document.createElement("script");
+    el.type = "application/ld+json";
+    el.dataset.jsonld = id;
+    document.head.appendChild(el);
+  }
+  el.textContent = JSON.stringify(data);
+}
+
+export function removeJsonLd(id: string): void {
+  document.head
+    .querySelector(`script[type="application/ld+json"][data-jsonld="${id}"]`)
+    ?.remove();
+}
+
+export type SeoArticle = {
+  id: number;
+  url: string;
+  title: string;
+  description: string;
+  source: string;
+  section: string;
+  language: string;
+  author: string | null;
+  imageUrl: string | null;
+  topic: string | null;
+  publishedAt: string;
+};
+
+/** NewsArticle structured data for one opened story. The story is the
+ *  publisher's work: the block names the publisher as creator, points
+ *  isBasedOn at the original report, and keeps this portal's own URL
+ *  as the page it describes. */
+export function articleJsonLd(article: SeoArticle): Record<string, unknown> {
+  const publisherOrg = {
+    "@type": "Organization",
+    name: article.source,
+  };
+  const data: Record<string, unknown> = {
+    "@context": "https://schema.org",
+    "@type": "NewsArticle",
+    headline: article.title,
+    description: article.description,
+    datePublished: article.publishedAt,
+    dateModified: article.publishedAt,
+    inLanguage: article.language,
+    articleSection: article.topic ?? article.section,
+    mainEntityOfPage: siteUrl({ story: article.id }),
+    isBasedOn: article.url,
+    creator: publisherOrg,
+    publisher: {
+      "@type": "NewsMediaOrganization",
+      name: SITE_NAME,
+      url: `${SITE_ORIGIN}/`,
+    },
+  };
+  if (article.author) {
+    data.author = { "@type": "Person", name: article.author };
+  } else {
+    data.author = publisherOrg;
+  }
+  if (article.imageUrl) {
+    data.image = [article.imageUrl];
+  }
+  return data;
+}

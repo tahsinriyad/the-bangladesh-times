@@ -1,0 +1,3360 @@
+// Actions for The Bangladesh Times news portal.
+//
+// Stories come from the publishers' own public RSS feeds (BBC News,
+// Al Jazeera, The New York Times, The Guardian, Prothom Alo, The Daily
+// Star, Dhaka Tribune, BBC Bangla, DW, NPR and many more, plus Google
+// News' Bangladesh editions for papers whose own feeds are unreachable),
+// fetched server-side by refreshFeed, parsed, deduped by URL and cached
+// in the articles table. The cache keeps everything the feeds carry —
+// no day limit; it is capped only at MAX_ARTICLES so storage stays
+// bounded, and stories accumulate hour by hour as the feeds expose
+// them. Readers read the cache; the hourly cron schedule and the
+// on-open staleness check keep it current. Opening a story also records
+// it in read_history (Recently Read) via recordView. Opening a story
+// also loads its full text from the publisher's own page
+// (getArticleBody): the extracted paragraphs are cached in
+// article_bodies, translated on demand like the headlines, and a page
+// that cannot be read leaves the reader with the wire summary plus the
+// source link — the portal never writes story text itself. Prayer times for Dhaka
+// and Khulna come from the Aladhan API (getPrayerTimes). The Morning
+// Briefing email (sendMorningBriefing) goes to newsletter subscribers
+// through the user's connected Gmail account via the privileged
+// sendBriefingEmail handler — the free sending route, no email provider.
+
+import {
+defineAction,
+z,
+type ActionsModule,
+type Ctx,
+} from "@hatch/space-sdk";
+import { and, desc, eq, gte, inArray, like, lt, ne, or, sql, type SQL } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
+import { privileged } from "@space/privileged";
+import * as schema from "./schema";
+
+/* ---------------------------------- feeds --------------------------------- */
+
+type FeedDef = {
+  source: string;
+  url: string;
+  section: string;
+  language: string;
+  // Optional: refine the section from the item's own first category tag.
+  categorySections?: Record<string, string>;
+};
+
+// Section feeds come before the home/top feeds so a story that appears in
+// both keeps its real section when deduped by URL.
+const FEEDS: FeedDef[] = [
+  { source: "BBC News", url: "https://feeds.bbci.co.uk/news/world/rss.xml", section: "world", language: "en" },
+  { source: "The New York Times", url: "https://rss.nytimes.com/services/xml/rss/nyt/World.xml", section: "world", language: "en" },
+  { source: "Al Jazeera", url: "https://www.aljazeera.com/xml/rss/all.xml", section: "world", language: "en" },
+  { source: "The New York Times", url: "https://rss.nytimes.com/services/xml/rss/nyt/Opinion.xml", section: "opinion", language: "en" },
+  { source: "Dhaka Tribune", url: "https://www.dhakatribune.com/feed/opinion", section: "opinion", language: "en" },
+  { source: "The Daily Star", url: "https://www.thedailystar.net/opinion/rss.xml", section: "opinion", language: "en" },
+  {
+    source: "Dhaka Tribune",
+    url: "https://www.dhakatribune.com/feed/",
+    section: "bangladesh",
+    language: "en",
+    categorySections: {
+      sports: "sports",
+      football: "sports",
+      cricket: "sports",
+      business: "business",
+      world: "world",
+      "foreign affairs": "world",
+      showtime: "entertainment",
+    },
+  },
+  { source: "The Daily Star", url: "https://www.thedailystar.net/news/bangladesh/rss.xml", section: "bangladesh", language: "en" },
+  { source: "BBC News", url: "https://feeds.bbci.co.uk/news/business/rss.xml", section: "business", language: "en" },
+  { source: "The New York Times", url: "https://rss.nytimes.com/services/xml/rss/nyt/Business.xml", section: "business", language: "en" },
+  { source: "BBC News", url: "https://feeds.bbci.co.uk/news/technology/rss.xml", section: "technology", language: "en" },
+  { source: "The New York Times", url: "https://rss.nytimes.com/services/xml/rss/nyt/Technology.xml", section: "technology", language: "en" },
+  { source: "BBC News", url: "https://feeds.bbci.co.uk/sport/rss.xml", section: "sports", language: "en" },
+  { source: "The New York Times", url: "https://rss.nytimes.com/services/xml/rss/nyt/Sports.xml", section: "sports", language: "en" },
+  { source: "BBC News", url: "https://feeds.bbci.co.uk/news/entertainment_and_arts/rss.xml", section: "entertainment", language: "en" },
+  { source: "The New York Times", url: "https://rss.nytimes.com/services/xml/rss/nyt/Arts.xml", section: "entertainment", language: "en" },
+  { source: "BBC News", url: "https://feeds.bbci.co.uk/news/health/rss.xml", section: "health", language: "en" },
+  { source: "BBC News", url: "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml", section: "science", language: "en" },
+  { source: "প্রথম আলো", url: "https://www.prothomalo.com/stories.rss", section: "bangla", language: "bn" },
+  { source: "BBC বাংলা", url: "https://feeds.bbci.co.uk/bengali/rss.xml", section: "bangla", language: "bn" },
+  { source: "BBC News", url: "https://feeds.bbci.co.uk/news/rss.xml", section: "top", language: "en" },
+  { source: "The New York Times", url: "https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml", section: "top", language: "en" },
+  // Expansion round (verified live 2026-12-04): more international wires.
+  { source: "The Guardian", url: "https://www.theguardian.com/world/rss", section: "world", language: "en" },
+  { source: "The Guardian", url: "https://www.theguardian.com/uk/rss", section: "world", language: "en" },
+  { source: "The Guardian", url: "https://www.theguardian.com/us/rss", section: "world", language: "en" },
+  { source: "The Guardian", url: "https://www.theguardian.com/business/rss", section: "business", language: "en" },
+  { source: "The Guardian", url: "https://www.theguardian.com/technology/rss", section: "technology", language: "en" },
+  { source: "The Guardian", url: "https://www.theguardian.com/sport/rss", section: "sports", language: "en" },
+  { source: "The Guardian", url: "https://www.theguardian.com/culture/rss", section: "entertainment", language: "en" },
+  { source: "The Guardian", url: "https://www.theguardian.com/science/rss", section: "science", language: "en" },
+  { source: "NPR", url: "https://feeds.npr.org/1001/rss.xml", section: "top", language: "en" },
+  { source: "DW", url: "https://rss.dw.com/rdf/rss-en-all", section: "world", language: "en" },
+  { source: "The Hindu", url: "https://www.thehindu.com/news/international/feeder/default.rss", section: "world", language: "en" },
+  { source: "Times of India", url: "https://timesofindia.indiatimes.com/rssfeedstopstories.cms", section: "top", language: "en" },
+  { source: "Dawn", url: "https://www.dawn.com/feeds/home", section: "world", language: "en" },
+  { source: "Sky News", url: "https://feeds.skynews.com/feeds/rss/home.xml", section: "top", language: "en" },
+  { source: "Sky News", url: "https://feeds.skynews.com/feeds/rss/world.xml", section: "world", language: "en" },
+  { source: "NBC News", url: "https://feeds.nbcnews.com/nbcnews/public/world", section: "world", language: "en" },
+  { source: "UN News", url: "https://news.un.org/feed/subscribe/en/news/all/rss.xml", section: "world", language: "en" },
+  { source: "ESPN", url: "https://www.espn.com/espn/rss/news", section: "sports", language: "en" },
+  { source: "TechCrunch", url: "https://techcrunch.com/feed/", section: "technology", language: "en" },
+  { source: "Ars Technica", url: "https://feeds.arstechnica.com/arstechnica/index", section: "technology", language: "en" },
+  { source: "Wired", url: "https://www.wired.com/feed/rss", section: "technology", language: "en" },
+  { source: "ScienceDaily", url: "https://www.sciencedaily.com/rss/all.xml", section: "science", language: "en" },
+  { source: "Channel News Asia", url: "https://www.channelnewsasia.com/api/v1/rss-outbound-feed?_format=xml", section: "world", language: "en" },
+  // More Bangladeshi papers: Ajker Patrika's own feed works; Samakal and
+  // Jugantor block direct RSS (403), so their stories come through
+  // Google News site searches — each item's own <source> names the paper.
+  { source: "আজকের পত্রিকা", url: "https://www.ajkerpatrika.com/feed", section: "bangla", language: "bn" },
+  { source: "Google News", url: "https://news.google.com/rss?hl=en&gl=BD&ceid=BD:en", section: "top", language: "en" },
+  { source: "Google News", url: "https://news.google.com/rss?hl=bn&gl=BD&ceid=BD:bn", section: "bangla", language: "bn" },
+  { source: "Google News", url: "https://news.google.com/rss/search?q=site:samakal.com&hl=bn&gl=BD&ceid=BD:bn", section: "bangla", language: "bn" },
+  { source: "Google News", url: "https://news.google.com/rss/search?q=site:jugantor.com&hl=bn&gl=BD&ceid=BD:bn", section: "bangla", language: "bn" },
+];
+
+const SECTIONS = [
+  "front",
+  "world",
+  "bangladesh",
+  "opinion",
+  "business",
+  "technology",
+  "sports",
+  "entertainment",
+  "health",
+  "science",
+  "bangla",
+] as const;
+
+const STALE_MS = 30 * 60 * 1000;
+// No day limit: stories are kept as long as the cache has room. The cap
+// only bounds storage — at 50,000 stories the oldest fall off.
+const MAX_ARTICLES = 50000;
+
+/* ------------------------------- RSS parsing ------------------------------ */
+
+// A numeric entity outside the Unicode range (a typo'd or hostile feed
+// can carry e.g. "&#999999999;") makes String.fromCodePoint throw, which
+// used to kill the whole feed's parse; such entities decode to nothing.
+function safeCodePoint(cp: number): string {
+  return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff
+    ? String.fromCodePoint(cp)
+    : "";
+}
+
+function decodeEntitiesOnce(input: string): string {
+  return input
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) =>
+      safeCodePoint(parseInt(hex, 16)),
+    )
+    .replace(/&#(\d+);/g, (_, dec: string) =>
+      safeCodePoint(parseInt(dec, 10)),
+    )
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&");
+}
+
+// Some feeds double-encode their entities ("&amp;amp;", "&amp;nbsp;"), so
+// decode in passes until the text stops changing (at most 3 passes).
+function decodeEntities(input: string): string {
+  let out = input;
+  for (let pass = 0; pass < 3; pass++) {
+    const next = decodeEntitiesOnce(out);
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+function cleanText(input: string | null): string {
+  if (!input) return "";
+  return decodeEntities(input)
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]*>/g, " ")
+    // Any entity spelling that survived decoding is furniture, not text.
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// Topic tags arrive comma-joined with stray spaces and empty segments
+// ("Living,  CNA Lifestyle , Singapore"); normalise to "A, B, C".
+function normalizeTopic(topic: string | null): string | null {
+  if (!topic) return null;
+  const parts = topic
+    .split(",")
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
+  return parts.length > 0 ? parts.join(", ") : null;
+}
+
+const SUMMARY_JUNK = [
+  "editor's pick",
+  "googletag",
+  "most viewed",
+  "click to comment",
+  "comments policy",
+  "advertisement",
+];
+
+// Some feeds (The Daily Star) embed a whole rendered page in <description>.
+// When the cleaned summary is bloated, rebuild it from the article's own
+// first real paragraph instead.
+function salvageDescription(
+  raw: string | null,
+  cleaned: string,
+  title: string,
+): string {
+  if (!raw || cleaned.length <= 700) return cleaned.slice(0, 600);
+  const paras: string[] = [];
+  for (const m of raw.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/g)) {
+    const p = cleanText(m[1] ?? "");
+    const lower = p.toLowerCase();
+    if (
+      p.length >= 80 &&
+      p.length <= 900 &&
+      !SUMMARY_JUNK.some((junk) => lower.includes(junk))
+    ) {
+      paras.push(p);
+    }
+  }
+  let lede = paras[0] ?? cleaned;
+  // Some feeds repeat the headline as the first line of the body.
+  if (title && lede.toLowerCase().startsWith(title.toLowerCase())) {
+    lede = lede.slice(title.length).trim();
+  }
+  return lede.slice(0, 500);
+}
+
+// Dhaka Tribune summaries end with the site's "Details" read-more label —
+// sometimes after an ellipsis, sometimes bare after the last sentence.
+// The Guardian's end with "Continue reading..." and Ajker Patrika's with
+// the Bangla word for "details" (বিস্তারিত). All three are page
+// furniture, not part of the summary.
+function stripFeedTail(text: string): string {
+  return text
+    .replace(/\.\.\.\s*Details$/, "...")
+    .replace(/…\s*Details$/, "…")
+    .replace(/\s+Details$/, "")
+    .replace(/\s*Continue reading[.…]*$/, "")
+    .replace(/\s*বিস্তারিত$/, "");
+}
+
+function tagText(block: string, tag: string): string | null {
+  const match = block.match(
+    new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`),
+  );
+  return match?.[1] ?? null;
+}
+
+function attrValue(tag: string, attr: string): string | null {
+  const match = tag.match(new RegExp(`${attr}="([^"]*)"`));
+  return match?.[1] ?? null;
+}
+
+function usableImageUrl(url: string): boolean {
+  if (!/^https?:\/\//i.test(url)) return false;
+  const path = url.split(/[?#]/)[0] ?? url;
+  return !/\.avif$/i.test(path);
+}
+
+// Some wires expose only a small rendition of a photo whose own CDN
+// serves larger renditions of the very same file at a predictable URL.
+// Shown in a wide hero or card frame, the small file is upscaled several
+// times over and renders soft and pixelated, so swap in the larger
+// rendition of the same photo (each pattern verified live against the
+// publisher's CDN — no URL is guessed):
+// - BBC ichef thumbnails arrive 240px wide; the same image is served at
+//   1280px wide by changing the size segment of the URL.
+// - Dhaka Tribune's feed embeds its 300x300 cache crop; the same crop
+//   pipeline serves a 1100x619 rendition of the same photo.
+function upgradeImageUrl(url: string): string {
+  return url
+    .replace(
+      /^(https:\/\/ichef\.bbci\.co\.uk\/(?:ace\/standard|news))\/\d+\//,
+      "$1/1280/",
+    )
+    .replace(
+      /^(https:\/\/ecdn\.dhakatribune\.net\/contents\/cache\/images)\/\d+x\d+x1\//,
+      "$1/1100x619x1/",
+    );
+}
+
+function extractImage(block: string): string | null {
+  const candidates: { url: string; width: number }[] = [];
+  for (const m of block.matchAll(/<media:content[^>]*>/g)) {
+    const url = attrValue(m[0], "url");
+    if (url) candidates.push({ url, width: Number(attrValue(m[0], "width") ?? 0) });
+  }
+  for (const m of block.matchAll(/<media:thumbnail[^>]*>/g)) {
+    const url = attrValue(m[0], "url");
+    if (url) candidates.push({ url, width: Number(attrValue(m[0], "width") ?? 0) });
+  }
+  const usable = candidates
+    .map((c) => ({ ...c, url: decodeEntities(c.url) }))
+    .filter((c) => usableImageUrl(c.url));
+  if (usable.length > 0) {
+    usable.sort((a, b) => b.width - a.width);
+    const big = usable.find((c) => c.width <= 1600) ?? usable[0];
+    return big ? upgradeImageUrl(big.url) : null;
+  }
+  for (const m of block.matchAll(/<enclosure[^>]*>/g)) {
+    const type = attrValue(m[0], "type") ?? "";
+    const url = attrValue(m[0], "url");
+    if (url && type.startsWith("image")) {
+      const decoded = decodeEntities(url);
+      if (usableImageUrl(decoded)) return upgradeImageUrl(decoded);
+    }
+  }
+  const body =
+    tagText(block, "content:encoded") ?? tagText(block, "description") ?? "";
+  const img = body.match(/<img[^>]+src="([^"]+)"/);
+  if (img?.[1]) {
+    const decoded = decodeEntities(img[1]);
+    if (usableImageUrl(decoded)) return upgradeImageUrl(decoded);
+  }
+  return null;
+}
+
+type ParsedItem = {
+  url: string;
+  title: string;
+  description: string;
+  author: string | null;
+  imageUrl: string | null;
+  topic: string | null;
+  publishedAt: Date;
+  // The item's own <source> element (Google News carries one per story,
+  // naming the real publisher); null for ordinary feeds.
+  sourceName: string | null;
+};
+
+function parseFeed(xml: string): ParsedItem[] {
+  const items: ParsedItem[] = [];
+  for (const match of xml.matchAll(/<item(?:\s[^>]*)?>([\s\S]*?)<\/item>/g)) {
+    const block = match[1];
+    if (!block) continue;
+    const url = cleanText(tagText(block, "link"));
+    if (!url.startsWith("http")) continue;
+    // Google News titles end with " - <publisher>"; the publisher is the
+    // story's real source, so keep it and drop the suffix from the title.
+    const sourceName = cleanText(tagText(block, "source")) || null;
+    let title = cleanText(tagText(block, "title"));
+    if (sourceName && title.endsWith(` - ${sourceName}`)) {
+      title = title.slice(0, title.length - sourceName.length - 3).trim();
+    }
+    if (!title) continue;
+    // Most feeds use <pubDate>; DW's RDF feed uses <dc:date> (ISO 8601)
+    // and Atom-style feeds use <updated> — accept all three.
+    const rawDate =
+      cleanText(tagText(block, "pubDate")) ||
+      cleanText(tagText(block, "dc:date")) ||
+      cleanText(tagText(block, "updated"));
+    const parsed = rawDate ? Date.parse(rawDate) : NaN;
+    // A feed item dated in the future (clock skew or a misconfigured
+    // publisher CMS) would otherwise pin itself to the top of every
+    // list and show a negative age; anything beyond a small tolerance
+    // is treated as published now.
+    const publishedAt =
+      Number.isNaN(parsed) || parsed > Date.now() + 5 * 60 * 1000
+        ? new Date()
+        : new Date(parsed);
+    const rawDescription = tagText(block, "description");
+    // Some feeds put a staffer's email in dc:creator; that is not a byline.
+    const creator = cleanText(tagText(block, "dc:creator"));
+    let description = stripFeedTail(
+      salvageDescription(rawDescription, cleanText(rawDescription), title),
+    );
+    // Google News "descriptions" are just the headline repeated with the
+    // publisher's name appended — and for clustered stories, a run of
+    // OTHER stories' headlines after the name. Everything from the
+    // publisher's name onward is that furniture: cut there, and drop
+    // the whole thing when nothing beyond the headline remains.
+    if (sourceName) {
+      const at = description.indexOf(sourceName);
+      if (at >= 0) description = description.slice(0, at).trim();
+    }
+    if (description === title) description = "";
+    items.push({
+      url,
+      title,
+      description,
+      author: creator && !creator.includes("@") ? creator : null,
+      imageUrl: extractImage(block),
+      topic: normalizeTopic(cleanText(tagText(block, "category")) || null),
+      publishedAt,
+      sourceName,
+    });
+  }
+  return items;
+}
+
+/* --------------------------------- helpers -------------------------------- */
+
+const articleShape = z.object({
+  id: z.number(),
+  url: z.string(),
+  title: z.string(),
+  description: z.string(),
+  source: z.string(),
+  section: z.string(),
+  language: z.string(),
+  author: z.string().nullable(),
+  imageUrl: z.string().nullable(),
+  topic: z.string().nullable(),
+  publishedAt: z.string(),
+  views: z.number(),
+  bookmarked: z.boolean(),
+});
+
+const listResponse = z.object({
+  articles: z.array(articleShape),
+  lastUpdated: z.string().nullable(),
+  total: z.number(),
+});
+
+type ArticleRow = typeof schema.articles.$inferSelect;
+type ArticleOut = z.infer<typeof articleShape>;
+
+function toArticle(row: ArticleRow, bookmarkedIds: Set<number>): ArticleOut {
+  return {
+    id: row.id,
+    url: row.url,
+    title: row.title,
+    description: row.description,
+    source: row.source,
+    section: row.section,
+    language: row.language,
+    author: row.author,
+    imageUrl: row.imageUrl,
+    topic: row.topic,
+    publishedAt: row.publishedAt.toISOString(),
+    views: row.views,
+    bookmarked: bookmarkedIds.has(row.id),
+  };
+}
+
+async function bookmarkedIdSet(ctx: Ctx): Promise<Set<number>> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select({ articleId: schema.bookmarks.articleId })
+    .from(schema.bookmarks);
+  return new Set(rows.map((r) => r.articleId));
+}
+
+// Publisher names reach the cache with whatever casing the feed's
+// <source> element used — Google News prints the same paper as both
+// "SAMAKAL" and "Samakal" — so a publisher filter matches
+// case-insensitively and catches every casing variant at once.
+function sourceMatches(name: string): SQL {
+  return sql`lower(${schema.articles.source}) = ${name.toLowerCase()}`;
+}
+
+async function lastUpdatedIso(ctx: Ctx): Promise<string | null> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.feedState)
+    .where(eq(schema.feedState.id, 1))
+    .limit(1);
+  const last = rows[0]?.lastFetchedAt;
+  return last ? last.toISOString() : null;
+}
+
+async function articleCount(ctx: Ctx): Promise<number> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select({ n: sql<number>`count(*)` })
+    .from(schema.articles);
+  return rows[0]?.n ?? 0;
+}
+
+/* ------------------------------ SEO files ------------------------------- */
+
+// The portal's canonical home. Every canonical URL, Open Graph URL,
+// JSON-LD identifier and sitemap entry is built on this origin; the
+// reader chose thebangladeshtimes.asf.run as the site's domain. On the
+// Vercel deployment the same origin is environment-overridable
+// (SITE_URL, read by api/_lib.ts for the standalone functions); the
+// Muse runtime always serves the canonical domain, so the constant
+// stands here.
+const SITE_ORIGIN = "https://thebangladeshtimes.asf.run";
+
+// The portal's crawlable views, in sitemap order. Saved stories and
+// reading history are personal views with nothing to index, so they
+// are not listed (and robots.txt disallows their query forms).
+const SITEMAP_VIEWS: { path: string; changefreq: string; priority: string }[] = [
+  { path: "", changefreq: "hourly", priority: "1.0" },
+  { path: "?section=live", changefreq: "always", priority: "0.9" },
+  { path: "?section=world", changefreq: "hourly", priority: "0.9" },
+  { path: "?section=bangladesh", changefreq: "hourly", priority: "0.9" },
+  { path: "?section=bangla", changefreq: "hourly", priority: "0.9" },
+  { path: "?section=opinion", changefreq: "hourly", priority: "0.8" },
+  { path: "?section=business", changefreq: "hourly", priority: "0.8" },
+  { path: "?section=technology", changefreq: "hourly", priority: "0.8" },
+  { path: "?section=sports", changefreq: "hourly", priority: "0.8" },
+  { path: "?section=entertainment", changefreq: "hourly", priority: "0.7" },
+  { path: "?section=health", changefreq: "hourly", priority: "0.7" },
+  { path: "?section=science", changefreq: "hourly", priority: "0.7" },
+  { path: "?section=photos", changefreq: "hourly", priority: "0.6" },
+  { path: "?section=archive", changefreq: "daily", priority: "0.5" },
+  { path: "?page=about", changefreq: "monthly", priority: "0.4" },
+  { path: "?page=contact", changefreq: "monthly", priority: "0.4" },
+  { path: "?page=privacy", changefreq: "monthly", priority: "0.3" },
+  { path: "?page=terms", changefreq: "monthly", priority: "0.3" },
+  { path: "?page=disclaimer", changefreq: "monthly", priority: "0.3" },
+  { path: "?page=cookies", changefreq: "monthly", priority: "0.3" },
+];
+
+// The ten interface languages, as hreflang codes. English is the
+// default edition (no ?lang= in its URLs); every other language's URL
+// carries its code, and x-default points at the default edition.
+const HREFLANG_CODES = [
+  "en",
+  "bn",
+  "hi",
+  "ur",
+  "ar",
+  "es",
+  "fr",
+  "de",
+  "ru",
+  "zh",
+] as const;
+
+function localizedUrl(path: string, lang: string): string {
+  if (lang === "en") return `${SITE_ORIGIN}/${path}`;
+  const glue = path.includes("?") ? "&" : "?";
+  return `${SITE_ORIGIN}/${path}${glue}lang=${lang}`;
+}
+
+function xmlEscape(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+// hreflang alternate links for one sitemap URL: one per language plus
+// x-default, exactly the set the page itself declares.
+function hreflangLinks(path: string): string {
+  const lines = HREFLANG_CODES.map(
+    (code) =>
+      `    <xhtml:link rel="alternate" hreflang="${code}" href="${xmlEscape(localizedUrl(path, code))}"/>`,
+  );
+  lines.push(
+    `    <xhtml:link rel="alternate" hreflang="x-default" href="${xmlEscape(localizedUrl(path, "en"))}"/>`,
+  );
+  return lines.join("\n");
+}
+
+// Every live story in the cache goes into the sitemap — there is no
+// article cap. A single urlset allows up to 50,000 URLs and the story
+// cache itself is capped at 50,000 rows, so the whole archive always
+// fits in one file; older stories simply carry no Google News weight
+// (News sitemaps only look at the last two days) but stay listed for
+// regular indexing.
+
+// Reads a response body as text with a hard byte cap: a hostile or
+// broken upstream that streams an unbounded body (a "feed" that is
+// really a multi-GB file) is cut off at the cap instead of exhausting
+// the worker's memory. Returns null when the cap is exceeded.
+async function readBodyCapped(
+  res: Response,
+  maxBytes: number,
+): Promise<string | null> {
+  const declared = Number(res.headers.get("content-length") ?? 0);
+  if (Number.isFinite(declared) && declared > maxBytes) return null;
+  if (!res.body) {
+    const text = await res.text();
+    return text.length > maxBytes ? null : text;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
+// One feed fetch with retry: HTTP 429 / 5xx and network errors back off
+// exponentially (0.8s, 2s, 5s) and retry instead of failing the feed for
+// the whole hour — Google News in particular rate-limits bursts, and a
+// backed-off retry a few seconds later almost always succeeds. Other
+// 4xx responses are not retried (the feed itself is gone or moved).
+async function fetchFeedWithRetry(
+  feed: FeedDef,
+): Promise<{ feed: FeedDef; items: ParsedItem[] }> {
+  const backoffs = [800, 2000, 5000];
+  let lastError: Error = new Error("feed fetch failed");
+  for (let attempt = 0; attempt <= backoffs.length; attempt++) {
+    try {
+      const res = await fetch(feed.url, {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (compatible; BangladeshTimes/1.0; RSS reader)",
+          Accept: "application/rss+xml, application/xml, text/xml",
+        },
+        signal: AbortSignal.timeout(20000),
+        redirect: "follow",
+      });
+      if (!res.ok) {
+        const retryable = res.status === 429 || res.status >= 500;
+        throw Object.assign(
+          new Error(`${feed.source} feed returned HTTP ${res.status}`),
+          { retryable },
+        );
+      }
+      const xml = await readBodyCapped(res, 8_000_000);
+      if (xml === null) {
+        throw Object.assign(
+          new Error(`${feed.source} feed exceeded the size limit`),
+          { retryable: false },
+        );
+      }
+      return { feed, items: parseFeed(xml) };
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error("feed fetch failed");
+      const retryable =
+        (err as { retryable?: boolean }).retryable !== false;
+      const delay = backoffs[attempt];
+      if (!retryable || delay === undefined) break;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+  throw lastError;
+}
+
+async function doRefresh(ctx: Ctx): Promise<{ added: number; failedFeeds: string[] }> {
+  const db = ctx.db<typeof schema>();
+  const results = await Promise.allSettled(FEEDS.map(fetchFeedWithRetry));
+
+  // Record each feed's outcome so audits can verify which wires are
+  // healthy: last success time, item count, and the latest error.
+  const statusStatements: BatchItem<"sqlite">[] = [];
+  const statusNow = new Date();
+  results.forEach((result, i) => {
+    const feed = FEEDS[i];
+    if (!feed) return;
+    if (result.status === "fulfilled") {
+      statusStatements.push(
+        db
+          .insert(schema.feedStatus)
+          .values({
+            url: feed.url,
+            source: feed.source,
+            lastSuccessAt: statusNow,
+            lastError: null,
+            lastErrorAt: null,
+            lastCount: result.value.items.length,
+          })
+          .onConflictDoUpdate({
+            target: schema.feedStatus.url,
+            set: {
+              source: feed.source,
+              lastSuccessAt: statusNow,
+              lastError: null,
+              lastErrorAt: null,
+              lastCount: result.value.items.length,
+            },
+          }),
+      );
+    } else {
+      const message =
+        result.reason instanceof Error
+          ? result.reason.message.slice(0, 200)
+          : "A feed could not be read";
+      statusStatements.push(
+        db
+          .insert(schema.feedStatus)
+          .values({
+            url: feed.url,
+            source: feed.source,
+            lastSuccessAt: null,
+            lastError: message,
+            lastErrorAt: statusNow,
+            lastCount: 0,
+          })
+          .onConflictDoUpdate({
+            target: schema.feedStatus.url,
+            set: {
+              source: feed.source,
+              lastError: message,
+              lastErrorAt: statusNow,
+            },
+          }),
+      );
+    }
+  });
+  const [firstStatus, ...restStatus] = statusStatements;
+  if (firstStatus) await db.batch([firstStatus, ...restStatus]);
+
+  const failedFeeds: string[] = [];
+  const fresh: (ParsedItem & { feed: FeedDef; section: string })[] = [];
+  const seen = new Set<string>();
+  for (const result of results) {
+    if (result.status === "fulfilled") {
+      const { feed } = result.value;
+      for (const item of result.value.items) {
+        if (seen.has(item.url)) continue;
+        seen.add(item.url);
+        const mapped = item.topic
+          ? feed.categorySections?.[item.topic.toLowerCase()]
+          : undefined;
+        fresh.push({ ...item, feed, section: mapped ?? feed.section });
+      }
+    } else {
+      failedFeeds.push(
+        result.reason instanceof Error
+          ? result.reason.message.slice(0, 120)
+          : "A feed could not be read",
+      );
+    }
+  }
+
+  const existing = await db
+    .select({ url: schema.articles.url })
+    .from(schema.articles);
+  const existingUrls = new Set(existing.map((r) => r.url));
+  const now = new Date();
+  const newCount = fresh.filter((item) => !existingUrls.has(item.url)).length;
+
+  // Upsert every fetched story: new ones are inserted, known ones get their
+  // summary, photo and byline refreshed (publishers correct stories, and a
+  // parser improvement then repairs rows cached by an older build). Section
+  // and source stay with whichever feed claimed the story first.
+  const statements: BatchItem<"sqlite">[] = fresh.map((item) => {
+    const values = {
+      url: item.url,
+      title: item.title.slice(0, 500),
+      description: item.description,
+      source: item.sourceName ?? item.feed.source,
+      section: item.section,
+      language: item.feed.language,
+      author: item.author ? item.author.slice(0, 200) : null,
+      imageUrl: item.imageUrl,
+      topic: item.topic ? item.topic.slice(0, 120) : null,
+      publishedAt: item.publishedAt,
+      fetchedAt: now,
+    };
+    return db
+      .insert(schema.articles)
+      .values(values)
+      .onConflictDoUpdate({
+        target: schema.articles.url,
+        set: {
+          title: values.title,
+          description: values.description,
+          author: values.author,
+          imageUrl: values.imageUrl,
+          topic: values.topic,
+          publishedAt: values.publishedAt,
+          fetchedAt: now,
+        },
+      });
+  });
+
+  // No retention prune: stories stay until the MAX_ARTICLES cap pushes
+  // the oldest out (the cap cleanup below also removes any bookmark,
+  // history and translation rows they leave behind). Stamp the time.
+  statements.push(
+    db
+      .insert(schema.feedState)
+      .values({ id: 1, lastFetchedAt: now })
+      .onConflictDoUpdate({
+        target: schema.feedState.id,
+        set: { lastFetchedAt: now },
+      }),
+  );
+
+  const [first, ...rest] = statements;
+  if (first) await db.batch([first, ...rest]);
+
+  // Cap the cache at the newest MAX_ARTICLES stories, then drop any
+  // bookmark / history rows the cap left pointing at deleted stories.
+  await db.run(
+    sql`DELETE FROM articles WHERE id IN (
+      SELECT id FROM articles ORDER BY published_at DESC LIMIT -1 OFFSET ${MAX_ARTICLES}
+    )`,
+  );
+  await db.run(
+    sql`DELETE FROM bookmarks WHERE article_id NOT IN (SELECT id FROM articles)`,
+  );
+  await db.run(
+    sql`DELETE FROM read_history WHERE article_id NOT IN (SELECT id FROM articles)`,
+  );
+  await db.run(
+    sql`DELETE FROM article_translations WHERE article_id NOT IN (SELECT id FROM articles)`,
+  );
+  await db.run(
+    sql`DELETE FROM article_bodies WHERE article_id NOT IN (SELECT id FROM articles)`,
+  );
+
+  // Re-clean stored summaries too: a row cached by an older parser (or a
+  // feed variant the parse-time strip missed) loses its read-more tail
+  // here, even when the story is no longer in the current feed response.
+  const tailRows = await db
+    .select({
+      id: schema.articles.id,
+      description: schema.articles.description,
+    })
+    .from(schema.articles)
+    .where(
+      or(
+        like(schema.articles.description, "% Details"),
+        like(schema.articles.description, "%Continue reading%"),
+        like(schema.articles.description, "%বিস্তারিত"),
+      ),
+    );
+  const cleanups: BatchItem<"sqlite">[] = [];
+  for (const row of tailRows) {
+    const cleaned = stripFeedTail(row.description);
+    if (cleaned !== row.description) {
+      cleanups.push(
+        db
+          .update(schema.articles)
+          .set({ description: cleaned })
+          .where(eq(schema.articles.id, row.id)),
+      );
+    }
+  }
+  const [firstCleanup, ...restCleanups] = cleanups;
+  if (firstCleanup) await db.batch([firstCleanup, ...restCleanups]);
+
+  // Same repair for Google News cluster descriptions already stored:
+  // rows ingested before the parse fix carry the headline + publisher
+  // name + other stories' headlines as their "summary", and most have
+  // rotated out of the feeds, so re-ingest will never reach them. The
+  // stored source is the item's own <source> name, so the parse rule
+  // (cut at the name; drop what is only the headline) applies as-is.
+  const gnRows = await db
+    .select({
+      id: schema.articles.id,
+      title: schema.articles.title,
+      description: schema.articles.description,
+      source: schema.articles.source,
+    })
+    .from(schema.articles)
+    .where(
+      and(
+        like(schema.articles.url, "https://news.google.com/%"),
+        ne(schema.articles.description, ""),
+      ),
+    );
+  const gnFixes: BatchItem<"sqlite">[] = [];
+  for (const row of gnRows) {
+    const at = row.description.indexOf(row.source);
+    if (at < 0) continue;
+    let cleaned = row.description.slice(0, at).trim();
+    if (cleaned === row.title) cleaned = "";
+    if (cleaned !== row.description) {
+      gnFixes.push(
+        db
+          .update(schema.articles)
+          .set({ description: cleaned })
+          .where(eq(schema.articles.id, row.id)),
+      );
+    }
+  }
+  for (let i = 0; i < gnFixes.length; i += 200) {
+    const chunk = gnFixes.slice(i, i + 200);
+    const [firstChunk, ...restChunk] = chunk;
+    if (firstChunk) await db.batch([firstChunk, ...restChunk]);
+  }
+
+  // Re-ingest pass for rows cached by older parsers: fully decode any
+  // doubly-encoded entities still sitting in stored titles, summaries
+  // and topics, and normalise stored topic lists. Only rows that carry
+  // an entity spelling or a topic are touched, and only when the
+  // cleaned value actually differs.
+  const entityRows = await db
+    .select({
+      id: schema.articles.id,
+      title: schema.articles.title,
+      description: schema.articles.description,
+      topic: schema.articles.topic,
+    })
+    .from(schema.articles)
+    .where(
+      or(
+        like(schema.articles.title, "%&%"),
+        like(schema.articles.description, "%&%"),
+        sql`${schema.articles.topic} IS NOT NULL`,
+      ),
+    );
+  const recleans: BatchItem<"sqlite">[] = [];
+  for (const row of entityRows) {
+    const title = cleanText(row.title).slice(0, 500);
+    const description = stripFeedTail(cleanText(row.description));
+    const topic = normalizeTopic(row.topic ? cleanText(row.topic) : null);
+    if (
+      title !== row.title ||
+      description !== row.description ||
+      topic !== row.topic
+    ) {
+      recleans.push(
+        db
+          .update(schema.articles)
+          .set({ title, description, topic })
+          .where(eq(schema.articles.id, row.id)),
+      );
+    }
+  }
+  for (let i = 0; i < recleans.length; i += 200) {
+    const chunk = recleans.slice(i, i + 200);
+    const [firstChunk, ...restChunk] = chunk;
+    if (firstChunk) await db.batch([firstChunk, ...restChunk]);
+  }
+
+  // Same repair for photos: rows cached before the rendition upgrade
+  // still point at the small BBC / Dhaka Tribune files. Swap each stored
+  // URL for the larger rendition of the same photo, so the whole cache —
+  // not just stories still on the wires — renders sharp.
+  const imageRows = await db
+    .select({ id: schema.articles.id, imageUrl: schema.articles.imageUrl })
+    .from(schema.articles)
+    .where(
+      or(
+        like(schema.articles.imageUrl, "%ichef.bbci.co.uk%"),
+        like(schema.articles.imageUrl, "%ecdn.dhakatribune.net%"),
+      ),
+    );
+  const imageFixes: BatchItem<"sqlite">[] = [];
+  for (const row of imageRows) {
+    if (!row.imageUrl) continue;
+    const upgraded = upgradeImageUrl(row.imageUrl);
+    if (upgraded !== row.imageUrl) {
+      imageFixes.push(
+        db
+          .update(schema.articles)
+          .set({ imageUrl: upgraded })
+          .where(eq(schema.articles.id, row.id)),
+      );
+    }
+  }
+  for (let i = 0; i < imageFixes.length; i += 200) {
+    const chunk = imageFixes.slice(i, i + 200);
+    const [firstChunk, ...restChunk] = chunk;
+    if (firstChunk) await db.batch([firstChunk, ...restChunk]);
+  }
+
+  await preTranslateRecent(ctx);
+
+  return { added: newCount, failedFeeds };
+}
+
+/* ------------------------------ translations ------------------------------ */
+
+const LANGUAGE_NAMES: Record<string, string> = {
+  en: "English",
+  bn: "Bangla (Bengali)",
+  hi: "Hindi",
+  ur: "Urdu",
+  ar: "Arabic",
+  es: "Spanish",
+  fr: "French",
+  de: "German",
+  ru: "Russian",
+  zh: "Simplified Chinese",
+};
+
+// Translates the given stories' headlines, summaries and topic tags
+// into `lang` with the model and caches them in article_translations;
+// returns the fresh entries. Callers pass only stories that actually
+// need translating.
+async function translateAndCache(
+  ctx: Ctx,
+  lang: string,
+  missing: ArticleRow[],
+): Promise<
+  { id: number; title: string; description: string; topic: string | null }[]
+> {
+  if (missing.length === 0) return [];
+  const db = ctx.db<typeof schema>();
+  const target = LANGUAGE_NAMES[lang] ?? "English";
+  const listing = missing
+    .map(
+      (r) =>
+        `[id ${r.id}]\nHeadline: ${r.title}\nSummary: ${r.description || "(none)"}\nTopic: ${r.topic || "(none)"}`,
+    )
+    .join("\n\n");
+  const result = await ctx.inference.complete(
+    `Translate each news headline, summary and topic tag below into ${target}. ` +
+      `Keep the meaning exact and the tone journalistic; keep person, ` +
+      `place, organisation and publication names recognisable (transliterate ` +
+      `them the way ${target} news media normally do). Translate every ` +
+      `item, keeping its id. Where the summary is "(none)", give an empty ` +
+      `summary; where the topic is "(none)", give a null topic.\n\n${listing}`,
+    {
+      schema: z.object({
+        items: z.array(
+          z.object({
+            id: z.number(),
+            title: z.string(),
+            description: z.string(),
+            topic: z.string().nullable(),
+          }),
+        ),
+      }),
+    },
+  );
+  const fresh: {
+    id: number;
+    title: string;
+    description: string;
+    topic: string | null;
+  }[] = [];
+  const inserts: BatchItem<"sqlite">[] = [];
+  for (const item of result.items) {
+    const source = missing.find((r) => r.id === item.id);
+    if (!source || !item.title.trim()) continue;
+    const entry = {
+      id: item.id,
+      title: item.title.trim().slice(0, 500),
+      description: (item.description ?? "").trim().slice(0, 700),
+      topic: item.topic?.trim() ? item.topic.trim().slice(0, 120) : null,
+    };
+    fresh.push(entry);
+    inserts.push(
+      db
+        .insert(schema.articleTranslations)
+        .values({
+          articleId: entry.id,
+          lang,
+          title: entry.title,
+          description: entry.description,
+          topic: entry.topic,
+        })
+        .onConflictDoNothing(),
+    );
+  }
+  const [firstInsert, ...restInserts] = inserts;
+  if (firstInsert) await db.batch([firstInsert, ...restInserts]);
+  return fresh;
+}
+
+// The portal defaults to English and Bangla is its second language, so
+// every refresh pre-translates EVERY cached story that still lacks a
+// translation, both ways — Bangla stories into English, English stories
+// into Bangla — in parallel batches of 24 until none are left. There is
+// no per-refresh cap: full coverage is the goal, so English mode never
+// has to fall back to Bangla text. Other languages still translate on
+// demand via translateArticles. A failed batch is retried once in-run
+// after a short pause (the inference channel rate-limits bursts, and a
+// pause lets later batches through); a batch that still fails is
+// logged and left untranslated, so the next refresh retries it — never
+// silently skipped; a translation problem must still never fail the
+// refresh itself.
+async function preTranslateRecent(ctx: Ctx): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const directions = [
+    ["bn", "en"],
+    ["en", "bn"],
+  ] as const;
+  // Directions alternate pass by pass, so a burst limit in one
+  // direction can never starve the other: every refresh advances both.
+  const exhausted = new Set<string>();
+  // Safety bound only against a pathological loop; each pass moves up
+  // to 96 stories per direction, so this still covers tens of
+  // thousands of stories per refresh.
+  for (let pass = 0; pass < 1000 && exhausted.size < directions.length; pass++) {
+    // Alternate which direction goes first each pass, so a run whose
+    // inference budget runs out mid-way never starves the same
+    // direction twice.
+    const ordered =
+      pass % 2 === 0 ? directions : [directions[1], directions[0]];
+    for (const [from, to] of ordered) {
+      if (exhausted.has(to)) continue;
+      const rows = await db
+        .select()
+        .from(schema.articles)
+        .where(
+          and(
+            eq(schema.articles.language, from),
+            sql`${schema.articles.id} NOT IN (SELECT article_id FROM article_translations WHERE lang = ${to})`,
+          ),
+        )
+        .orderBy(desc(schema.articles.publishedAt))
+        .limit(96);
+      if (rows.length === 0) {
+        exhausted.add(to);
+        continue;
+      }
+      const chunks: ArticleRow[][] = [];
+      for (let i = 0; i < rows.length; i += 24) {
+        chunks.push(rows.slice(i, i + 24));
+      }
+      // A batch can fail because the model's answer overflows (long
+      // summaries, many stories) or because the inference channel
+      // rate-limits bursts. Split a failed batch in half and retry the
+      // halves — recursively — so one oversized batch never costs the
+      // whole direction; a small batch gets one retry after a pause
+      // before the failure is surfaced, logged and deferred.
+      const attempt = async (chunk: ArticleRow[]): Promise<void> => {
+        try {
+          await translateAndCache(ctx, to, chunk);
+        } catch (err) {
+          if (chunk.length > 6) {
+            const mid = Math.ceil(chunk.length / 2);
+            await attempt(chunk.slice(0, mid));
+            await attempt(chunk.slice(mid));
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+          try {
+            await translateAndCache(ctx, to, chunk);
+          } catch {
+            throw err;
+          }
+        }
+      };
+      const results = await Promise.allSettled(chunks.map(attempt));
+      const failed = results.filter((r) => r.status === "rejected");
+      if (failed.length > 0) {
+        for (const f of failed) {
+          console.error(
+            `preTranslate ${from}->${to} batch failed; will retry next refresh:`,
+            f.status === "rejected" ? f.reason : "unknown",
+          );
+        }
+        // Stop this direction for this refresh: the failed stories stay
+        // untranslated and the next refresh picks them up again. The
+        // other direction still gets its passes.
+        exhausted.add(to);
+      }
+    }
+  }
+}
+
+/* ---------------------------- full article text --------------------------- */
+
+// The reader shows the FULL story, not just the wire summary: the first
+// time a story is opened, its publisher page is fetched server-side and
+// the article's own paragraphs are extracted and cached in
+// article_bodies. Nothing is written, summarised or paraphrased by the
+// portal — every paragraph shown is the publisher's own text, taken
+// from the page the story's link points to. A page that cannot be read
+// (paywall, script-only shell, blocked or failed fetch) caches a
+// "failed" row instead, and the reader falls back to the wire summary
+// plus the prominent link to the story at its source. When the reader's
+// language differs from the story's, the extracted body is translated
+// once by the model and cached under that language, like the headline
+// translations — a failed translation is never cached, so the next
+// open retries it.
+
+const BODY_MIN_PARAGRAPHS = 3;
+const BODY_MIN_CHARS = 700;
+const BODY_MAX_PARAGRAPHS = 150;
+const BODY_MAX_CHARS = 60000;
+// A failed fetch is retried at most once per six hours per story, so a
+// publisher outage does not turn every open into a fresh fetch.
+const BODY_FAILURE_RETRY_MS = 6 * 60 * 60 * 1000;
+
+// Strong page-furniture signals: a paragraph carrying one of these is a
+// sign-up box, share prompt or legal footer, not story text.
+const BODY_JUNK = [
+  "sign up for",
+  "sign up to",
+  "subscribe now",
+  "all rights reserved",
+  "we use cookies",
+  "accept all cookies",
+  "download our app",
+  "share this article",
+];
+
+// Splits an HTML-bearing body (some publishers embed the story as
+// <p>-marked HTML inside their structured data) into cleaned
+// paragraphs; a plain-text body splits on its line breaks instead.
+function paragraphsFromBodyText(decoded: string): string[] {
+  const chunks = [...decoded.matchAll(/<p(?:\s[^>]*)?>([\s\S]*?)<\/p>/gi)];
+  if (chunks.length > 0) {
+    return chunks.map((m) => cleanText(m[1] ?? ""));
+  }
+  return decoded
+    .split(/\n+/)
+    .map((s) => cleanText(s))
+    .filter((s) => s.length > 0);
+}
+
+// Many publishers embed the complete story in a JSON-LD block's
+// articleBody field — the cleanest possible source: the publisher's own
+// structured text, with no page furniture around it.
+function bodyFromJsonLd(html: string): string[] | null {
+  for (const m of html.matchAll(
+    /<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi,
+  )) {
+    let data: unknown;
+    try {
+      data = JSON.parse((m[1] ?? "").trim());
+    } catch {
+      continue;
+    }
+    const queue: unknown[] = Array.isArray(data) ? [...data] : [data];
+    while (queue.length > 0) {
+      const node = queue.shift();
+      if (!node || typeof node !== "object") continue;
+      const record = node as Record<string, unknown>;
+      const graph = record["@graph"];
+      if (Array.isArray(graph)) queue.push(...graph);
+      const body = record["articleBody"];
+      if (typeof body === "string" && body.trim().length >= BODY_MIN_CHARS) {
+        const paras = paragraphsFromBodyText(decodeEntities(body)).filter(
+          (p) => p.length >= 30,
+        );
+        if (paras.length >= 2) return paras;
+      }
+    }
+  }
+  return null;
+}
+
+// Extracts the story's paragraphs from a publisher page: the JSON-LD
+// body when the publisher provides one, otherwise the <p> text of the
+// largest <article> block (or of the whole page when there is none),
+// with scripts, styles and comments stripped first. Furniture
+// paragraphs, duplicates and the repeated headline are dropped, and
+// the result is capped so one page cannot flood the cache.
+function extractBodyParagraphs(html: string, title: string): string[] {
+  let raw = bodyFromJsonLd(html);
+  if (!raw) {
+    const work = html
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
+      .replace(/<!--[\s\S]*?-->/g, " ");
+    const blocks = [...work.matchAll(/<article(?:\s[^>]*)?>([\s\S]*?)<\/article>/gi)].map(
+      (m) => m[1] ?? "",
+    );
+    const scope =
+      blocks.length > 0
+        ? (blocks.sort((a, b) => b.length - a.length)[0] ?? work)
+        : work;
+    raw = [...scope.matchAll(/<p(?:\s[^>]*)?>([\s\S]*?)<\/p>/gi)].map((m) =>
+      cleanText(m[1] ?? ""),
+    );
+  }
+  const seen = new Set<string>();
+  const paras: string[] = [];
+  let total = 0;
+  const titleLower = title.trim().toLowerCase();
+  for (const p of raw) {
+    if (p.length < 40) continue;
+    const lower = p.toLowerCase();
+    if (titleLower && lower === titleLower) continue;
+    if (/^(read more|also read|related|advertisement)\b/.test(lower)) continue;
+    if (BODY_JUNK.some((junk) => lower.includes(junk))) continue;
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    paras.push(p);
+    total += p.length;
+    if (paras.length >= BODY_MAX_PARAGRAPHS || total >= BODY_MAX_CHARS) break;
+  }
+  // Publisher pages end the story with a cluster of links to other
+  // stories ("More on this story" headlines): short lines with no
+  // sentence-ending punctuation. A run of two or more such lines at
+  // the very end is page furniture, not story text, and is dropped;
+  // a single short closing line stays — genuine sign-offs and final
+  // quotes can look exactly like that.
+  const headlineLike = (p: string) =>
+    p.length < 80 && !/[.!?।…"')\]]$/.test(p.trim());
+  let end = paras.length;
+  while (end > 0 && headlineLike(paras[end - 1] ?? "")) end--;
+  if (paras.length - end >= 2) paras.length = end;
+  return paras;
+}
+
+// Story URLs come from feed data, which the portal does not control:
+// a compromised or hostile feed could point an item at an internal
+// address (cloud metadata, localhost services) and have the server
+// fetch it. Only public http(s) URLs are fetched — literal private,
+// loopback, link-local and reserved hosts are refused, and the final
+// URL after redirects is checked again so a public page cannot bounce
+// the fetch inside. (Hostname-based checks cannot defeat DNS
+// rebinding on their own; refusing literal internal hosts plus the
+// redirect re-check closes the practical paths.)
+function isFetchableArticleUrl(raw: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (!host) return false;
+  if (host === "localhost" || host.endsWith(".localhost")) return false;
+  if (host === "::1" || host === "[::1]" || host === "0.0.0.0") return false;
+  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const a = Number(ipv4[1]);
+    const b = Number(ipv4[2]);
+    if (a === 0 || a === 10 || a === 127) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && b === 168) return false;
+    if (a === 169 && b === 254) return false;
+    if (a >= 224) return false;
+  }
+  return true;
+}
+
+// Fetches one publisher page and extracts its story paragraphs.
+// Returns null whenever the page cannot be read or what comes back is
+// not clearly the full story (too few paragraphs, or no longer than
+// the wire summary the portal already has) — the caller then caches
+// the failure and the reader shows the summary plus the source link.
+async function fetchPublisherBody(article: ArticleRow): Promise<string[] | null> {
+  if (!isFetchableArticleUrl(article.url)) return null;
+  try {
+    const res = await fetch(article.url, {
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        Accept: "text/html,application/xhtml+xml",
+        "Accept-Language": "en-US,en;q=0.9,bn;q=0.8",
+      },
+      signal: AbortSignal.timeout(20000),
+      redirect: "follow",
+    });
+    if (!res.ok) return null;
+    if (res.url && res.url !== article.url && !isFetchableArticleUrl(res.url)) {
+      return null;
+    }
+    const type = res.headers.get("content-type") ?? "";
+    if (type && !type.includes("html")) return null;
+    const html = await readBodyCapped(res, 4_000_000);
+    if (html === null) return null;
+    if (html.length < 2000) return null;
+    const paras = extractBodyParagraphs(html, article.title);
+    const total = paras.reduce((sum, p) => sum + p.length, 0);
+    if (paras.length < BODY_MIN_PARAGRAPHS || total < BODY_MIN_CHARS) {
+      return null;
+    }
+    if (article.description && total <= article.description.length) {
+      return null;
+    }
+    return paras;
+  } catch {
+    return null;
+  }
+}
+
+type BodyRow = typeof schema.articleBodies.$inferSelect;
+
+async function getBodyRow(
+  ctx: Ctx,
+  articleId: number,
+  lang: string,
+): Promise<BodyRow | null> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.articleBodies)
+    .where(
+      and(
+        eq(schema.articleBodies.articleId, articleId),
+        eq(schema.articleBodies.lang, lang),
+      ),
+    )
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+function parseBodyParagraphs(row: BodyRow): string[] {
+  try {
+    const parsed: unknown = JSON.parse(row.paragraphs);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (p): p is string => typeof p === "string" && p.length > 0,
+    );
+  } catch {
+    return [];
+  }
+}
+
+async function storeBodyRow(
+  ctx: Ctx,
+  articleId: number,
+  lang: string,
+  paragraphs: string[],
+  status: "ok" | "failed",
+): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const values = {
+    articleId,
+    lang,
+    paragraphs: JSON.stringify(paragraphs),
+    status,
+    fetchedAt: new Date(),
+  };
+  await db
+    .insert(schema.articleBodies)
+    .values(values)
+    .onConflictDoUpdate({
+      target: [schema.articleBodies.articleId, schema.articleBodies.lang],
+      set: {
+        paragraphs: values.paragraphs,
+        status: values.status,
+        fetchedAt: values.fetchedAt,
+      },
+    });
+}
+
+// Concurrent opens of the same story share one fetch / translation
+// instead of each starting its own.
+const bodyWorkInFlight = new Map<string, Promise<string[] | null>>();
+
+function dedupeBodyWork(
+  key: string,
+  work: () => Promise<string[] | null>,
+): Promise<string[] | null> {
+  const existing = bodyWorkInFlight.get(key);
+  if (existing) return existing;
+  const promise = work().finally(() => {
+    bodyWorkInFlight.delete(key);
+  });
+  bodyWorkInFlight.set(key, promise);
+  return promise;
+}
+
+// The story's full text in its own language: the cached extraction
+// when there is one, otherwise a fresh fetch of the publisher page
+// (a cached failure is honoured for six hours before one retry).
+async function ensureOriginalBody(
+  ctx: Ctx,
+  article: ArticleRow,
+): Promise<string[] | null> {
+  const row = await getBodyRow(ctx, article.id, article.language);
+  if (row?.status === "ok") {
+    const paras = parseBodyParagraphs(row);
+    if (paras.length > 0) return paras;
+  }
+  if (
+    row?.status === "failed" &&
+    Date.now() - row.fetchedAt.getTime() < BODY_FAILURE_RETRY_MS
+  ) {
+    return null;
+  }
+  return dedupeBodyWork(`body:${article.id}`, async () => {
+    const paras = await fetchPublisherBody(article);
+    await storeBodyRow(
+      ctx,
+      article.id,
+      article.language,
+      paras ?? [],
+      paras ? "ok" : "failed",
+    );
+    return paras;
+  });
+}
+
+// Translates an extracted body into the reader's language, paragraph
+// by paragraph in bounded chunks, and caches it under that language.
+// Returns null when any chunk comes back incomplete — a partial body
+// is never cached or shown as if it were the whole story.
+async function translateBodyAndCache(
+  ctx: Ctx,
+  article: ArticleRow,
+  targetLang: string,
+  paragraphs: string[],
+): Promise<string[] | null> {
+  const target = LANGUAGE_NAMES[targetLang] ?? "English";
+  const chunks: string[][] = [];
+  let current: string[] = [];
+  let size = 0;
+  for (const p of paragraphs) {
+    if (current.length > 0 && size + p.length > 3500) {
+      chunks.push(current);
+      current = [];
+      size = 0;
+    }
+    current.push(p);
+    size += p.length;
+  }
+  if (current.length > 0) chunks.push(current);
+  const translated: string[] = [];
+  for (const chunk of chunks) {
+    const listing = chunk.map((p, i) => `[p ${i}]\n${p}`).join("\n\n");
+    const result = await ctx.inference.complete(
+      `Translate each paragraph of this news article into ${target}. ` +
+        `Keep the meaning exact and the tone journalistic; keep person, ` +
+        `place, organisation and publication names recognisable ` +
+        `(transliterate them the way ${target} news media normally do). ` +
+        `Translate every paragraph, keeping its index, and change ` +
+        `nothing else.\n\n${listing}`,
+      {
+        schema: z.object({
+          items: z.array(
+            z.object({ index: z.number(), text: z.string() }),
+          ),
+        }),
+      },
+    );
+    const byIndex = new Map(
+      result.items.map((it) => [it.index, it.text.trim()]),
+    );
+    for (let i = 0; i < chunk.length; i++) {
+      const text = byIndex.get(i);
+      if (!text) return null;
+      translated.push(text);
+    }
+  }
+  await storeBodyRow(ctx, article.id, targetLang, translated, "ok");
+  return translated;
+}
+
+const articleBodyResponse = z.object({
+  status: z.enum(["ok", "unavailable"]),
+  paragraphs: z.array(z.string()),
+  related: z.array(articleShape),
+});
+
+/* --------------------------------- weather -------------------------------- */
+
+// Current conditions for the two cities the reader cares about, from the
+// Open-Meteo forecast API (no key required). Cached in module state for
+// 15 minutes so the strip costs at most a few fetches per hour per worker.
+const WEATHER_CITIES = [
+  { name: "Dhaka", latitude: 23.8103, longitude: 90.4125 },
+  { name: "Khulna", latitude: 22.8456, longitude: 89.5403 },
+] as const;
+
+const WEATHER_TTL_MS = 15 * 60 * 1000;
+
+type CityWeather = {
+  city: string;
+  temperatureC: number;
+  condition: string;
+  humidity: number;
+  windKph: number;
+  observedAt: string;
+};
+
+let weatherCache: { at: number; cities: CityWeather[] } | null = null;
+
+// WMO weather codes (Open-Meteo `weather_code`) → short reader-facing label.
+function weatherCondition(code: number): string {
+  if (code === 0) return "Clear sky";
+  if (code === 1) return "Mainly clear";
+  if (code === 2) return "Partly cloudy";
+  if (code === 3) return "Overcast";
+  if (code === 45 || code === 48) return "Fog";
+  if (code >= 51 && code <= 57) return "Drizzle";
+  if (code >= 61 && code <= 67) return "Rain";
+  if (code >= 71 && code <= 77) return "Snow";
+  if (code >= 80 && code <= 82) return "Rain showers";
+  if (code === 85 || code === 86) return "Snow showers";
+  if (code >= 95) return "Thunderstorm";
+  return "—";
+}
+
+async function fetchWeather(): Promise<CityWeather[]> {
+  if (weatherCache && Date.now() - weatherCache.at < WEATHER_TTL_MS) {
+    return weatherCache.cities;
+  }
+  const results = await Promise.allSettled(
+    WEATHER_CITIES.map(async (city) => {
+      const url =
+        `https://api.open-meteo.com/v1/forecast?latitude=${city.latitude}` +
+        `&longitude=${city.longitude}` +
+        `&current=temperature_2m,weather_code,relative_humidity_2m,wind_speed_10m` +
+        `&timezone=Asia%2FDhaka`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+      if (!res.ok) throw new Error(`Open-Meteo returned HTTP ${res.status}`);
+      const data = (await res.json()) as {
+        current?: {
+          time?: string;
+          temperature_2m?: number;
+          weather_code?: number;
+          relative_humidity_2m?: number;
+          wind_speed_10m?: number;
+        };
+      };
+      const current = data.current;
+      if (
+        !current ||
+        typeof current.temperature_2m !== "number" ||
+        typeof current.weather_code !== "number"
+      ) {
+        throw new Error("Open-Meteo response was missing current conditions");
+      }
+      const out: CityWeather = {
+        city: city.name,
+        temperatureC: Math.round(current.temperature_2m),
+        condition: weatherCondition(current.weather_code),
+        humidity: Math.round(current.relative_humidity_2m ?? 0),
+        windKph: Math.round(current.wind_speed_10m ?? 0),
+        observedAt: current.time ?? new Date().toISOString(),
+      };
+      return out;
+    }),
+  );
+  const cities = results
+    .filter(
+      (r): r is PromiseFulfilledResult<CityWeather> => r.status === "fulfilled",
+    )
+    .map((r) => r.value);
+  if (cities.length > 0) {
+    weatherCache = { at: Date.now(), cities };
+  }
+  return cities;
+}
+
+/* ------------------------------ prayer times ------------------------------ */
+
+// Today's five daily prayer times for Dhaka and Khulna from the Aladhan API
+// (no key required), computed for the cities' coordinates with method 1
+// (University of Islamic Sciences, Karachi — the convention used across
+// Bangladesh) and school=1 (Hanafi), which is the juristic school followed
+// in Bangladesh: it puts Dhaka Asr at 3:35 PM where the Shafi'i default
+// would read ~2:51 PM. Each city's times are also converted to UTC for
+// readers abroad. Cached in module state per Dhaka calendar day; the
+// strip simply does not render when the service is unreachable.
+const PRAYER_CITIES = [
+  { name: "Dhaka", latitude: 23.8103, longitude: 90.4125 },
+  { name: "Khulna", latitude: 22.8456, longitude: 89.5403 },
+] as const;
+
+type PrayerSet = {
+  fajr: string;
+  dhuhr: string;
+  asr: string;
+  maghrib: string;
+  isha: string;
+};
+
+// Each city carries its times twice: in Dhaka time (Asia/Dhaka, UTC+6 —
+// both cities keep Bangladesh time) and converted to UTC, the
+// international reference, so readers abroad can place them at a glance.
+type CityPrayers = PrayerSet & {
+  city: string;
+  utc: PrayerSet;
+};
+
+// "05:06" in Asia/Dhaka (UTC+6, no daylight saving) → the same instant
+// in UTC, "23:06" the previous day.
+function dhakaToUtc(hhmm: string): string {
+  const [hRaw = "0", mRaw = "0"] = hhmm.split(":");
+  const total = Number(hRaw) * 60 + Number(mRaw) - 6 * 60;
+  if (Number.isNaN(total)) return hhmm;
+  const wrapped = ((total % 1440) + 1440) % 1440;
+  const hh = String(Math.floor(wrapped / 60)).padStart(2, "0");
+  const mm = String(wrapped % 60).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+let prayerCache: { dayKey: string; cities: CityPrayers[]; hijriDate: string | null } | null =
+  null;
+
+function dhakaDayKey(now: Date): string {
+  // en-CA gives YYYY-MM-DD; the API wants DD-MM-YYYY.
+  const ymd = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Dhaka",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+  const [y = "", m = "", d = ""] = ymd.split("-");
+  return `${d}-${m}-${y}`;
+}
+
+async function fetchPrayerTimes(): Promise<{
+  cities: CityPrayers[];
+  hijriDate: string | null;
+}> {
+  const dayKey = dhakaDayKey(new Date());
+  if (prayerCache && prayerCache.dayKey === dayKey) {
+    return { cities: prayerCache.cities, hijriDate: prayerCache.hijriDate };
+  }
+  const results = await Promise.allSettled(
+    PRAYER_CITIES.map(async (city) => {
+      const url =
+        `https://api.aladhan.com/v1/timings/${dayKey}` +
+        `?latitude=${city.latitude}&longitude=${city.longitude}&method=1&school=1`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+      if (!res.ok) throw new Error(`Aladhan returned HTTP ${res.status}`);
+      const data = (await res.json()) as {
+        data?: {
+          timings?: Record<string, string>;
+          date?: {
+            hijri?: {
+              date?: string;
+              day?: string;
+              month?: { en?: string };
+              year?: string;
+            };
+          };
+        };
+      };
+      const t = data.data?.timings;
+      const clean = (v: string | undefined) => (v ?? "").split(" ")[0] ?? "";
+      if (!t || !clean(t.Fajr) || !clean(t.Maghrib)) {
+        throw new Error("Aladhan response was missing prayer timings");
+      }
+      // "24 Jumada al-Akhirah 1448" — day, month name, year (the client
+      // appends "AH"); fall back to the API's DD-MM-YYYY string.
+      const hijri = data.data?.date?.hijri;
+      const hijriLabel =
+        hijri?.day && hijri?.month?.en && hijri?.year
+          ? `${hijri.day} ${hijri.month.en} ${hijri.year}`
+          : (hijri?.date ?? null);
+      const local: PrayerSet = {
+        fajr: clean(t.Fajr),
+        dhuhr: clean(t.Dhuhr),
+        asr: clean(t.Asr),
+        maghrib: clean(t.Maghrib),
+        isha: clean(t.Isha),
+      };
+      const out: CityPrayers & { hijri: string | null } = {
+        city: city.name,
+        ...local,
+        utc: {
+          fajr: dhakaToUtc(local.fajr),
+          dhuhr: dhakaToUtc(local.dhuhr),
+          asr: dhakaToUtc(local.asr),
+          maghrib: dhakaToUtc(local.maghrib),
+          isha: dhakaToUtc(local.isha),
+        },
+        hijri: hijriLabel,
+      };
+      return out;
+    }),
+  );
+  const fulfilled = results
+    .filter(
+      (r): r is PromiseFulfilledResult<CityPrayers & { hijri: string | null }> =>
+        r.status === "fulfilled",
+    )
+    .map((r) => r.value);
+  const cities: CityPrayers[] = fulfilled.map(({ hijri: _hijri, ...rest }) => rest);
+  const hijriDate = fulfilled[0]?.hijri ?? null;
+  if (cities.length > 0) {
+    prayerCache = { dayKey, cities, hijriDate };
+  }
+  return { cities, hijriDate };
+}
+
+/* --------------------------------- markets -------------------------------- */
+
+// The markets ticker: USD/BDT from ExchangeRate-API's free endpoint, the
+// international gold spot price from gold-api.com, and the DSEX broad index
+// read from the Dhaka Stock Exchange's own index page (its level and
+// previous close are server-rendered there). Each figure is independent —
+// a source that fails simply drops out of the ticker. Cached 15 minutes.
+const MARKETS_TTL_MS = 15 * 60 * 1000;
+
+type Markets = {
+  usdBdt: number | null;
+  goldUsdPerOz: number | null;
+  dsexLevel: number | null;
+  dsexChangePct: number | null;
+  asOf: string;
+};
+
+let marketsCache: { at: number; data: Markets } | null = null;
+
+async function fetchUsdBdt(): Promise<number> {
+  const res = await fetch("https://open.er-api.com/v6/latest/USD", {
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error(`ExchangeRate-API returned HTTP ${res.status}`);
+  const data = (await res.json()) as { rates?: { BDT?: number } };
+  const rate = data.rates?.BDT;
+  if (typeof rate !== "number" || rate <= 0) {
+    throw new Error("ExchangeRate-API response was missing the BDT rate");
+  }
+  return rate;
+}
+
+async function fetchGoldUsd(): Promise<number> {
+  const res = await fetch("https://api.gold-api.com/price/XAU", {
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error(`gold-api.com returned HTTP ${res.status}`);
+  const data = (await res.json()) as { price?: number };
+  if (typeof data.price !== "number" || data.price <= 0) {
+    throw new Error("gold-api.com response was missing the gold price");
+  }
+  return data.price;
+}
+
+async function fetchDsex(): Promise<{ level: number; changePct: number | null }> {
+  const res = await fetch("https://www.dse.com.bd/indices/DSEX", {
+    headers: {
+      "User-Agent":
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+      Accept: "text/html",
+    },
+    signal: AbortSignal.timeout(15000),
+    redirect: "follow",
+  });
+  if (!res.ok) throw new Error(`DSE returned HTTP ${res.status}`);
+  const html = await readBodyCapped(res, 2_000_000);
+  if (html === null) throw new Error("DSE page exceeded the size limit");
+  const parseNum = (raw: string) => Number(raw.replace(/,/g, ""));
+  const h1At = html.indexOf(">DSEX</h1>");
+  const levelMatch =
+    h1At >= 0
+      ? html.slice(h1At, h1At + 900).match(/>([\d,]+\.\d+)</)
+      : null;
+  const level = levelMatch?.[1] ? parseNum(levelMatch[1]) : NaN;
+  if (!Number.isFinite(level) || level <= 0) {
+    throw new Error("DSE page did not carry a readable DSEX level");
+  }
+  const prevMatch = html.match(/Prev close<\/div><div[^>]*>([\d,]+\.\d+)</);
+  const prev = prevMatch?.[1] ? parseNum(prevMatch[1]) : NaN;
+  const changePct =
+    Number.isFinite(prev) && prev > 0
+      ? ((level - prev) / prev) * 100
+      : null;
+  return { level, changePct };
+}
+
+async function fetchMarkets(): Promise<Markets> {
+  if (marketsCache && Date.now() - marketsCache.at < MARKETS_TTL_MS) {
+    return marketsCache.data;
+  }
+  const [fx, gold, dse] = await Promise.allSettled([
+    fetchUsdBdt(),
+    fetchGoldUsd(),
+    fetchDsex(),
+  ]);
+  const data: Markets = {
+    usdBdt: fx.status === "fulfilled" ? fx.value : null,
+    goldUsdPerOz: gold.status === "fulfilled" ? gold.value : null,
+    dsexLevel: dse.status === "fulfilled" ? dse.value.level : null,
+    dsexChangePct: dse.status === "fulfilled" ? dse.value.changePct : null,
+    asOf: new Date().toISOString(),
+  };
+  if (data.usdBdt != null || data.goldUsdPerOz != null || data.dsexLevel != null) {
+    marketsCache = { at: Date.now(), data };
+  }
+  return data;
+}
+
+/* ---------------------------- morning briefing ---------------------------- */
+
+// The briefing is dated by the Asia/Dhaka calendar: dateKey (YYYY-MM-DD)
+// keys the once-a-day send log, label ("Friday, 4 December 2026") dates
+// the email itself.
+function dhakaToday(now: Date = new Date()): { key: string; label: string } {
+  const key = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Dhaka",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+  const label = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Dhaka",
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  }).format(now);
+  return { key, label };
+}
+
+// Aladhan times arrive as "05:06" (24-hour); the email shows 12-hour form.
+function to12Hour(hhmm: string): string {
+  const [hRaw = "0", mRaw = "0"] = hhmm.split(":");
+  const h = Number(hRaw);
+  const m = Number(mRaw);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return hhmm;
+  const suffix = h >= 12 ? "PM" : "AM";
+  const hour12 = h % 12 === 0 ? 12 : h % 12;
+  return `${hour12}:${String(m).padStart(2, "0")} ${suffix}`;
+}
+
+function composeBriefingBody(args: {
+  dateLabel: string;
+  stories: ArticleRow[];
+  weather: CityWeather[];
+  prayers: CityPrayers[];
+}): string {
+  const lines: string[] = [
+    "THE MORNING BRIEFING",
+    args.dateLabel,
+    "",
+    "Good morning. Here are the stories leading The Bangladesh Times today.",
+    "",
+  ];
+  args.stories.forEach((story, i) => {
+    lines.push(`${i + 1}. ${story.title} — ${story.source}`);
+    if (story.description) {
+      const summary =
+        story.description.length > 240
+          ? `${story.description.slice(0, 240).trimEnd()}…`
+          : story.description;
+      lines.push(summary);
+    }
+    lines.push(`Read: ${story.url}`);
+    lines.push("");
+  });
+
+  const facts: string[] = [];
+  for (const city of args.weather) {
+    facts.push(
+      `${city.city} ${city.temperatureC}°C, ${city.condition.toLowerCase()}`,
+    );
+  }
+  const dhakaPrayers = args.prayers.find((c) => c.city === "Dhaka");
+  if (dhakaPrayers) {
+    facts.push(
+      `Dhaka prayers — Fajr ${to12Hour(dhakaPrayers.fajr)}, Dhuhr ${to12Hour(dhakaPrayers.dhuhr)}, Asr ${to12Hour(dhakaPrayers.asr)}, Maghrib ${to12Hour(dhakaPrayers.maghrib)}, Isha ${to12Hour(dhakaPrayers.isha)}`,
+    );
+  }
+  if (facts.length > 0) {
+    lines.push("Today at a glance");
+    lines.push(facts.join(" · "));
+    lines.push("");
+  }
+
+  lines.push("—");
+  lines.push(
+    "You are receiving The Morning Briefing because you subscribed to The Bangladesh Times.",
+  );
+  lines.push(
+    "To stop these emails, open The Bangladesh Times and use Unsubscribe in the newsletter box.",
+  );
+  return lines.join("\n");
+}
+
+/* --------------------------------- actions -------------------------------- */
+
+// Concurrent refresh triggers are a real pattern here — the hourly
+// cron, the on-open staleness check, the Live tab's 60-second poll and
+// the reader's refresh button can all land in the same seconds. They
+// share one in-flight refresh instead of each running the full
+// 50-feed fetch + translation pass (and its inference spend) in
+// parallel.
+let refreshInFlight: Promise<{ added: number; failedFeeds: string[] }> | null =
+  null;
+
+function runRefreshOnce(
+  ctx: Ctx,
+): Promise<{ added: number; failedFeeds: string[] }> {
+  if (!refreshInFlight) {
+    refreshInFlight = doRefresh(ctx).finally(() => {
+      refreshInFlight = null;
+    });
+  }
+  return refreshInFlight;
+}
+
+
+export const Actions = {
+  refreshFeed: defineAction({
+    description:
+      "Fetches the latest stories from all publisher RSS feeds into the cache; a no-op when the cache is under 30 minutes old unless forced. Because staleness is judged from the last successful fetch, a missed or failed scheduled run is retried automatically by the next call (the next hourly run, or the on-open check) instead of being lost.",
+    request: z.object({ force: z.boolean().default(false) }),
+    response: z.object({
+      refreshed: z.boolean(),
+      added: z.number(),
+      total: z.number(),
+      lastUpdated: z.string().nullable(),
+      failedFeeds: z.array(z.string()),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const stateRows = await db
+        .select()
+        .from(schema.feedState)
+        .where(eq(schema.feedState.id, 1))
+        .limit(1);
+      const last = stateRows[0]?.lastFetchedAt ?? null;
+      const total = await articleCount(ctx);
+      const stale = !last || Date.now() - last.getTime() > STALE_MS || total === 0;
+
+      if (!args.force && !stale) {
+        return {
+          refreshed: false,
+          added: 0,
+          total,
+          lastUpdated: last ? last.toISOString() : null,
+          failedFeeds: [],
+        };
+      }
+
+      const { added, failedFeeds } = await runRefreshOnce(ctx);
+      ctx.invalidateQueries();
+      return {
+        refreshed: true,
+        added,
+        total: await articleCount(ctx),
+        lastUpdated: await lastUpdatedIso(ctx),
+        failedFeeds,
+      };
+    },
+  }),
+
+  getFeedStatus: defineAction({
+    description:
+      "Reports the story cache's health for audits: how many stories are cached, how many carry an English and a Bangla translation, and each RSS feed's last success time, last item count and most recent error.",
+    request: z.object({}),
+    response: z.object({
+      totalArticles: z.number(),
+      translatedEn: z.number(),
+      translatedBn: z.number(),
+      lastUpdated: z.string().nullable(),
+      feeds: z.array(
+        z.object({
+          source: z.string(),
+          url: z.string(),
+          lastSuccessAt: z.string().nullable(),
+          lastError: z.string().nullable(),
+          lastErrorAt: z.string().nullable(),
+          lastCount: z.number(),
+        }),
+      ),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const totalArticles = await articleCount(ctx);
+      const enRows = await db
+        .select({ n: sql<number>`count(*)` })
+        .from(schema.articleTranslations)
+        .where(eq(schema.articleTranslations.lang, "en"));
+      const bnRows = await db
+        .select({ n: sql<number>`count(*)` })
+        .from(schema.articleTranslations)
+        .where(eq(schema.articleTranslations.lang, "bn"));
+      const statusRows = await db
+        .select()
+        .from(schema.feedStatus)
+        .orderBy(schema.feedStatus.source);
+      return {
+        totalArticles,
+        translatedEn: enRows[0]?.n ?? 0,
+        translatedBn: bnRows[0]?.n ?? 0,
+        lastUpdated: await lastUpdatedIso(ctx),
+        feeds: statusRows.map((r) => ({
+          source: r.source,
+          url: r.url,
+          lastSuccessAt: r.lastSuccessAt
+            ? r.lastSuccessAt.toISOString()
+            : null,
+          lastError: r.lastError,
+          lastErrorAt: r.lastErrorAt ? r.lastErrorAt.toISOString() : null,
+          lastCount: r.lastCount,
+        })),
+      };
+    },
+  }),
+
+  getArticleById: defineAction({
+    description:
+      "Returns one cached story by its id, or null when it has left the cache. Used to open a story from a shared or indexed link (the ?story= URL) when the story is not part of any list currently on the page.",
+    request: z.object({ articleId: z.number().int().positive() }),
+    response: z.object({ article: articleShape.nullable() }),
+    async handler(ctx, args): Promise<{ article: ArticleOut | null }> {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.articles)
+        .where(eq(schema.articles.id, args.articleId))
+        .limit(1);
+      const row = rows[0];
+      if (!row) return { article: null };
+      const bookmarkedIds = await bookmarkedIdSet(ctx);
+      return { article: toArticle(row, bookmarkedIds) };
+    },
+  }),
+
+  getSitemap: defineAction({
+    description:
+      "Generates the portal's XML sitemap on demand from the live story cache: the front page, the live blog, every section and the trust pages — each with hreflang alternates for the ten languages — plus every live story as ?story= URLs carrying Google News sitemap data (publisher, language, publication date, headline). Because it is built from the cache at request time, new stories enter the sitemap as they arrive.",
+    request: z.object({}),
+    response: z.object({
+      xml: z.string(),
+      urlCount: z.number(),
+      articleCount: z.number(),
+      generatedAt: z.string(),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const lastUpdated = await lastUpdatedIso(ctx);
+      const viewLastmod = lastUpdated ?? new Date().toISOString();
+      const rows = await db
+        .select()
+        .from(schema.articles)
+        .orderBy(desc(schema.articles.publishedAt));
+
+      const out: string[] = [];
+      out.push('<?xml version="1.0" encoding="UTF-8"?>');
+      out.push(
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml" xmlns:news="http://www.google.com/schemas/sitemap-news/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">',
+      );
+      for (const view of SITEMAP_VIEWS) {
+        out.push("  <url>");
+        out.push(`    <loc>${xmlEscape(localizedUrl(view.path, "en"))}</loc>`);
+        out.push(hreflangLinks(view.path));
+        out.push(`    <lastmod>${viewLastmod}</lastmod>`);
+        out.push(`    <changefreq>${view.changefreq}</changefreq>`);
+        out.push(`    <priority>${view.priority}</priority>`);
+        out.push("  </url>");
+      }
+      for (const row of rows) {
+        const path = `?story=${row.id}`;
+        const published = row.publishedAt.toISOString();
+        out.push("  <url>");
+        out.push(`    <loc>${xmlEscape(localizedUrl(path, "en"))}</loc>`);
+        out.push(hreflangLinks(path));
+        out.push(`    <lastmod>${published}</lastmod>`);
+        out.push("    <changefreq>never</changefreq>");
+        out.push("    <priority>0.6</priority>");
+        out.push("    <news:news>");
+        out.push("      <news:publication>");
+        out.push(`        <news:name>${xmlEscape(row.source)}</news:name>`);
+        out.push(
+          `        <news:language>${xmlEscape(row.language)}</news:language>`,
+        );
+        out.push("      </news:publication>");
+        out.push(
+          `      <news:publication_date>${published}</news:publication_date>`,
+        );
+        out.push(`      <news:title>${xmlEscape(row.title)}</news:title>`);
+        out.push("    </news:news>");
+        if (row.imageUrl) {
+          out.push("    <image:image>");
+          out.push(
+            `      <image:loc>${xmlEscape(row.imageUrl)}</image:loc>`,
+          );
+          out.push(
+            `      <image:caption>${xmlEscape(row.title)}</image:caption>`,
+          );
+          out.push("    </image:image>");
+        }
+        out.push("  </url>");
+      }
+      out.push("</urlset>");
+      return {
+        xml: out.join("\n"),
+        urlCount: SITEMAP_VIEWS.length + rows.length,
+        articleCount: rows.length,
+        generatedAt: new Date().toISOString(),
+      };
+    },
+  }),
+
+  getRobotsTxt: defineAction({
+    description:
+      "Returns the portal's robots.txt content: every crawler may index the whole portal, the personal Saved and Recently Read views are disallowed, and the sitemap is named. Kept beside getSitemap so the two files can never disagree.",
+    request: z.object({}),
+    response: z.object({ text: z.string() }),
+    async handler(): Promise<{ text: string }> {
+      const text = [
+        "# robots.txt for The Bangladesh Times",
+        "# Every crawler is welcome across the whole portal. The Saved",
+        "# and Recently Read views are personal and carry nothing to",
+        "# index, so their query forms are disallowed.",
+        "User-agent: *",
+        "Allow: /",
+        "Disallow: /?section=saved",
+        "Disallow: /?section=history",
+        "",
+        `Sitemap: ${SITE_ORIGIN}/sitemap.xml`,
+        "",
+      ].join("\n");
+      return { text };
+    },
+  }),
+
+  listArticles: defineAction({
+    description:
+      "Lists cached articles for a section (or the whole front page), newest first, with bookmark flags and the cache's last-updated time. Optional source and topic narrow the list to one publisher or one story topic (the category filter).",
+    request: z.object({
+      section: z.enum(SECTIONS).default("front"),
+      limit: z.number().int().positive().max(120).default(60),
+      source: z.string().trim().min(1).max(120).optional(),
+      topic: z.string().trim().min(1).max(120).optional(),
+    }),
+    response: listResponse,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const bookmarkedIds = await bookmarkedIdSet(ctx);
+      const conditions: SQL[] = [];
+      if (args.section !== "front") {
+        conditions.push(eq(schema.articles.section, args.section));
+      }
+      if (args.source) {
+        conditions.push(sourceMatches(args.source));
+      }
+      if (args.topic) {
+        conditions.push(eq(schema.articles.topic, args.topic));
+      }
+      const rows = await db
+        .select()
+        .from(schema.articles)
+        .where(conditions.length > 0 ? and(...conditions) : undefined)
+        .orderBy(desc(schema.articles.publishedAt))
+        .limit(args.limit);
+      // With a source/topic filter active, `total` is the filtered
+      // set's size — reporting the whole cache count there overstated
+      // every filtered view. Unfiltered, it stays the edition size.
+      let total: number;
+      if (args.source || args.topic) {
+        const countRows = await db
+          .select({ n: sql<number>`count(*)` })
+          .from(schema.articles)
+          .where(and(...conditions));
+        total = countRows[0]?.n ?? 0;
+      } else {
+        total = await articleCount(ctx);
+      }
+      return {
+        articles: rows.map((row) => toArticle(row, bookmarkedIds)),
+        lastUpdated: await lastUpdatedIso(ctx),
+        total,
+      };
+    },
+  }),
+
+  searchArticles: defineAction({
+    description:
+      "Searches cached article headlines and summaries for a reader's query, optionally narrowed to one publisher and/or one story topic (the category filter).",
+    request: z.object({
+      query: z.string().trim().min(2).max(120),
+      limit: z.number().int().positive().max(60).default(40),
+      source: z.string().trim().min(1).max(120).optional(),
+      topic: z.string().trim().min(1).max(120).optional(),
+    }),
+    response: listResponse,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const bookmarkedIds = await bookmarkedIdSet(ctx);
+      const pattern = `%${args.query.replace(/[%_]/g, "")}%`;
+      const textMatch = or(
+        like(schema.articles.title, pattern),
+        like(schema.articles.description, pattern),
+      );
+      const conditions: SQL[] = [];
+      if (textMatch) conditions.push(textMatch);
+      if (args.source) {
+        conditions.push(sourceMatches(args.source));
+      }
+      if (args.topic) {
+        conditions.push(eq(schema.articles.topic, args.topic));
+      }
+      const rows = await db
+        .select()
+        .from(schema.articles)
+        .where(conditions.length > 0 ? and(...conditions) : undefined)
+        .orderBy(desc(schema.articles.publishedAt))
+        .limit(args.limit);
+      // The true match count, not the page size: a search with more
+      // matches than the page holds used to report the page size.
+      const countRows = await db
+        .select({ n: sql<number>`count(*)` })
+        .from(schema.articles)
+        .where(conditions.length > 0 ? and(...conditions) : undefined);
+      return {
+        articles: rows.map((row) => toArticle(row, bookmarkedIds)),
+        lastUpdated: await lastUpdatedIso(ctx),
+        total: countRows[0]?.n ?? 0,
+      };
+    },
+  }),
+
+  toggleBookmark: defineAction({
+    description: "Saves or unsaves one article in the reader's saved list.",
+    request: z.object({ articleId: z.number().int().positive() }),
+    response: z.object({ bookmarked: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const existing = await db
+        .select({ id: schema.bookmarks.id })
+        .from(schema.bookmarks)
+        .where(eq(schema.bookmarks.articleId, args.articleId))
+        .limit(1);
+      if (existing[0]) {
+        await db
+          .delete(schema.bookmarks)
+          .where(eq(schema.bookmarks.articleId, args.articleId));
+        ctx.invalidateQueries();
+        return { bookmarked: false };
+      }
+      const article = await db
+        .select({ id: schema.articles.id })
+        .from(schema.articles)
+        .where(eq(schema.articles.id, args.articleId))
+        .limit(1);
+      if (!article[0]) throw new Error("That story is no longer available.");
+      await db
+        .insert(schema.bookmarks)
+        .values({ articleId: args.articleId })
+        .onConflictDoNothing();
+      ctx.invalidateQueries();
+      return { bookmarked: true };
+    },
+  }),
+
+  recordView: defineAction({
+    description:
+      "Counts one reader opening a story (feeding the Most Read ranking) and records it in the Recently Read history.",
+    request: z.object({ articleId: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      // A story can age out of the cache between the reader seeing it
+      // and this call landing; writing history for a missing article
+      // failed the whole batch (and lost the view count with it). A
+      // view of a story that is gone is simply not recorded.
+      const article = await db
+        .select({ id: schema.articles.id })
+        .from(schema.articles)
+        .where(eq(schema.articles.id, args.articleId))
+        .limit(1);
+      if (!article[0]) return { ok: true };
+      const now = new Date();
+      const statements: BatchItem<"sqlite">[] = [
+        db
+          .update(schema.articles)
+          .set({ views: sql`${schema.articles.views} + 1` })
+          .where(eq(schema.articles.id, args.articleId)),
+        db
+          .insert(schema.readHistory)
+          .values({ articleId: args.articleId, readAt: now })
+          .onConflictDoUpdate({
+            target: schema.readHistory.articleId,
+            set: { readAt: now },
+          }),
+      ];
+      const [first, ...rest] = statements;
+      if (first) await db.batch([first, ...rest]);
+      return { ok: true };
+    },
+  }),
+
+  listRecentlyRead: defineAction({
+    description:
+      "Lists the stories the reader has opened, most recently read first (the Recently Read history).",
+    request: z.object({
+      limit: z.number().int().positive().max(60).default(30),
+    }),
+    response: listResponse,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const bookmarkedIds = await bookmarkedIdSet(ctx);
+      const rows = await db
+        .select({ article: schema.articles })
+        .from(schema.readHistory)
+        .innerJoin(
+          schema.articles,
+          eq(schema.readHistory.articleId, schema.articles.id),
+        )
+        .orderBy(desc(schema.readHistory.readAt))
+        .limit(args.limit);
+      return {
+        articles: rows.map((r) => toArticle(r.article, bookmarkedIds)),
+        lastUpdated: await lastUpdatedIso(ctx),
+        total: rows.length,
+      };
+    },
+  }),
+
+  clearReadHistory: defineAction({
+    description: "Clears the reader's Recently Read history.",
+    request: z.object({}),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await db.delete(schema.readHistory);
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  listTopStories: defineAction({
+    description:
+      "Lists the day's Top 5 digest: the most-read stories published in the last 24 hours, ranked by reads then recency.",
+    request: z.object({
+      limit: z.number().int().positive().max(10).default(5),
+    }),
+    response: listResponse,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const bookmarkedIds = await bookmarkedIdSet(ctx);
+      const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      const rows = await db
+        .select()
+        .from(schema.articles)
+        .where(gte(schema.articles.publishedAt, since))
+        .orderBy(desc(schema.articles.views), desc(schema.articles.publishedAt))
+        .limit(args.limit);
+      return {
+        articles: rows.map((row) => toArticle(row, bookmarkedIds)),
+        lastUpdated: await lastUpdatedIso(ctx),
+        total: rows.length,
+      };
+    },
+  }),
+
+  listTrending: defineAction({
+    description:
+      "Lists the most-read stories of the last 48 hours, ranked by how many times readers opened them (ties broken by recency).",
+    request: z.object({
+      limit: z.number().int().positive().max(20).default(10),
+    }),
+    response: listResponse,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const bookmarkedIds = await bookmarkedIdSet(ctx);
+      const since = new Date(Date.now() - 48 * 60 * 60 * 1000);
+      const rows = await db
+        .select()
+        .from(schema.articles)
+        .where(gte(schema.articles.publishedAt, since))
+        .orderBy(desc(schema.articles.views), desc(schema.articles.publishedAt))
+        .limit(args.limit);
+      return {
+        articles: rows.map((row) => toArticle(row, bookmarkedIds)),
+        lastUpdated: await lastUpdatedIso(ctx),
+        total: rows.length,
+      };
+    },
+  }),
+
+  getWeather: defineAction({
+    description:
+      "Returns current weather for Dhaka and Khulna from Open-Meteo, cached for 15 minutes; an empty list when the service is unreachable.",
+    request: z.object({}),
+    response: z.object({
+      cities: z.array(
+        z.object({
+          city: z.string(),
+          temperatureC: z.number(),
+          condition: z.string(),
+          humidity: z.number(),
+          windKph: z.number(),
+          observedAt: z.string(),
+        }),
+      ),
+    }),
+    async handler() {
+      return { cities: await fetchWeather() };
+    },
+  }),
+
+  getPrayerTimes: defineAction({
+    description:
+      "Returns today's five prayer times (Fajr, Dhuhr, Asr, Maghrib, Isha) for Dhaka and Khulna from the Aladhan API — each city in Dhaka time and converted to UTC — cached per day; an empty list when the service is unreachable.",
+    request: z.object({}),
+    response: z.object({
+      cities: z.array(
+        z.object({
+          city: z.string(),
+          fajr: z.string(),
+          dhuhr: z.string(),
+          asr: z.string(),
+          maghrib: z.string(),
+          isha: z.string(),
+          utc: z.object({
+            fajr: z.string(),
+            dhuhr: z.string(),
+            asr: z.string(),
+            maghrib: z.string(),
+            isha: z.string(),
+          }),
+        }),
+      ),
+      hijriDate: z.string().nullable(),
+    }),
+    async handler() {
+      return await fetchPrayerTimes();
+    },
+  }),
+
+  getMarkets: defineAction({
+    description:
+      "Returns the markets ticker figures — the USD/BDT exchange rate, the international gold price per troy ounce, and the Dhaka Stock Exchange DSEX index level with its change against the previous close — each null when its source is unreachable.",
+    request: z.object({}),
+    response: z.object({
+      usdBdt: z.number().nullable(),
+      goldUsdPerOz: z.number().nullable(),
+      dsexLevel: z.number().nullable(),
+      dsexChangePct: z.number().nullable(),
+      asOf: z.string(),
+    }),
+    async handler() {
+      return await fetchMarkets();
+    },
+  }),
+
+  listPhotos: defineAction({
+    description:
+      "Lists the Photo of the Day gallery: the most-read photo stories of the last 48 hours that carry a picture, ranked by reads then recency.",
+    request: z.object({
+      limit: z.number().int().positive().max(30).default(18),
+    }),
+    response: listResponse,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const bookmarkedIds = await bookmarkedIdSet(ctx);
+      const since = new Date(Date.now() - 48 * 60 * 60 * 1000);
+      const rows = await db
+        .select()
+        .from(schema.articles)
+        .where(
+          and(
+            gte(schema.articles.publishedAt, since),
+            sql`${schema.articles.imageUrl} IS NOT NULL`,
+          ),
+        )
+        .orderBy(desc(schema.articles.views), desc(schema.articles.publishedAt))
+        .limit(args.limit);
+      return {
+        articles: rows.map((row) => toArticle(row, bookmarkedIds)),
+        lastUpdated: await lastUpdatedIso(ctx),
+        total: rows.length,
+      };
+    },
+  }),
+
+  listArticlesByDate: defineAction({
+    description:
+      "Lists the stories published on one Asia/Dhaka calendar date (the Archive). The archive keeps the newest 50,000 cached stories with no fixed day limit, so it reaches back as far as the accumulated cache does.",
+    request: z.object({
+      date: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be YYYY-MM-DD"),
+      limit: z.number().int().positive().max(120).default(80),
+    }),
+    response: listResponse,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const bookmarkedIds = await bookmarkedIdSet(ctx);
+      // Dhaka is UTC+6 year-round (no daylight saving).
+      const start = new Date(`${args.date}T00:00:00+06:00`);
+      if (Number.isNaN(start.getTime())) {
+        throw new Error("That date could not be read.");
+      }
+      // The regex admits impossible dates (2026-02-31), which Date
+      // silently rolls into the next month — the archive then showed a
+      // different day than the reader picked. Round-trip the parsed
+      // instant back to a Dhaka calendar date and refuse a mismatch.
+      const roundTrip = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Dhaka",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(start);
+      if (roundTrip !== args.date) {
+        throw new Error("That date could not be read.");
+      }
+      const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+      const dayWindow = and(
+        gte(schema.articles.publishedAt, start),
+        lt(schema.articles.publishedAt, end),
+      );
+      const rows = await db
+        .select()
+        .from(schema.articles)
+        .where(dayWindow)
+        .orderBy(desc(schema.articles.publishedAt))
+        .limit(args.limit);
+      // The true count for the day, not the page size: the archive's
+      // intro line reads "{count} stories published", and on a busy
+      // day the page cap used to make it understate the day.
+      const countRows = await db
+        .select({ n: sql<number>`count(*)` })
+        .from(schema.articles)
+        .where(dayWindow);
+      return {
+        articles: rows.map((row) => toArticle(row, bookmarkedIds)),
+        lastUpdated: await lastUpdatedIso(ctx),
+        total: countRows[0]?.n ?? rows.length,
+      };
+    },
+  }),
+
+  listLiveUpdates: defineAction({
+    description:
+      "Lists the live blog stream: every story published in the last 12 hours across all wires, newest first, so the page reads as one rolling timeline of updates. The total is the true count of stories inside the 12-hour window, so the client can page ('show older updates') until nothing in the window is hidden.",
+    request: z.object({
+      limit: z.number().int().positive().max(240).default(60),
+    }),
+    response: listResponse,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const bookmarkedIds = await bookmarkedIdSet(ctx);
+      const since = new Date(Date.now() - 12 * 60 * 60 * 1000);
+      const countRows = await db
+        .select({ n: sql<number>`count(*)` })
+        .from(schema.articles)
+        .where(gte(schema.articles.publishedAt, since));
+      const rows = await db
+        .select()
+        .from(schema.articles)
+        .where(gte(schema.articles.publishedAt, since))
+        .orderBy(desc(schema.articles.publishedAt))
+        .limit(args.limit);
+      return {
+        articles: rows.map((row) => toArticle(row, bookmarkedIds)),
+        lastUpdated: await lastUpdatedIso(ctx),
+        total: countRows[0]?.n ?? 0,
+      };
+    },
+  }),
+
+  listFilterOptions: defineAction({
+    description:
+      "Lists the category-filter choices for a section (or the whole edition, or a search result set when a query is given): the publishers present and the most common story topics, each with its story count. Counts reflect the current result set — publisher counts are computed with the topic filter applied, and topic counts with the publisher filter applied, so the numbers always match what the reader would see.",
+    request: z.object({
+      section: z.enum(SECTIONS).default("front"),
+      lang: z
+        .enum(["en", "bn", "hi", "ur", "ar", "es", "fr", "de", "ru", "zh"])
+        .optional(),
+      query: z.string().trim().min(2).max(120).optional(),
+      source: z.string().trim().min(1).max(120).optional(),
+      topic: z.string().trim().min(1).max(120).optional(),
+    }),
+    response: z.object({
+      sources: z.array(z.object({ name: z.string(), count: z.number() })),
+      topics: z.array(
+        z.object({ name: z.string(), label: z.string(), count: z.number() }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      // Base conditions shared by both dimensions: the section (front =
+      // the whole edition) and, for search, the query's text match.
+      const baseConditions: SQL[] = [];
+      if (args.section !== "front") {
+        baseConditions.push(eq(schema.articles.section, args.section));
+      }
+      if (args.query) {
+        const pattern = `%${args.query.replace(/[%_]/g, "")}%`;
+        const textMatch = or(
+          like(schema.articles.title, pattern),
+          like(schema.articles.description, pattern),
+        );
+        if (textMatch) baseConditions.push(textMatch);
+      }
+      // Counts are aggregated in SQL: the cache holds up to 50,000
+      // stories, and the previous implementation loaded every matching
+      // row into memory twice per call just to count sources and
+      // topics by hand.
+      const countsFor = async (
+        column: typeof schema.articles.source | typeof schema.articles.topic,
+        extra: SQL[],
+      ) =>
+        db
+          .select({ name: column, n: sql<number>`count(*)` })
+          .from(schema.articles)
+          .where(
+            [...baseConditions, ...extra].length > 0
+              ? and(...[...baseConditions, ...extra])
+              : undefined,
+          )
+          .groupBy(column);
+      // Each dimension's counts are computed after the OTHER filter is
+      // applied, so the chips and the dropdown describe the result set
+      // the reader is actually looking at.
+      const sourceAgg = await countsFor(
+        schema.articles.source,
+        args.topic ? [eq(schema.articles.topic, args.topic)] : [],
+      );
+      const topicAgg = await countsFor(schema.articles.topic, [
+        ...(args.source ? [sourceMatches(args.source)] : []),
+        sql`${schema.articles.topic} IS NOT NULL`,
+      ]);
+      // Merge casing variants of one publisher ("SAMAKAL" / "Samakal")
+      // into a single filter entry: counts summed, the most common
+      // casing kept as the label. Without this the filter listed the
+      // same paper twice and each entry missed the other's stories.
+      const mergedSources = new Map<
+        string,
+        { name: string; best: number; count: number }
+      >();
+      for (const row of sourceAgg) {
+        if (!row.name) continue;
+        const key = row.name.toLowerCase();
+        const cur = mergedSources.get(key);
+        if (!cur) {
+          mergedSources.set(key, { name: row.name, best: row.n, count: row.n });
+        } else {
+          cur.count += row.n;
+          if (row.n > cur.best) {
+            cur.best = row.n;
+            cur.name = row.name;
+          }
+        }
+      }
+      const sourceCounts = new Map<string, number>(
+        [...mergedSources.values()].map((v) => [v.name, v.count]),
+      );
+      const topicCounts = new Map<string, number>();
+      for (const row of topicAgg) {
+        // Some feeds tag items with internal bookkeeping labels (Al
+        // Jazeera's "Show Types", "internal-open-access-…") — those are
+        // feed plumbing, not reader topics, so they never become filters.
+        if (
+          row.name &&
+          !/^internal-/i.test(row.name) &&
+          row.name.toLowerCase() !== "show types"
+        ) {
+          topicCounts.set(row.name, row.n);
+        }
+      }
+      const byCountThenName = (
+        a: { name: string; count: number },
+        b: { name: string; count: number },
+      ) => b.count - a.count || a.name.localeCompare(b.name);
+      const topicList = [...topicCounts.entries()]
+        .map(([name, count]) => ({ name, count }))
+        .filter((t) => t.count >= 2)
+        .sort(byCountThenName)
+        .slice(0, 12);
+      // When the reader's language is known, label each topic with its
+      // cached translation (from any story carrying that topic) so the
+      // filter reads in the chosen language too; the filter value stays
+      // the original topic string.
+      const labels = new Map<string, string>();
+      if (args.lang && topicList.length > 0) {
+        const txRows = await db
+          .select({
+            original: schema.articles.topic,
+            translated: schema.articleTranslations.topic,
+          })
+          .from(schema.articleTranslations)
+          .innerJoin(
+            schema.articles,
+            eq(schema.articleTranslations.articleId, schema.articles.id),
+          )
+          .where(
+            and(
+              eq(schema.articleTranslations.lang, args.lang),
+              inArray(
+                schema.articles.topic,
+                topicList.map((t) => t.name),
+              ),
+            ),
+          );
+        for (const r of txRows) {
+          if (r.original && r.translated && !labels.has(r.original)) {
+            labels.set(r.original, r.translated);
+          }
+        }
+        // Topics no translated story carries yet: translate one carrier
+        // story per topic on demand (cached like every translation, so
+        // this costs once per topic) rather than letting the filter
+        // fall back to the original-language label.
+        const unlabeled = topicList.filter((t) => !labels.has(t.name));
+        if (unlabeled.length > 0 && args.lang) {
+          try {
+            const carriers: ArticleRow[] = [];
+            for (const t of unlabeled) {
+              const carrier = await db
+                .select()
+                .from(schema.articles)
+                .where(eq(schema.articles.topic, t.name))
+                .limit(1);
+              if (carrier[0]) carriers.push(carrier[0]);
+            }
+            if (carriers.length > 0) {
+              const fresh = await translateAndCache(ctx, args.lang, carriers);
+              const freshById = new Map(fresh.map((f) => [f.id, f]));
+              for (const c of carriers) {
+                const entry = freshById.get(c.id);
+                if (c.topic && entry?.topic) labels.set(c.topic, entry.topic);
+              }
+            }
+          } catch (err) {
+            console.error(
+              "listFilterOptions topic label translation failed:",
+              err,
+            );
+          }
+        }
+      }
+      return {
+        sources: [...sourceCounts.entries()]
+          .map(([name, count]) => ({ name, count }))
+          .sort(byCountThenName),
+        topics: topicList
+          .map((t) => ({
+            name: t.name,
+            label: labels.get(t.name) ?? t.name,
+            count: t.count,
+          }))
+          // Never print a Bangla-script label outside the Bangla
+          // edition: a topic whose label is still untranslated stays
+          // out of the filter until a translation lands.
+          .filter(
+            (t) =>
+              !args.lang ||
+              args.lang === "bn" ||
+              !/[\u0980-\u09FF]/.test(t.label),
+          ),
+      };
+    },
+  }),
+
+  getNewsletterStatus: defineAction({
+    description:
+      "Reports the newsletter's state for the signup box: how many readers are subscribed and when the last Morning Briefing email went out (and to how many).",
+    request: z.object({}),
+    response: z.object({
+      subscriberCount: z.number(),
+      lastBriefingAt: z.string().nullable(),
+      lastBriefingRecipients: z.number(),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const countRows = await db
+        .select({ n: sql<number>`count(*)` })
+        .from(schema.newsletterSubscribers);
+      const sends = await db
+        .select()
+        .from(schema.briefingSends)
+        .orderBy(desc(schema.briefingSends.sentAt))
+        .limit(1);
+      const last = sends[0];
+      return {
+        subscriberCount: countRows[0]?.n ?? 0,
+        lastBriefingAt: last ? last.sentAt.toISOString() : null,
+        lastBriefingRecipients: last ? last.recipients : 0,
+      };
+    },
+  }),
+
+  sendMorningBriefing: defineAction({
+    description:
+      "Emails The Morning Briefing — the day's most-read stories — to every newsletter subscriber through the connected Gmail account (free; no email provider). Runs on the daily 7:00 AM Asia/Dhaka schedule and can also be triggered from the signup box. A no-op when today's briefing already went out or when nobody is subscribed.",
+    request: z.object({}),
+    response: z.object({
+      status: z.enum(["sent", "already_sent", "no_subscribers"]),
+      recipients: z.number(),
+      stories: z.number(),
+      dateKey: z.string(),
+    }),
+    privileged: [privileged.sendBriefingEmail],
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const { key: dateKey, label: dateLabel } = dhakaToday();
+
+      const already = await db
+        .select()
+        .from(schema.briefingSends)
+        .where(eq(schema.briefingSends.dateKey, dateKey))
+        .limit(1);
+      if (already[0] && already[0].recipients > 0) {
+        return {
+          status: "already_sent" as const,
+          recipients: already[0].recipients,
+          stories: 0,
+          dateKey,
+        };
+      }
+      if (already[0]) {
+        // A row with zero recipients is a claim left by a send that
+        // started but never finished recording (see the claim step
+        // below). A fresh claim means another send is in flight right
+        // now — report it as today's send rather than doubling it. A
+        // stale claim (15+ minutes) belongs to a send that died
+        // mid-flight; clear it so today can still go out.
+        const claimAge = Date.now() - already[0].sentAt.getTime();
+        if (claimAge < 15 * 60 * 1000) {
+          return {
+            status: "already_sent" as const,
+            recipients: 0,
+            stories: 0,
+            dateKey,
+          };
+        }
+        await db
+          .delete(schema.briefingSends)
+          .where(eq(schema.briefingSends.dateKey, dateKey));
+      }
+
+      const subscriberRows = await db
+        .select({ email: schema.newsletterSubscribers.email })
+        .from(schema.newsletterSubscribers)
+        .orderBy(schema.newsletterSubscribers.id);
+      const recipients = subscriberRows.map((r) => r.email);
+      if (recipients.length === 0) {
+        return {
+          status: "no_subscribers" as const,
+          recipients: 0,
+          stories: 0,
+          dateKey,
+        };
+      }
+
+      // The briefing's stories: the most-read of the last 24 hours (the
+      // Today's Top 5 ranking), topped up with the newest stories when
+      // the day has been quiet so the email is never thin.
+      const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      const top = await db
+        .select()
+        .from(schema.articles)
+        .where(gte(schema.articles.publishedAt, since))
+        .orderBy(desc(schema.articles.views), desc(schema.articles.publishedAt))
+        .limit(8);
+      let stories = top;
+      if (stories.length < 5) {
+        const seenIds = new Set(stories.map((s) => s.id));
+        const newest = await db
+          .select()
+          .from(schema.articles)
+          .orderBy(desc(schema.articles.publishedAt))
+          .limit(12);
+        stories = [
+          ...stories,
+          ...newest.filter((s) => !seenIds.has(s.id)),
+        ].slice(0, 8);
+      }
+      if (stories.length === 0) {
+        throw new Error(
+          "There are no stories in the cache to send yet — refresh the feed first.",
+        );
+      }
+
+      const [weather, prayers] = await Promise.all([
+        fetchWeather().catch(() => [] as CityWeather[]),
+        fetchPrayerTimes().catch(
+          () => ({ cities: [] as CityPrayers[], hijriDate: null }),
+        ),
+      ]);
+      const body = composeBriefingBody({
+        dateLabel,
+        stories,
+        weather,
+        prayers: prayers.cities,
+      });
+
+      // Claim the day BEFORE sending: the sends-log row goes in first
+      // (recipients 0 = "in flight"), atomically — if this insert
+      // loses a race with a concurrent call (the cron and the signup
+      // box's send-now landing together), that call owns today and
+      // this one stands down, so no subscriber ever gets two copies.
+      const claimed = await db
+        .insert(schema.briefingSends)
+        .values({ dateKey, recipients: 0, sentAt: new Date() })
+        .onConflictDoNothing()
+        .returning({ id: schema.briefingSends.id });
+      if (claimed.length === 0) {
+        const winner = await db
+          .select()
+          .from(schema.briefingSends)
+          .where(eq(schema.briefingSends.dateKey, dateKey))
+          .limit(1);
+        return {
+          status: "already_sent" as const,
+          recipients: winner[0]?.recipients ?? 0,
+          stories: 0,
+          dateKey,
+        };
+      }
+
+      // The mail handler accepts at most 500 recipients per send, so
+      // a list larger than that goes out in chunks — previously the
+      // whole list went in one call, and past 500 subscribers the
+      // briefing would simply have failed every day.
+      let sentTotal = 0;
+      let sendError: string | null = null;
+      for (let i = 0; i < recipients.length; i += 500) {
+        const chunk = recipients.slice(i, i + 500);
+        const result = await ctx.executePrivileged(
+          privileged.sendBriefingEmail,
+          {
+            recipients: chunk,
+            subject: `The Morning Briefing — ${dateLabel}`,
+            body,
+          },
+        );
+        if (!result.ok) {
+          sendError =
+            result.error ??
+            "The briefing email could not be sent. Please try again later.";
+          break;
+        }
+        sentTotal += result.sentCount;
+      }
+      if (sendError !== null) {
+        if (sentTotal > 0) {
+          // Some subscribers already have today's briefing: record
+          // the partial send so a retry can never mail them twice,
+          // and report what actually went out.
+          await db
+            .update(schema.briefingSends)
+            .set({ recipients: sentTotal, sentAt: new Date() })
+            .where(eq(schema.briefingSends.dateKey, dateKey));
+          ctx.invalidateQueries();
+          return {
+            status: "sent" as const,
+            recipients: sentTotal,
+            stories: stories.length,
+            dateKey,
+          };
+        }
+        // Nothing went out: release the claim so a later call (or
+        // tomorrow's run) can try again.
+        await db
+          .delete(schema.briefingSends)
+          .where(eq(schema.briefingSends.dateKey, dateKey));
+        throw new Error(sendError);
+      }
+      await db
+        .update(schema.briefingSends)
+        .set({ recipients: sentTotal, sentAt: new Date() })
+        .where(eq(schema.briefingSends.dateKey, dateKey));
+      ctx.invalidateQueries();
+      return {
+        status: "sent" as const,
+        recipients: sentTotal,
+        stories: stories.length,
+        dateKey,
+      };
+    },
+  }),
+
+  subscribeNewsletter: defineAction({
+    description:
+      "Adds a reader's email to the newsletter list; reports whether the address was already on it.",
+    request: z.object({
+      email: z
+        .string()
+        .trim()
+        .min(3, "Please enter your email address.")
+        .max(254)
+        .email("Please enter a valid email address."),
+    }),
+    response: z.object({
+      ok: z.literal(true),
+      alreadySubscribed: z.boolean(),
+    }),
+    async handler(
+      ctx,
+      args,
+    ): Promise<{ ok: true; alreadySubscribed: boolean }> {
+      const db = ctx.db<typeof schema>();
+      const email = args.email.toLowerCase();
+      const existing = await db
+        .select({ id: schema.newsletterSubscribers.id })
+        .from(schema.newsletterSubscribers)
+        .where(eq(schema.newsletterSubscribers.email, email))
+        .limit(1);
+      if (existing[0]) return { ok: true, alreadySubscribed: true };
+      await db
+        .insert(schema.newsletterSubscribers)
+        .values({ email })
+        .onConflictDoNothing();
+      return { ok: true, alreadySubscribed: false };
+    },
+  }),
+
+  unsubscribeNewsletter: defineAction({
+    description: "Removes a reader's email from the newsletter list.",
+    request: z.object({
+      email: z
+        .string()
+        .trim()
+        .min(3, "Please enter your email address.")
+        .max(254)
+        .email("Please enter a valid email address."),
+    }),
+    response: z.object({ ok: z.literal(true), removed: z.boolean() }),
+    async handler(ctx, args): Promise<{ ok: true; removed: boolean }> {
+      const db = ctx.db<typeof schema>();
+      const email = args.email.toLowerCase();
+      const existing = await db
+        .select({ id: schema.newsletterSubscribers.id })
+        .from(schema.newsletterSubscribers)
+        .where(eq(schema.newsletterSubscribers.email, email))
+        .limit(1);
+      if (!existing[0]) return { ok: true, removed: false };
+      await db
+        .delete(schema.newsletterSubscribers)
+        .where(eq(schema.newsletterSubscribers.email, email));
+      return { ok: true, removed: true };
+    },
+  }),
+
+  translateArticles: defineAction({
+    description:
+      "Returns headline and summary translations for a batch of stories in one interface language, for readers who switched the portal's language. Translations are produced once by the model and cached in article_translations, so repeat reads are free; stories already in the requested language come back untranslated and are simply absent from the result.",
+    request: z.object({
+      lang: z.enum(["en", "bn", "hi", "ur", "ar", "es", "fr", "de", "ru", "zh"]),
+      ids: z.array(z.number().int().positive()).min(1).max(40),
+    }),
+    response: z.object({
+      translations: z.array(
+        z.object({
+          id: z.number(),
+          title: z.string(),
+          description: z.string(),
+          topic: z.string().nullable(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const ids = [...new Set(args.ids)];
+      const rows = await db
+        .select()
+        .from(schema.articles)
+        .where(inArray(schema.articles.id, ids));
+      const wanted = rows.filter((r) => r.language !== args.lang);
+      if (wanted.length === 0) return { translations: [] };
+
+      const cached = await db
+        .select()
+        .from(schema.articleTranslations)
+        .where(
+          and(
+            inArray(
+              schema.articleTranslations.articleId,
+              wanted.map((r) => r.id),
+            ),
+            eq(schema.articleTranslations.lang, args.lang),
+          ),
+        );
+      const byId = new Map(
+        cached.map((c) => [
+          c.articleId,
+          {
+            id: c.articleId,
+            title: c.title,
+            description: c.description,
+            topic: c.topic,
+          },
+        ]),
+      );
+      const missing = wanted.filter((r) => !byId.has(r.id));
+      if (missing.length === 0) {
+        return { translations: [...byId.values()] };
+      }
+
+      const fresh = await translateAndCache(ctx, args.lang, missing);
+      return { translations: [...byId.values(), ...fresh] };
+    },
+  }),
+
+  getArticleBody: defineAction({
+    description:
+      "Returns the full text of one story for the reader view: the article's own paragraphs fetched from the publisher's page (cached after the first fetch, and translated into the reader's language on demand), or status \"unavailable\" when the page cannot be read — the reader then shows the wire summary plus the link to the story at its source. Also returns related stories: more from the same publisher first, then the same topic, then the same section.",
+    request: z.object({
+      articleId: z.number().int().positive(),
+      lang: z.enum(["en", "bn", "hi", "ur", "ar", "es", "fr", "de", "ru", "zh"]),
+    }),
+    response: articleBodyResponse,
+    async handler(
+      ctx,
+      args,
+    ): Promise<z.infer<typeof articleBodyResponse>> {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.articles)
+        .where(eq(schema.articles.id, args.articleId))
+        .limit(1);
+      const article = rows[0];
+      if (!article) throw new Error("That story is no longer available.");
+
+      // Related coverage from the cache itself: the same publisher
+      // first, then the same topic, then the same section — newest
+      // first, never the story itself.
+      const bookmarkedIds = await bookmarkedIdSet(ctx);
+      const related: ArticleRow[] = [];
+      const relatedSeen = new Set<number>([article.id]);
+      const addRelated = (pool: ArticleRow[]) => {
+        for (const row of pool) {
+          if (related.length >= 4) return;
+          if (relatedSeen.has(row.id)) continue;
+          relatedSeen.add(row.id);
+          related.push(row);
+        }
+      };
+      addRelated(
+        await db
+          .select()
+          .from(schema.articles)
+          .where(
+            and(
+              ne(schema.articles.id, article.id),
+              eq(schema.articles.source, article.source),
+            ),
+          )
+          .orderBy(desc(schema.articles.publishedAt))
+          .limit(4),
+      );
+      if (related.length < 4 && article.topic) {
+        addRelated(
+          await db
+            .select()
+            .from(schema.articles)
+            .where(
+              and(
+                ne(schema.articles.id, article.id),
+                eq(schema.articles.topic, article.topic),
+              ),
+            )
+            .orderBy(desc(schema.articles.publishedAt))
+            .limit(4),
+        );
+      }
+      if (related.length < 4) {
+        addRelated(
+          await db
+            .select()
+            .from(schema.articles)
+            .where(
+              and(
+                ne(schema.articles.id, article.id),
+                eq(schema.articles.section, article.section),
+              ),
+            )
+            .orderBy(desc(schema.articles.publishedAt))
+            .limit(4),
+        );
+      }
+
+      let paragraphs: string[] | null = null;
+      if (args.lang === article.language) {
+        paragraphs = await ensureOriginalBody(ctx, article);
+      } else {
+        const cached = await getBodyRow(ctx, article.id, args.lang);
+        if (cached?.status === "ok") {
+          const paras = parseBodyParagraphs(cached);
+          if (paras.length > 0) paragraphs = paras;
+        }
+        // A translation that failed recently is not retried on every
+        // open: the failure is cached like a failed page fetch and
+        // honoured for the same six hours, so one untranslatable story
+        // cannot bill a full body translation to every reader who
+        // opens it.
+        const recentFailure =
+          cached?.status === "failed" &&
+          Date.now() - cached.fetchedAt.getTime() < BODY_FAILURE_RETRY_MS;
+        if (!paragraphs && !recentFailure) {
+          const original = await ensureOriginalBody(ctx, article);
+          if (original) {
+            try {
+              paragraphs = await dedupeBodyWork(
+                `body:${article.id}:${args.lang}`,
+                () => translateBodyAndCache(ctx, article, args.lang, original),
+              );
+            } catch {
+              paragraphs = null;
+            }
+            if (!paragraphs) {
+              await storeBodyRow(ctx, article.id, args.lang, [], "failed");
+            }
+          }
+        }
+      }
+
+      return {
+        status: paragraphs && paragraphs.length > 0 ? "ok" : "unavailable",
+        paragraphs: paragraphs ?? [],
+        related: related.map((row) => toArticle(row, bookmarkedIds)),
+      };
+    },
+  }),
+
+  listBookmarks: defineAction({
+    description: "Lists the reader's saved articles, most recently saved first.",
+    request: z.object({}),
+    response: listResponse,
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select({ article: schema.articles })
+        .from(schema.bookmarks)
+        .innerJoin(schema.articles, eq(schema.bookmarks.articleId, schema.articles.id))
+        .orderBy(desc(schema.bookmarks.createdAt));
+      const ids = new Set(rows.map((r) => r.article.id));
+      return {
+        articles: rows.map((r) => toArticle(r.article, ids)),
+        lastUpdated: await lastUpdatedIso(ctx),
+        total: rows.length,
+      };
+    },
+  }),
+
+  submitContactMessage: defineAction({
+    description:
+      "Stores a message sent through the Contact page form (name, email, subject, message) so the portal's team can read it and reply to the sender's address.",
+    request: z.object({
+      name: z
+        .string()
+        .trim()
+        .min(1, "Please enter your name.")
+        .max(120, "Please keep your name under 120 characters."),
+      email: z
+        .string()
+        .trim()
+        .min(3, "Please enter your email address.")
+        .max(254)
+        .email("Please enter a valid email address."),
+      subject: z
+        .string()
+        .trim()
+        .min(1, "Please enter a subject.")
+        .max(200, "Please keep the subject under 200 characters."),
+      message: z
+        .string()
+        .trim()
+        .min(10, "Please write a message of at least 10 characters.")
+        .max(5000, "Please keep your message under 5,000 characters."),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      // The form is public and unauthenticated: without a throttle a
+      // single script could grow the messages table without bound.
+      // A burst past any plausible human rate is refused; the team's
+      // real messages are unaffected.
+      const recent = await db
+        .select({ n: sql<number>`count(*)` })
+        .from(schema.contactMessages)
+        .where(
+          gte(
+            schema.contactMessages.createdAt,
+            new Date(Date.now() - 10 * 60 * 1000),
+          ),
+        );
+      if ((recent[0]?.n ?? 0) >= 30) {
+        throw new Error(
+          "Too many messages have arrived in the last few minutes — please try again shortly.",
+        );
+      }
+      await db.insert(schema.contactMessages).values({
+        name: args.name,
+        email: args.email.toLowerCase(),
+        subject: args.subject,
+        message: args.message,
+      });
+      return { ok: true };
+    },
+  }),
+} satisfies ActionsModule;
