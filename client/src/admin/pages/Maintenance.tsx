@@ -19,6 +19,44 @@ import { api } from "../../api";
 
 type SettingsMap = Record<string, string | boolean | number | null>;
 
+type SiteMode = "normal" | "maintenance" | "under_attack" | "freeze";
+
+const SITE_MODES: {
+  mode: SiteMode;
+  label: string;
+  tagline: string;
+  detail: string;
+}[] = [
+  {
+    mode: "normal",
+    label: "Normal",
+    tagline: "Everything live",
+    detail:
+      "News, refresh, comments, reactions, newsletter and contact all work as usual.",
+  },
+  {
+    mode: "maintenance",
+    label: "Maintenance Mode",
+    tagline: "Only the admin works",
+    detail:
+      "Every public page shows only a big red maintenance notice — no news at all. The admin panel keeps working.",
+  },
+  {
+    mode: "under_attack",
+    label: "Under Attack Mode",
+    tagline: "News readable, max protection",
+    detail:
+      "News stays readable, but no new feeds are fetched, and comments + contact messages need the site's own robot check. A small red notice shows on the public site.",
+  },
+  {
+    mode: "freeze",
+    label: "Freeze Mode",
+    tagline: "Site paused",
+    detail:
+      "All activity stops: no new news, no comments, reactions or newsletter signups. The cached news stays visible, frozen, under a red paused notice. The admin panel keeps working.",
+  },
+];
+
 interface AuditLogRow {
   id: string | number;
   action: string;
@@ -52,6 +90,10 @@ interface AdminApi {
     token: string;
     enabled: boolean;
   }): Promise<{ ok: boolean; maintenanceMode?: boolean }>;
+  adminSetSiteMode(args: {
+    token: string;
+    mode: SiteMode;
+  }): Promise<{ ok: boolean; siteMode?: SiteMode; maintenanceMode?: boolean }>;
   adminAuditLogs(args: {
     token: string;
     search?: string;
@@ -62,8 +104,6 @@ interface AdminApi {
 
 const adminApi = api as unknown as AdminApi;
 
-const btnPrimary =
-  "rounded-lg bg-[#095220] px-4 py-2 text-sm font-bold text-white hover:bg-[#0a6b2a] disabled:opacity-50";
 const btnGhost =
   "rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs font-semibold text-[var(--text)] hover:bg-[var(--space-surface-alt)] disabled:opacity-50";
 const btnDanger =
@@ -105,6 +145,19 @@ function readMaintenanceMode(settings: SettingsMap): boolean {
   return false;
 }
 
+function readSiteMode(settings: SettingsMap): SiteMode {
+  const raw = settings["site_mode"] ?? settings["siteMode"];
+  if (
+    raw === "normal" ||
+    raw === "maintenance" ||
+    raw === "under_attack" ||
+    raw === "freeze"
+  ) {
+    return raw;
+  }
+  return readMaintenanceMode(settings) ? "maintenance" : "normal";
+}
+
 function fmtUptime(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined || Number.isNaN(seconds))
     return "—";
@@ -118,8 +171,8 @@ function fmtUptime(seconds: number | null | undefined): string {
 
 export default function MaintenancePage({ token: tokenProp }: { token?: string }) {
   const token = getToken(tokenProp);
-  const [maintenanceOn, setMaintenanceOn] = useState<boolean | null>(null);
-  const [confirmEnable, setConfirmEnable] = useState(false);
+  const [siteMode, setSiteMode] = useState<SiteMode | null>(null);
+  const [confirmMode, setConfirmMode] = useState<SiteMode | null>(null);
   const [toggling, setToggling] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -138,7 +191,7 @@ export default function MaintenancePage({ token: tokenProp }: { token?: string }
     setError(null);
     try {
       const res = await adminApi.adminGetSettings({ token });
-      setMaintenanceOn(readMaintenanceMode(res.settings ?? {}));
+      setSiteMode(readSiteMode(res.settings ?? {}));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load settings.");
     } finally {
@@ -167,11 +220,12 @@ export default function MaintenancePage({ token: tokenProp }: { token?: string }
     try {
       const res = await adminApi.adminAuditLogs({
         token,
-        search: "maintenance",
+        search: "site_mode",
         page: 1,
       });
       const rows = (res.logs ?? []).filter((row) =>
-        row.action.toLowerCase().includes("maintenance"),
+        row.action.toLowerCase().includes("maintenance") ||
+        row.action.toLowerCase().includes("site_mode"),
       );
       setToggleLog(rows);
     } catch (e) {
@@ -189,42 +243,49 @@ export default function MaintenancePage({ token: tokenProp }: { token?: string }
     void loadToggleLog();
   }, [loadSettings, loadHealth, loadToggleLog]);
 
-  async function applyToggle(enabled: boolean) {
+  async function applyMode(mode: SiteMode) {
     setToggling(true);
     setError(null);
     setNotice(null);
     try {
-      const res = await adminApi.adminSetMaintenance({ token, enabled });
-      const next =
-        typeof res.maintenanceMode === "boolean"
-          ? res.maintenanceMode
-          : enabled;
-      setMaintenanceOn(next);
-      setConfirmEnable(false);
+      const res = await adminApi.adminSetSiteMode({ token, mode });
+      const next = res.siteMode ?? mode;
+      setSiteMode(next);
+      setConfirmMode(null);
       setNotice(
-        next
-          ? "Maintenance mode is ON — the public front page now shows the maintenance notice."
-          : "Maintenance mode is OFF — the public front page is live again.",
+        next === "normal"
+          ? "Normal mode — the public site is fully live again."
+          : next === "maintenance"
+            ? "Maintenance mode is ON — the public site shows only the red maintenance notice. The admin panel keeps working."
+            : next === "under_attack"
+              ? "Under Attack Mode is ON — news stays readable, no new feeds are fetched, and comments/messages need the robot check."
+              : "Freeze Mode is ON — the site is paused: no new news, comments, reactions or signups. Cached news stays visible, frozen.",
       );
       await loadToggleLog();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update maintenance mode.");
+      setError(err instanceof Error ? err.message : "Failed to change site mode.");
     } finally {
       setToggling(false);
     }
   }
 
-  function handleToggleClick() {
-    if (maintenanceOn === null || toggling) return;
-    if (!maintenanceOn) {
-      // Turning it ON hides the public site: require explicit confirmation.
-      setConfirmEnable(true);
-      setNotice(null);
-      setError(null);
+  function handleModeClick(mode: SiteMode) {
+    if (siteMode === null || toggling || mode === siteMode) return;
+    // Any non-normal mode hides or limits the public site: require
+    // explicit confirmation. Returning to Normal applies at once.
+    if (mode === "normal") {
+      void applyMode(mode);
       return;
     }
-    void applyToggle(false);
+    setConfirmMode(mode);
+    setNotice(null);
+    setError(null);
   }
+
+  const currentLabel =
+    siteMode === null
+      ? null
+      : SITE_MODES.find((m) => m.mode === siteMode)?.label ?? siteMode;
 
   const healthOk =
     health?.status === undefined
@@ -235,9 +296,9 @@ export default function MaintenancePage({ token: tokenProp }: { token?: string }
     <div className="space-y-4">
       <h1 className="text-2xl font-black text-[var(--text)]">Maintenance</h1>
       <p className="text-sm text-[var(--dim)]">
-        Maintenance mode and system health for The Bangladesh Times. The
-        public site at thebangladeshtimes.asf.run is untouched unless
-        maintenance mode is turned on.
+        Site modes and system health for The Bangladesh Times. The public
+        site at thebangladeshtimes.asf.run is untouched while the mode is
+        Normal; the other modes hide or limit it as described below.
       </p>
 
       {error && (
@@ -254,78 +315,108 @@ export default function MaintenancePage({ token: tokenProp }: { token?: string }
       {/* Big warning — always visible */}
       <div className="rounded-2xl border-2 border-[#dd080c] bg-[#fdecec] p-4 dark:bg-[#2e1416]">
         <h2 className="text-base font-black text-[#dd080c]">
-          ⚠ Turning maintenance mode ON hides the public site
+          ⚠ Non-normal modes hide or limit the public site
         </h2>
         <p className="mt-1 text-sm font-semibold text-[#7a1d1f] dark:text-[#f3b8ba]">
-          While maintenance mode is on, every visitor to
-          thebangladeshtimes.asf.run sees only the short maintenance notice
-          below instead of the front page — no news, no sections, no
-          search. The admin panel itself keeps working. Turn it off again
-          to bring the public site back immediately.
+          Maintenance mode hides every public page behind one red notice —
+          no news at all. Freeze pauses all activity. Under Attack keeps
+          the news readable but stops new feeds and asks commenters for a
+          robot check. The admin panel itself keeps working in every mode,
+          so you can always switch back to Normal.
         </p>
       </div>
 
-      {/* Current mode + toggle */}
+      {/* Current mode + 4-mode switch */}
       <div className={cardCls}>
         <h2 className="mb-3 text-base font-bold text-[var(--text)]">
-          Maintenance mode
+          Site mode
         </h2>
-        {loading || maintenanceOn === null ? (
+        {loading || siteMode === null ? (
           <p className="text-sm text-[var(--dim)]">Loading current mode…</p>
         ) : (
-          <div className="flex flex-wrap items-center gap-3">
-            {maintenanceOn ? (
-              <span className="rounded-full bg-[#fdecec] px-3 py-1 text-sm font-bold text-[#dd080c] dark:bg-[#2e1416]">
-                ● Maintenance mode ON — public site hidden
+          <>
+            <div className="flex flex-wrap items-center gap-3">
+              <span
+                className={`rounded-full px-3 py-1 text-sm font-bold ${
+                  siteMode === "normal"
+                    ? "bg-[#e6f2ea] text-[#095220] dark:bg-[#14301f] dark:text-[#2f9e5f]"
+                    : "bg-[#fdecec] text-[#dd080c] dark:bg-[#2e1416]"
+                }`}
+              >
+                ● Current mode: {currentLabel}
+                {siteMode === "normal" ? " — public site live" : ""}
               </span>
-            ) : (
-              <span className="rounded-full bg-[#e6f2ea] px-3 py-1 text-sm font-bold text-[#095220] dark:bg-[#14301f] dark:text-[#2f9e5f]">
-                ● Live — public site showing normally
-              </span>
-            )}
-            <button
-              type="button"
-              className={maintenanceOn ? btnPrimary : btnDanger}
-              disabled={toggling}
-              onClick={handleToggleClick}
-            >
-              {toggling
-                ? "Working…"
-                : maintenanceOn
-                  ? "Turn maintenance mode OFF"
-                  : "Turn maintenance mode ON"}
-            </button>
-            <button
-              type="button"
-              className={btnGhost}
-              disabled={loading}
-              onClick={() => void loadSettings()}
-            >
-              Refresh status
-            </button>
-          </div>
+              <button
+                type="button"
+                className={btnGhost}
+                disabled={loading}
+                onClick={() => void loadSettings()}
+              >
+                Refresh status
+              </button>
+            </div>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              {SITE_MODES.map((m) => {
+                const active = m.mode === siteMode;
+                return (
+                  <button
+                    key={m.mode}
+                    type="button"
+                    disabled={toggling || active}
+                    onClick={() => handleModeClick(m.mode)}
+                    className={`rounded-xl border-2 p-3 text-left transition ${
+                      active
+                        ? m.mode === "normal"
+                          ? "border-[#095220] bg-[#e6f2ea] dark:bg-[#14301f]"
+                          : "border-[#dd080c] bg-[#fdecec] dark:bg-[#2e1416]"
+                        : "border-[var(--border)] bg-[var(--bg)] hover:border-[#095220]"
+                    } disabled:opacity-70`}
+                  >
+                    <span className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-black text-[var(--text)]">
+                        {m.label}
+                      </span>
+                      {active ? (
+                        <span className="rounded-full bg-[#095220] px-2 py-0.5 text-[11px] font-bold text-white">
+                          ACTIVE
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="mt-0.5 block text-xs font-bold text-[var(--dim)]">
+                      {m.tagline}
+                    </span>
+                    <span className="mt-1 block text-xs leading-relaxed text-[var(--text)]">
+                      {m.detail}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </>
         )}
 
-        {confirmEnable && !maintenanceOn && (
+        {confirmMode && confirmMode !== siteMode && (
           <div className="mt-4 rounded-xl border border-[#dd080c] bg-[#fdecec] p-4 dark:bg-[#2e1416]">
             <p className="text-sm font-bold text-[#dd080c]">
-              Are you sure? This replaces the public front page with the
-              maintenance notice for every visitor.
+              Are you sure? Switching to{" "}
+              {SITE_MODES.find((m) => m.mode === confirmMode)?.label} will
+              change what every visitor sees right away.
             </p>
             <div className="mt-3 flex flex-wrap gap-2">
               <button
                 type="button"
                 className={btnDanger}
                 disabled={toggling}
-                onClick={() => void applyToggle(true)}
+                onClick={() => void applyMode(confirmMode)}
               >
-                Yes, turn maintenance mode ON
+                Yes, switch to{" "}
+                {SITE_MODES.find((m) => m.mode === confirmMode)?.label}
               </button>
               <button
                 type="button"
                 className={btnGhost}
                 disabled={toggling}
-                onClick={() => setConfirmEnable(false)}
+                onClick={() => setConfirmMode(null)}
               >
                 Cancel
               </button>
@@ -479,7 +570,7 @@ export default function MaintenancePage({ token: tokenProp }: { token?: string }
       <div className={cardCls}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-bold text-[var(--text)]">
-            Maintenance toggle history
+            Site mode change history
           </h2>
           <button
             type="button"
@@ -491,8 +582,8 @@ export default function MaintenancePage({ token: tokenProp }: { token?: string }
           </button>
         </div>
         <p className="mb-3 text-xs text-[var(--dim)]">
-          From the admin audit log — every maintenance-mode change is
-          recorded there with who made it and when.
+          From the admin audit log — every site-mode change is recorded
+          there with who made it and when.
         </p>
         {logLoading ? (
           <p className="text-sm text-[var(--dim)]">Loading history…</p>
@@ -500,7 +591,7 @@ export default function MaintenancePage({ token: tokenProp }: { token?: string }
           <p className="text-sm font-semibold text-[#dd080c]">{logError}</p>
         ) : toggleLog.length === 0 ? (
           <p className="text-sm text-[var(--dim)]">
-            No maintenance-mode changes recorded yet.
+            No site-mode changes recorded yet.
           </p>
         ) : (
           <div className="overflow-x-auto">

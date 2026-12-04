@@ -23,6 +23,7 @@ import {
   setAdminToken,
   type AdminUser,
 } from "./adminApi";
+import { api } from "../api";
 import { AdminLayout, type AdminTheme } from "./components/AdminLayout";
 import {
   ADMIN_STRINGS,
@@ -119,6 +120,12 @@ export default function AdminApp() {
     password: string;
   } | null>(null);
   const [warnSeconds, setWarnSeconds] = useState<number | null>(null);
+  // Current site mode (Admin → Maintenance), shown as a red banner at
+  // the top of every admin page while it is not Normal. Refreshed
+  // whenever the admin navigates, so a mode change on the Maintenance
+  // page shows up everywhere at once.
+  type SiteMode = "normal" | "maintenance" | "under_attack" | "freeze";
+  const [siteMode, setSiteMode] = useState<SiteMode | null>(null);
 
   const lastActivityRef = useRef<number>(Date.now());
   const tokenRef = useRef<string | null>(null);
@@ -138,6 +145,36 @@ export default function AdminApp() {
       /* private mode */
     }
   }, [theme]);
+
+  /* --------------------------- current site mode --------------------------- */
+  useEffect(() => {
+    if (boot !== "app" || !token) return;
+    let cancelled = false;
+    (
+      api as unknown as {
+        adminGetSettings: (a: { token: string }) => Promise<{
+          settings: Record<string, unknown>;
+        }>;
+      }
+    )
+      .adminGetSettings({ token })
+      .then((res) => {
+        if (cancelled) return;
+        const raw =
+          res.settings?.["site_mode"] ?? res.settings?.["siteMode"];
+        setSiteMode(
+          raw === "maintenance" || raw === "under_attack" || raw === "freeze"
+            ? raw
+            : "normal",
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setSiteMode(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [boot, token, page]);
 
   const changeLang = useCallback((next: AdminLang) => {
     saveAdminLang(next);
@@ -451,6 +488,27 @@ export default function AdminApp() {
       warnSeconds={warnSeconds}
       onStaySignedIn={poke}
     >
+      {siteMode && siteMode !== "normal" ? (
+        <div
+          className="mb-4 rounded-xl border-2 border-[#dd080c] bg-[#fdecec] px-4 py-3 text-sm font-bold text-[#dd080c] dark:bg-[#2e1416]"
+          role="alert"
+        >
+          ● Site mode:{" "}
+          {siteMode === "maintenance"
+            ? "Maintenance Mode — the public site shows only the red maintenance notice"
+            : siteMode === "under_attack"
+              ? "Under Attack Mode — news readable, no new feeds, robot check on comments/messages"
+              : "Freeze Mode — the site is paused, no new activity"}
+          {" — "}
+          <button
+            type="button"
+            className="underline"
+            onClick={() => navigate("maintenance")}
+          >
+            Change in Maintenance
+          </button>
+        </div>
+      ) : null}
       {renderPage()}
     </AdminLayout>
   );

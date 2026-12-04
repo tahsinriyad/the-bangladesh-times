@@ -31,6 +31,55 @@ import type { BatchItem } from "drizzle-orm/batch";
 
 import * as schema from "./schema.js";
 import { adminActions } from "./admin-actions.js";
+import { getSiteMode, type SiteMode } from "./admin-auth.js";
+import {
+  issueBotChallenge,
+  verifyBotChallenge,
+} from "./admin-botcheck.js";
+
+/* ------------------------------ site modes -------------------------------- */
+
+// Site modes (Admin → Maintenance). Stored server-side in
+// admin_settings, so they apply to every visitor. Enforcement lives
+// here, in the public write/fetch actions — never only in the client:
+//   normal       — everything works.
+//   maintenance  — public reads stay cached but no new writes or
+//                  fetches; the client hides the whole public site.
+//   under_attack — news stays readable, but no new feed fetching, and
+//                  comments + contact messages need the site's own
+//                  bot challenge (siteBotChallenge) to be accepted.
+//   freeze       — the site is paused: no new fetches and no new
+//                  comments, reactions, newsletter signups or contact
+//                  messages; cached news stays readable, frozen.
+const SITE_PAUSED = "The site is paused right now — please try again later.";
+
+async function requireWritableSite(ctx: Ctx): Promise<SiteMode> {
+  const mode = await getSiteMode(ctx);
+  if (mode !== "normal" && mode !== "under_attack") {
+    throw new Error(SITE_PAUSED);
+  }
+  return mode;
+}
+
+/** In under_attack mode a comment/contact write must pass the site's
+ *  own bot challenge; in normal mode no challenge is needed. */
+async function requireBotCheckIfUnderAttack(
+  ctx: Ctx,
+  mode: SiteMode,
+  args: { botChallengeToken?: string; botChallengeAnswer?: string },
+): Promise<void> {
+  if (mode !== "under_attack") return;
+  const passed = await verifyBotChallenge(
+    ctx,
+    args.botChallengeToken,
+    args.botChallengeAnswer,
+  );
+  if (!passed) {
+    throw new Error(
+      "Please complete the robot check before sending — the site is in Under Attack Mode.",
+    );
+  }
+}
 
 /* ---------------------------------- feeds --------------------------------- */
 
@@ -2261,6 +2310,20 @@ const isOwnerEmail = (email: string | null | undefined): boolean =>
   typeof email === "string" && email.trim().toLowerCase() === OWNER_EMAIL;
 
 export const Actions = {
+  siteBotChallenge: defineAction({
+    description:
+      "Issues one of the site's own bot/robot challenges (a small arithmetic question) for a public comment or contact message. Only used while the site is in Under Attack Mode — the challenge is single-use and expires after 10 minutes; only its hash is stored, never the answer.",
+    request: z.object({}),
+    response: z.object({
+      token: z.string(),
+      question: z.string(),
+      expiresInSeconds: z.number(),
+    }),
+    async handler(ctx) {
+      return issueBotChallenge(ctx, ctx.clientIp ?? null);
+    },
+  }),
+
   refreshFeed: defineAction({
     description:
       "Fetches the latest stories from all publisher RSS feeds into the cache; a no-op when the cache is under 30 minutes old unless forced. Because staleness is judged from the last successful fetch, a missed or failed scheduled run is retried automatically by the next call (the next hourly run, or the on-open check) instead of being lost.",
@@ -2274,12 +2337,26 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       const db = ctx.db();
-      const stateRows = await db
+      // In maintenance, under-attack and freeze modes no new news is
+      // fetched from any source — the cached edition stays as it is.
+      // This covers the hourly cron and the on-open staleness check.
+      const mode = await getSiteMode(ctx);
+      const stateRows0 = await db
         .select()
         .from(schema.feedState)
         .where(eq(schema.feedState.id, 1))
         .limit(1);
-      const last = stateRows[0]?.lastFetchedAt ?? null;
+      const last0 = stateRows0[0]?.lastFetchedAt ?? null;
+      if (mode !== "normal") {
+        return {
+          refreshed: false,
+          added: 0,
+          total: await articleCount(ctx),
+          lastUpdated: last0 ? last0.toISOString() : null,
+          failedFeeds: [],
+        };
+      }
+      const last = last0;
       const total = await articleCount(ctx);
       const stale = !last || Date.now() - last.getTime() > STALE_MS || total === 0;
 
@@ -3413,6 +3490,7 @@ export const Actions = {
       ctx,
       args,
     ): Promise<{ ok: true; alreadySubscribed: boolean; topics: string[] }> {
+      await requireWritableSite(ctx);
       const db = ctx.db();
       const email = args.email.toLowerCase();
       const topics = normalizeTopics(args.topics);
@@ -3498,6 +3576,7 @@ export const Actions = {
       topics: z.array(z.string()),
     }),
     async handler(ctx, args) {
+      await requireWritableSite(ctx);
       const db = ctx.db();
       const email = args.email.toLowerCase();
       const topics = normalizeTopics(args.topics);
@@ -3771,9 +3850,15 @@ export const Actions = {
         .trim()
         .min(10, "Please write a message of at least 10 characters.")
         .max(5000, "Please keep your message under 5,000 characters."),
+      // Under Attack Mode only: the site's own bot challenge
+      // (siteBotChallenge). Ignored in Normal mode.
+      botChallengeToken: z.string().optional(),
+      botChallengeAnswer: z.string().optional(),
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
+      const mode = await requireWritableSite(ctx);
+      await requireBotCheckIfUnderAttack(ctx, mode, args);
       const db = ctx.db();
       // The form is public and unauthenticated: without a throttle a
       // single script could grow the messages table without bound.
@@ -3975,6 +4060,10 @@ export const Actions = {
         .or(z.literal("")),
       body: z.string().trim().min(1).max(1000),
       clientId: z.string().trim().min(8).max(128),
+      // Under Attack Mode only: the site's own bot challenge
+      // (siteBotChallenge). Ignored in Normal mode.
+      botChallengeToken: z.string().optional(),
+      botChallengeAnswer: z.string().optional(),
     }),
     response: z.object({
       comment: z.object({
@@ -3987,6 +4076,8 @@ export const Actions = {
       }),
     }),
     async handler(ctx, args) {
+      const mode = await requireWritableSite(ctx);
+      await requireBotCheckIfUnderAttack(ctx, mode, args);
       const db = ctx.db();
       const article = await db
         .select({ id: schema.articles.id })
@@ -4071,6 +4162,7 @@ export const Actions = {
       myReaction: z.enum(["like", "love", "care", "angry"]).nullable(),
     }),
     async handler(ctx, args) {
+      await requireWritableSite(ctx);
       const db = ctx.db();
       const article = await db
         .select({ id: schema.articles.id })
@@ -4148,6 +4240,7 @@ export const Actions = {
       myReaction: z.enum(["like", "love", "care", "angry"]).nullable(),
     }),
     async handler(ctx, args) {
+      await requireWritableSite(ctx);
       const db = ctx.db();
       const comment = await db
         .select({ id: schema.storyComments.id })
@@ -4215,6 +4308,7 @@ export const Actions = {
     }),
     response: z.object({ ok: z.literal(true), deleted: z.number() }),
     async handler(ctx, args): Promise<{ ok: true; deleted: number }> {
+      await requireWritableSite(ctx);
       const db = ctx.db();
       const comment = await db
         .select()

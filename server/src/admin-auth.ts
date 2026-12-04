@@ -630,6 +630,51 @@ export async function isMaintenanceMode(ctx: PortalCtx): Promise<boolean> {
   return (await getSetting(ctx, "maintenance_mode")) === "1";
 }
 
+/* ------------------------------- site modes ------------------------------- */
+
+// Site modes (Admin → Maintenance / Settings). One mode is active at a
+// time; the value lives in admin_settings under "site_mode" so it
+// applies to every visitor, not just one browser. "maintenance_mode"
+// is kept in sync for the older single-toggle readers: it is "1"
+// exactly when the mode is "maintenance", "0" otherwise.
+export const SITE_MODES = [
+  "normal",
+  "maintenance",
+  "under_attack",
+  "freeze",
+] as const;
+
+export type SiteMode = (typeof SITE_MODES)[number];
+
+export function parseSiteMode(value: string | null | undefined): SiteMode {
+  if (value && (SITE_MODES as readonly string[]).includes(value)) {
+    return value as SiteMode;
+  }
+  return "normal";
+}
+
+/** The active site mode. A legacy "maintenance_mode" = "1" with no
+ *  site_mode set reads back as "maintenance"; anything else is
+ *  "normal". */
+export async function getSiteMode(ctx: PortalCtx): Promise<SiteMode> {
+  const raw = await getSetting(ctx, "site_mode");
+  if (raw !== null) return parseSiteMode(raw);
+  return (await getSetting(ctx, "maintenance_mode")) === "1"
+    ? "maintenance"
+    : "normal";
+}
+
+/** Stores a new mode and keeps maintenance_mode in sync. Switching
+ *  modes never deletes news, comments or settings — it only changes
+ *  what the public site shows and accepts. */
+export async function setSiteMode(
+  ctx: PortalCtx,
+  mode: SiteMode,
+): Promise<void> {
+  await setSetting(ctx, "site_mode", mode);
+  await setSetting(ctx, "maintenance_mode", mode === "maintenance" ? "1" : "0");
+}
+
 /* --------------------------------- misc ----------------------------------- */
 
 export function slugify(input: string): string {

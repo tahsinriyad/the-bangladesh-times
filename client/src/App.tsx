@@ -185,12 +185,17 @@ type ArticleText = {
   topic: string | null;
   author: string | null;
 };
+type SiteMode = "normal" | "maintenance" | "under_attack" | "freeze";
+
 type UiValue = {
   lang: LangCode;
   t: UiStrings;
   text: (a: Article) => ArticleText;
   ready: (a: Article) => boolean;
   source: (name: string) => string;
+  /** Active site mode from getSiteSettings (server-side, every
+   *  visitor). "normal" until the settings call answers. */
+  siteMode: SiteMode;
 };
 
 const UiContext = createContext<UiValue>({
@@ -204,10 +209,191 @@ const UiContext = createContext<UiValue>({
   }),
   ready: () => true,
   source: (name) => name,
+  siteMode: "normal",
 });
 
 function useUi(): UiValue {
   return useContext(UiContext);
+}
+
+/* ------------------------------ site modes -------------------------------- */
+
+// Red public notices for the non-normal site modes. Maintenance
+// replaces the whole public site (MaintenanceScreen below); under
+// attack and freeze show a banner above the news, which stays readable.
+function siteModeNotice(mode: SiteMode, lang: LangCode): {
+  title: string;
+  body: string;
+} | null {
+  if (mode === "under_attack") {
+    return lang === "bn"
+      ? {
+          title: "আক্রমণের মুখে — Under Attack Mode",
+          body: "সাইটটি এখন আক্রমণের মুখে আছে বলে সর্বোচ্চ সুরক্ষা চালু আছে। খবর পড়া যাবে, তবে মন্তব্য ও বার্তা পাঠাতে রোবট যাচাই লাগবে।",
+        }
+      : {
+          title: "Under Attack Mode",
+          body: "The site is under attack, so maximum protection is on. You can still read the news, but comments and messages need a robot check.",
+        };
+  }
+  if (mode === "freeze") {
+    return lang === "bn"
+      ? {
+          title: "সাইটটি থামানো আছে — Frozen / Paused",
+          body: "সাইটের সব কার্যক্রম থামানো আছে। নতুন খবর আসছে না, মন্তব্য-প্রতিক্রিয়া ও সাইনআপ বন্ধ আছে — আগের খবরগুলোই দেখা যাচ্ছে।",
+        }
+      : {
+          title: "Site Paused — Frozen",
+          body: "All site activity is paused. No new news is coming in and comments, reactions and signups are off — you are seeing the frozen edition.",
+        };
+  }
+  return null;
+}
+
+function SiteModeBanner({ mode, lang }: { mode: SiteMode; lang: LangCode }) {
+  const notice = siteModeNotice(mode, lang);
+  if (!notice) return null;
+  return (
+    <div
+      className="bg-[#dd080c] px-4 py-2.5 text-center text-white"
+      role="alert"
+    >
+      <p className="text-sm font-black">{notice.title}</p>
+      <p className="mx-auto mt-0.5 max-w-3xl text-xs leading-relaxed opacity-95">
+        {notice.body}
+      </p>
+    </div>
+  );
+}
+
+// Maintenance mode: the ONLY thing a public visitor sees — a big red
+// notice naming the mode, in English and Bangla. No headlines, no
+// stories, no images, no footer. The admin panel (secret path) is a
+// separate bundle and is unaffected.
+function MaintenanceScreen() {
+  return (
+    <div className="flex min-h-screen flex-col bg-[var(--bg)] text-[var(--text)]">
+      <div className="bg-[#095220] px-4 py-4 text-center">
+        <span className="text-xl font-black tracking-tight text-white">
+          The Bangladesh Times
+        </span>
+      </div>
+      <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col items-center justify-center px-4 py-16 text-center">
+        <div className="w-full rounded-2xl border-2 border-[#dd080c] bg-[#fdecec] px-6 py-10 dark:bg-[#2e1416]">
+          <p className="text-3xl font-black text-[#dd080c]">
+            We&rsquo;ll be back soon
+          </p>
+          <p className="mt-2 text-base font-bold text-[#7a1d1f] dark:text-[#f3b8ba]">
+            The Bangladesh Times is in Maintenance Mode
+          </p>
+          <p className="mx-auto mt-4 max-w-md text-sm leading-relaxed text-[var(--text)]">
+            The site is temporarily down for maintenance. Please check back
+            shortly — our latest news will be back with you soon.
+          </p>
+          <p className="mx-auto mt-4 max-w-md text-sm leading-relaxed text-[var(--text)]">
+            সাইটটি এখন মেইনটেন্যান্স মোডে আছে। শীঘ্রই ফিরে আসছি — আমাদের
+            সর্বশেষ খবর আবার পাওয়া যাবে।
+          </p>
+          <p className="mt-6 text-xs font-semibold text-[var(--dim)]">
+            thebangladeshtimes.asf.run
+          </p>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+// The site's own bot/robot check, shown on the comment and contact
+// forms ONLY while the site is in Under Attack Mode: a checkbox plus
+// a small arithmetic question issued by the server (siteBotChallenge).
+// The answer is verified server-side; a challenge is single-use.
+function BotCheck({
+  resetSignal,
+  onChange,
+}: {
+  resetSignal: number;
+  onChange: (
+    v: { token: string; answer: string; ready: boolean } | null,
+  ) => void;
+}) {
+  const [challenge, setChallenge] = useState<{
+    token: string;
+    question: string;
+  } | null>(null);
+  const [checked, setChecked] = useState(false);
+  const [answer, setAnswer] = useState("");
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  useEffect(() => {
+    let cancelled = false;
+    setChallenge(null);
+    setChecked(false);
+    setAnswer("");
+    setLoadError(null);
+    onChangeRef.current(null);
+    api
+      .siteBotChallenge({})
+      .then((c) => {
+        if (!cancelled) setChallenge({ token: c.token, question: c.question });
+      })
+      .catch(() => {
+        if (!cancelled)
+          setLoadError("Could not load the robot check — please reload.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [resetSignal]);
+  useEffect(() => {
+    if (!challenge) {
+      onChangeRef.current(null);
+      return;
+    }
+    onChangeRef.current({
+      token: challenge.token,
+      answer: answer.trim(),
+      ready: checked && answer.trim() !== "",
+    });
+  }, [challenge, checked, answer]);
+  return (
+    <div className="rounded-xl border-2 border-[#dd080c] bg-[#fdecec] p-3 dark:bg-[#2e1416]">
+      <p className="text-sm font-black text-[#dd080c]">
+        🤖 I&rsquo;m not a robot — Under Attack Mode
+      </p>
+      {loadError ? (
+        <p className="mt-1 text-sm font-semibold text-[#dd080c]">
+          {loadError}
+        </p>
+      ) : !challenge ? (
+        <p className="mt-1 text-sm text-[var(--dim)]">Loading check…</p>
+      ) : (
+        <>
+          <label className="mt-2 flex items-center gap-2 text-sm font-semibold text-[var(--text)]">
+            <input
+              type="checkbox"
+              checked={checked}
+              onChange={(e) => setChecked(e.target.checked)}
+              className="h-4 w-4"
+            />
+            I&rsquo;m not a robot
+          </label>
+          <p className="mt-2 text-sm font-semibold text-[var(--text)]">
+            {challenge.question}
+          </p>
+          <input
+            type="text"
+            inputMode="numeric"
+            value={answer}
+            onChange={(e) => setAnswer(e.target.value)}
+            placeholder="Your answer"
+            aria-label="Robot check answer"
+            className="mt-1 w-32 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--text)]"
+          />
+        </>
+      )}
+    </div>
+  );
 }
 
 function sectionLabel(t: UiStrings, section: string): string {
@@ -734,6 +920,7 @@ function ReactionRow({
   small,
   strings,
   actionError,
+  disabled,
 }: {
   counts: ReactionCounts;
   myReaction: ReactionKind | null;
@@ -741,6 +928,8 @@ function ReactionRow({
   small?: boolean;
   strings: CommentStrings;
   actionError?: string | null;
+  /** Freeze mode: reactions are shown read-only, taps do nothing. */
+  disabled?: boolean;
 }) {
   // Reaction breakdown chart: tapping the total opens a polished
   // panel with the real per-type counts from the database (never
@@ -772,8 +961,9 @@ function ReactionRow({
               type="button"
               aria-pressed={active}
               aria-label={`${strings[kind]} (${counts[kind]})`}
+              disabled={disabled}
               onClick={() => onReact(kind)}
-              className={`group inline-flex min-h-11 items-center gap-1.5 bg-transparent p-1 transition-transform duration-200 ease-out hover:scale-110 active:scale-90 ${
+              className={`group inline-flex min-h-11 items-center gap-1.5 bg-transparent p-1 transition-transform duration-200 ease-out hover:scale-110 active:scale-90 disabled:opacity-50 disabled:hover:scale-100 ${
                 active ? "scale-110" : ""
               }`}
             >
@@ -935,6 +1125,17 @@ function CommentForm({
   const [email, setEmail] = useState(saved.email);
   const [body, setBody] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // Site modes: in Freeze mode no comments are accepted at all; in
+  // Under Attack Mode a comment needs the site's own robot check.
+  const { siteMode } = useUi();
+  const [bot, setBot] = useState<{
+    token: string;
+    answer: string;
+    ready: boolean;
+  } | null>(null);
+  const [botReset, setBotReset] = useState(0);
+  const frozen = siteMode === "freeze";
+  const underAttack = siteMode === "under_attack";
   // Identity persistence: name + email are typed ONCE and saved in
   // localStorage. While a name is saved, the form never asks for it
   // again — it just shows "Commenting as <name>" with a small Change
@@ -950,6 +1151,8 @@ function CommentForm({
         authorEmail: email.trim(),
         body: body.trim(),
         clientId,
+        botChallengeToken: bot?.token,
+        botChallengeAnswer: bot?.answer,
       }),
     onSuccess: (data) => {
       saveCommenter(name.trim(), email.trim());
@@ -963,14 +1166,31 @@ function CommentForm({
       onPosted();
     },
     onError: (err) => {
+      // A failed challenge is single-use: fetch a fresh one.
+      setBotReset((v) => v + 1);
       setError(err instanceof Error ? err.message : strings.postFailed);
     },
   });
+  if (frozen) {
+    return (
+      <div
+        className="rounded-2xl border-2 border-[#dd080c] bg-[#fdecec] p-4 text-sm font-bold text-[#dd080c] dark:bg-[#2e1416]"
+        role="alert"
+      >
+        Comments are paused — the site is frozen right now. / মন্তব্য
+        বন্ধ আছে — সাইটটি এখন থামানো আছে।
+      </div>
+    );
+  }
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
         if (!name.trim() || !body.trim()) return;
+        if (underAttack && !bot?.ready) {
+          setError("Please complete the robot check first.");
+          return;
+        }
         setError(null);
         post.mutate();
       }}
@@ -1041,6 +1261,11 @@ function CommentForm({
         />
       </label>
       <p className="mt-1 text-[11px] text-[var(--dim)]">{strings.emailNote}</p>
+      {underAttack ? (
+        <div className="mt-3">
+          <BotCheck resetSignal={botReset} onChange={setBot} />
+        </div>
+      ) : null}
       {error ? (
         <p className="mt-2 text-xs font-semibold text-red-700" role="alert">
           {error}
@@ -1082,7 +1307,7 @@ function CommentNode({
   depth: number;
 }) {
   const queryClient = useQueryClient();
-  const { t } = useUi();
+  const { t, siteMode } = useUi();
   const react = useMutation({
     mutationFn: (kind: ReactionKind) =>
       api.setCommentReaction({
@@ -1194,6 +1419,7 @@ function CommentNode({
               myReaction={comment.myReaction}
               small
               strings={strings}
+              disabled={siteMode === "freeze"}
               onReact={(kind) => react.mutate(kind)}
             />
             <button
@@ -1242,7 +1468,8 @@ function CommentNode({
 }
 
 function CommentsSection({ articleId }: { articleId: number }) {
-  const { lang } = useUi();
+  const { lang, siteMode } = useUi();
+  const frozen = siteMode === "freeze";
   const strings: CommentStrings =
     COMMENT_TEXT[lang === "bn" ? "bn" : "en"];
   const clientId = useMemo(getClientId, []);
@@ -1363,6 +1590,7 @@ function CommentsSection({ articleId }: { articleId: number }) {
             myReaction={data.myStoryReaction}
             strings={strings}
             actionError={storyReact.isError ? strings.reactFailed : null}
+            disabled={frozen}
             onReact={(kind) => storyReact.mutate(kind)}
           />
         ) : (
@@ -1970,13 +2198,24 @@ function pageTitle(extra: (typeof EXTRA_STRINGS)["en"], page: PageKey): string {
 }
 
 function ContactForm() {
-  const { lang } = useUi();
+  const { lang, siteMode } = useUi();
   const extra = EXTRA_STRINGS[lang];
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [subject, setSubject] = useState("");
   const [message, setMessage] = useState("");
   const [sent, setSent] = useState(false);
+  // Site modes: Freeze blocks messages; Under Attack needs the
+  // site's own robot check.
+  const frozen = siteMode === "freeze";
+  const underAttack = siteMode === "under_attack";
+  const [bot, setBot] = useState<{
+    token: string;
+    answer: string;
+    ready: boolean;
+  } | null>(null);
+  const [botReset, setBotReset] = useState(0);
+  const [botError, setBotError] = useState<string | null>(null);
 
   const send = useMutation({
     mutationFn: async () =>
@@ -1985,14 +2224,34 @@ function ContactForm() {
         email: email.trim(),
         subject: subject.trim(),
         message: message.trim(),
+        botChallengeToken: bot?.token,
+        botChallengeAnswer: bot?.answer,
       }),
     onSuccess: () => {
       setSent(true);
     },
     // A send that does not go through shows no message; the form
-    // simply stays as the reader left it.
-    onError: () => undefined,
+    // simply stays as the reader left it. A failed robot check gets a
+    // fresh challenge (single-use).
+    onError: () => {
+      setBotReset((v) => v + 1);
+      setBotError(
+        "Please complete the robot check before sending — the site is in Under Attack Mode.",
+      );
+    },
   });
+
+  if (frozen) {
+    return (
+      <div
+        className="mt-6 rounded-xl border-2 border-[#dd080c] bg-[#fdecec] px-4 py-3 text-sm font-bold text-[#dd080c] dark:bg-[#2e1416]"
+        role="alert"
+      >
+        Messages are paused — the site is frozen right now. / বার্তা বন্ধ
+        আছে — সাইটটি এখন থামানো আছে।
+      </div>
+    );
+  }
 
   if (sent) {
     return (
@@ -2015,6 +2274,11 @@ function ContactForm() {
       className="mt-6 flex flex-col gap-4"
       onSubmit={(e) => {
         e.preventDefault();
+        if (underAttack && !bot?.ready) {
+          setBotError("Please complete the robot check first.");
+          return;
+        }
+        setBotError(null);
         send.mutate();
       }}
     >
@@ -2075,6 +2339,14 @@ function ContactForm() {
           className="w-full border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-base leading-relaxed text-[var(--text)] placeholder:text-[var(--dim)]"
         />
       </div>
+      {underAttack ? (
+        <BotCheck resetSignal={botReset} onChange={setBot} />
+      ) : null}
+      {botError ? (
+        <p className="text-sm font-semibold text-[#dd080c]" role="alert">
+          {botError}
+        </p>
+      ) : null}
       <div>
         <button
           type="submit"
@@ -2145,7 +2417,8 @@ function InfoPage({
 }
 
 function NewsletterSignup() {
-  const { t, lang } = useUi();
+  const { t, lang, siteMode } = useUi();
+  const frozen = siteMode === "freeze";
   const queryClient = useQueryClient();
   const [email, setEmail] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
@@ -2274,6 +2547,24 @@ function NewsletterSignup() {
     }
     subscribe.mutate(value);
   };
+
+  // Freeze mode: no newsletter signups while the site is paused.
+  if (frozen) {
+    return (
+      <section
+        className="mt-10 rounded-2xl border-2 border-[#dd080c] bg-[#fdecec] p-5 dark:bg-[#2e1416]"
+        aria-label={t.nlKicker}
+      >
+        <h2 className="font-news text-2xl font-black text-[#dd080c]">
+          The Morning Briefing
+        </h2>
+        <p className="mt-1 text-sm font-bold text-[#dd080c]">
+          Signups are paused — the site is frozen right now. / সাইনআপ বন্ধ
+          আছে — সাইটটি এখন থামানো আছে।
+        </p>
+      </section>
+    );
+  }
 
   return (
     <section
@@ -3538,6 +3829,30 @@ export function App() {
   // updates, until the whole window is on screen.
   const [liveLimit, setLiveLimit] = useState(60);
 
+  // Site mode (server-side, Admin → Maintenance): fetched on load so
+  // every visitor sees the same mode. Until it answers the site
+  // renders as Normal; the server enforces the mode regardless.
+  const siteSettings = useQuery({
+    queryKey: ["site-settings"],
+    // getSiteSettings is a public admin-ops action; the typed Api
+    // proxy does not carry the admin module's actions, so call it
+    // through the same untyped cast the admin pages use.
+    queryFn: () =>
+      (
+        api as unknown as {
+          getSiteSettings: (args: Record<string, never>) => Promise<{
+            siteName: string;
+            maintenanceMode: boolean;
+            maintenanceMessage: string | null;
+            siteMode: SiteMode;
+          }>;
+        }
+      ).getSiteSettings({}),
+    staleTime: 60 * 1000,
+    retry: false,
+  });
+  const siteMode: SiteMode = siteSettings.data?.siteMode ?? "normal";
+
   const searching = submittedQuery.trim().length >= 2;
   const isSaved = tab === "saved";
   const isHistory = tab === "history";
@@ -4166,9 +4481,21 @@ export function App() {
       },
       ready: (a) => a.language === lang || txMap.has(`${lang}:${a.id}`),
       source: (name) => sourceLabel(name, lang),
+      siteMode,
     }),
-    [lang, t, txMap],
+    [lang, t, txMap, siteMode],
   );
+
+  // Maintenance mode: the public site is replaced entirely by the
+  // red maintenance notice — no news, no footer, no reader. (All
+  // hooks above have run, so this early return is safe.)
+  if (siteMode === "maintenance") {
+    return (
+      <UiContext.Provider value={uiValue}>
+        <MaintenanceScreen />
+      </UiContext.Provider>
+    );
+  }
 
   return (
     <UiContext.Provider value={uiValue}>
@@ -4177,6 +4504,9 @@ export function App() {
       dir={RTL_LANGS.has(lang) ? "rtl" : "ltr"}
       lang={lang}
     >
+      {/* Site-mode banner: red, names the active mode (Under Attack /
+          Frozen). Maintenance never reaches here — see above. */}
+      <SiteModeBanner mode={siteMode} lang={lang} />
       {/* Breaking news banner */}
       {breakingItems.length > 0 ? (
         <BreakingBanner items={breakingItems} onOpen={openArticle} />
@@ -4197,7 +4527,7 @@ export function App() {
             <button
               type="button"
               onClick={() => refresh.mutate()}
-              disabled={refresh.isPending}
+              disabled={refresh.isPending || siteMode === "freeze"}
               className="inline-flex items-center gap-2 rounded-full border border-[var(--accent-2)]/60 bg-[var(--surface)] py-1 pl-1 pr-3 text-xs font-semibold text-[var(--text)] shadow-[0_1px_2px_rgba(0,0,0,0.06)] transition-all hover:border-[var(--accent-2)] hover:text-[var(--accent-2)] disabled:opacity-60"
               aria-label={t.refreshAria}
             >

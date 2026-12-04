@@ -21,6 +21,7 @@ export interface SiteSettings {
   contactAddress: string;
   ga4Id: string;
   maintenanceMode: boolean;
+  siteMode?: "normal" | "maintenance" | "under_attack" | "freeze";
 }
 
 interface AdminApi {
@@ -49,6 +50,7 @@ const EMPTY_SETTINGS: SiteSettings = {
   contactAddress: "",
   ga4Id: "",
   maintenanceMode: false,
+  siteMode: "normal",
 };
 
 const inputCls =
@@ -306,8 +308,18 @@ export default function SettingsPage({
 
           <section className={cardCls}>
             <h2 className="mb-3 text-base font-bold text-[var(--text)]">
-              Maintenance mode
+              Site mode
             </h2>
+            <p className="mb-3 text-sm text-[var(--dim)]">
+              Current mode:{" "}
+              <span className="font-bold text-[var(--text)]">
+                {settings.siteMode ?? "normal"}
+              </span>
+              . Switch modes (Normal / Maintenance / Under Attack / Freeze)
+              from the Maintenance page — the switch lives there, this page
+              only shows the current mode. The button below still works as
+              the old maintenance on/off switch.
+            </p>
             <div className="flex flex-wrap items-center gap-3">
               <span
                 className={`rounded-full px-3 py-1 text-xs font-bold ${

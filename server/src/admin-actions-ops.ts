@@ -38,7 +38,7 @@ import {
   definePortalAction,
   type PortalCtx,
 } from "./portal-context.js";
-import { auditLog, getAllSettings, hashPassword, publicAdminUser, requireAdmin, setSetting } from "./admin-auth.js";
+import { auditLog, getAllSettings, getSiteMode, hashPassword, parseSiteMode, publicAdminUser, requireAdmin, setSetting, setSiteMode, type SiteMode } from "./admin-auth.js";
 import * as schema from "./schema.js";
 
 /* --------------------------------- helpers -------------------------------- */
@@ -125,6 +125,7 @@ const siteSettingsInput = z.object({
   ga4Id: z.string().max(100).optional(),
   maintenanceMode: z.boolean().optional(),
   maintenanceMessage: z.string().max(500).optional(),
+  siteMode: z.enum(["normal", "maintenance", "under_attack", "freeze"]).optional(),
 });
 
 const siteSettingsResponse = z.object({
@@ -143,6 +144,7 @@ const siteSettingsResponse = z.object({
   ga4Id: z.string(),
   maintenanceMode: z.boolean(),
   maintenanceMessage: z.string().nullable(),
+  siteMode: z.enum(["normal", "maintenance", "under_attack", "freeze"]),
   // The same values under their stored flat keys, for readers that
   // use the key names (e.g. Maintenance readMaintenanceMode).
   site_name: z.string(),
@@ -158,6 +160,7 @@ const siteSettingsResponse = z.object({
   ga4_id: z.string(),
   maintenance_mode: z.string(),
   maintenance_message: z.string(),
+  site_mode: z.string(),
 });
 
 type SiteSettingsOut = z.infer<typeof siteSettingsResponse>;
@@ -180,6 +183,10 @@ function structuredSettings(flat: Record<string, string>): SiteSettingsOut {
     ga4Id: pick("ga4_id"),
     maintenanceMode: flat["maintenance_mode"] === "1",
     maintenanceMessage: flat["maintenance_message"] ?? null,
+    siteMode: parseSiteMode(
+      flat["site_mode"] ??
+        (flat["maintenance_mode"] === "1" ? "maintenance" : null),
+    ),
     site_name: pick("site_name"),
     logo_url: pick("logo_url"),
     favicon_url: pick("favicon_url"),
@@ -193,6 +200,7 @@ function structuredSettings(flat: Record<string, string>): SiteSettingsOut {
     ga4_id: pick("ga4_id"),
     maintenance_mode: pick("maintenance_mode"),
     maintenance_message: pick("maintenance_message"),
+    site_mode: pick("site_mode"),
   };
 }
 
@@ -226,6 +234,10 @@ function flattenSettings(
   if (input.ga4Id !== undefined) out["ga4_id"] = input.ga4Id;
   if (input.maintenanceMode !== undefined) {
     out["maintenance_mode"] = input.maintenanceMode ? "1" : "0";
+  }
+  if (input.siteMode !== undefined) {
+    out["site_mode"] = input.siteMode;
+    out["maintenance_mode"] = input.siteMode === "maintenance" ? "1" : "0";
   }
   if (input.maintenanceMessage !== undefined) {
     out["maintenance_message"] = input.maintenanceMessage;
@@ -1937,7 +1949,8 @@ export const opsAdminActions = {
         ("siteName" in args.settings ||
           "logoUrl" in args.settings ||
           "socialLinks" in args.settings ||
-          "maintenanceMode" in args.settings)
+          "maintenanceMode" in args.settings ||
+          "siteMode" in args.settings)
       ) {
         flat = flattenSettings(
           args.settings as z.infer<typeof siteSettingsInput>,
@@ -1954,7 +1967,22 @@ export const opsAdminActions = {
         }
         flat = {};
         for (const [key, value] of Object.entries(record)) {
-          if (key === "maintenance_mode") {
+          if (key === "site_mode") {
+            if (
+              typeof value !== "string" ||
+              !["normal", "maintenance", "under_attack", "freeze"].includes(
+                value,
+              )
+            ) {
+              throw new Error(
+                'site_mode must be one of "normal", "maintenance", "under_attack", "freeze".',
+              );
+            }
+            flat[key] = value;
+            // Keep the legacy maintenance flag in sync with the mode.
+            flat["maintenance_mode"] =
+              value === "maintenance" ? "1" : "0";
+          } else if (key === "maintenance_mode") {
             if (value !== "1" && value !== "0" && value !== true && value !== false) {
               throw new Error('maintenance_mode must be "1" (on) or "0" (off).');
             }
@@ -2579,7 +2607,17 @@ export const opsAdminActions = {
     }),
     async handler(ctx, args) {
       const { user: actor } = await requireAdmin(ctx, args.token, "settings.*");
+      // Keep the site mode in step: turning maintenance ON is the
+      // "maintenance" mode; turning it OFF returns to "normal" only
+      // when maintenance was the active mode (it must never silently
+      // clear an under-attack or freeze mode set from the mode switch).
+      const current = await getSiteMode(ctx);
       await setSetting(ctx, "maintenance_mode", args.enabled ? "1" : "0");
+      if (args.enabled) {
+        await setSetting(ctx, "site_mode", "maintenance");
+      } else if (current === "maintenance") {
+        await setSetting(ctx, "site_mode", "normal");
+      }
       let message: string | null = null;
       if (args.message !== undefined) {
         await setSetting(ctx, "maintenance_message", args.message);
@@ -2595,21 +2633,54 @@ export const opsAdminActions = {
     },
   }),
 
+  adminSetSiteMode: definePortalAction({
+    description:
+      "Switches the site mode (normal / maintenance / under_attack / freeze), stored server-side in admin_settings so it applies to every visitor. Only one mode is active at a time; switching never deletes news, comments or settings. The public site reads it via getSiteSettings.",
+    request: z.object({
+      ...tokenField,
+      mode: z.enum(["normal", "maintenance", "under_attack", "freeze"]),
+    }),
+    response: z.object({
+      siteMode: z.enum(["normal", "maintenance", "under_attack", "freeze"]),
+      maintenanceMode: z.boolean(),
+      ok: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      const { user: actor } = await requireAdmin(ctx, args.token, "settings.*");
+      const mode: SiteMode = args.mode;
+      await setSiteMode(ctx, mode);
+      await writeAudit(ctx, actor.id, "admin_set_site_mode", "settings", null, {
+        mode,
+      });
+      return {
+        siteMode: mode,
+        maintenanceMode: mode === "maintenance",
+        ok: true,
+      };
+    },
+  }),
+
   getSiteSettings: definePortalAction({
     description:
-      "Public settings for the reader site: the site name and whether maintenance mode is on. No token required; nothing else is exposed.",
+      "Public settings for the reader site: the site name and the active site mode (normal / maintenance / under_attack / freeze). No token required; nothing else is exposed.",
     request: z.object({}),
     response: z.object({
       siteName: z.string(),
       maintenanceMode: z.boolean(),
       maintenanceMessage: z.string().nullable(),
+      siteMode: z.enum(["normal", "maintenance", "under_attack", "freeze"]),
     }),
     async handler(ctx) {
       const settings = await getAllSettings(ctx);
+      const mode = parseSiteMode(
+        settings["site_mode"] ??
+          (settings["maintenance_mode"] === "1" ? "maintenance" : null),
+      );
       return {
         siteName: settings["site_name"] ?? "The Bangladesh Times",
-        maintenanceMode: settings["maintenance_mode"] === "1",
+        maintenanceMode: mode === "maintenance",
         maintenanceMessage: settings["maintenance_message"] ?? null,
+        siteMode: mode,
       };
     },
   }),
@@ -2642,6 +2713,7 @@ const SETTING_KEYS = [
   "ga4_id",
   "maintenance_mode",
   "maintenance_message",
+  "site_mode",
 ] as const;
 
 const originalArticleRowSchema = z.object({
