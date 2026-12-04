@@ -4181,6 +4181,10 @@ export function App() {
                 enabled: boolean;
               }[];
             };
+            // H21: GA4 Measurement ID when a valid G-… ID is saved in
+            // Settings; null means GA4 is not configured and no GA4
+            // script loads.
+            ga4MeasurementId: string | null;
           }>;
         }
       ).getSiteSettings({}),
@@ -4196,6 +4200,36 @@ export function App() {
     retry: false,
   });
   const siteMode: SiteMode = siteSettings.data?.siteMode ?? "normal";
+  // H21 — GA4 wiring: when a valid Measurement ID (G-…) is saved in
+  // Admin → Settings, load the GA4 gtag.js script for exactly that ID
+  // and configure it. No ID (or an invalid one) means no GA4 script
+  // loads at all — the admin panel then honestly reports GA4 as not
+  // configured. This is separate from the GTM container already in
+  // index.html (GTM-K4LH4MZH), which is left untouched. The script is
+  // injected once per ID; the 30s settings poll re-running this
+  // effect must not inject it again.
+  const ga4Id = siteSettings.data?.ga4MeasurementId ?? null;
+  useEffect(() => {
+    if (!ga4Id || !/^G-[A-Z0-9]{4,}$/.test(ga4Id)) return;
+    if (document.querySelector(`script[data-ga4-id="${ga4Id}"]`)) return;
+    const w = window as unknown as {
+      dataLayer?: unknown[];
+      gtag?: (...args: unknown[]) => void;
+    };
+    w.dataLayer = w.dataLayer ?? [];
+    if (typeof w.gtag !== "function") {
+      w.gtag = (...args: unknown[]) => {
+        (w.dataLayer ?? []).push(args);
+      };
+    }
+    const script = document.createElement("script");
+    script.async = true;
+    script.src = `https://www.googletagmanager.com/gtag/js?id=${ga4Id}`;
+    script.setAttribute("data-ga4-id", ga4Id);
+    document.head.appendChild(script);
+    w.gtag("js", new Date());
+    w.gtag("config", ga4Id);
+  }, [ga4Id]);
   // Breaking stories the admin flagged in the panel (listBreaking):
   // they lead the breaking banner; when none are flagged the banner
   // falls back to the freshest wires as before.
