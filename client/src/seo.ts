@@ -95,11 +95,11 @@ export function localUrl(params: UrlParams): string {
 export type SeoView = { title: string; description: string };
 
 const HOME_DESCRIPTION =
-  "Breaking news from Bangladesh and the world — politics, business, technology, sports, entertainment, health and science from more than fifty publishers, including the BBC, Al Jazeera, The New York Times, Prothom Alo and the Dhaka Tribune. Refreshed every 15 minutes, with a live blog updated every minute, in ten languages.";
+  "Latest Bangladesh and world news — politics, business, sports, technology and breaking news, refreshed every 15 minutes, in ten languages.";
 
 export const SEO_VIEWS: Record<string, SeoView> = {
   front: {
-    title: "The Bangladesh Times",
+    title: "The Bangladesh Times | Bangladesh & World Breaking News",
     description: HOME_DESCRIPTION,
   },
   live: {
@@ -280,7 +280,7 @@ export function applyPageMeta(meta: PageMeta): void {
   const canonical = siteUrl(meta.params);
   // Views and stories without their own photo fall back to the TBT
   // monogram, so every page has a share image and a large card.
-  const image = meta.image ?? `${SITE_ORIGIN}/favicon.png`;
+  const image = meta.image ?? `${SITE_ORIGIN}/og-image.png`;
   document.title = meta.title;
   setMeta("name", "description", meta.description);
   setCanonical(canonical);

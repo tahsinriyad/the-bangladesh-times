@@ -130,10 +130,6 @@
    "source": "/"
   },
   {
-   "source": "/",
-   "destination": "/api/prerender"
-  },
-  {
    "destination": "/api/prerender?page=about",
    "source": "/about"
   },
