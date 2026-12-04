@@ -91,10 +91,15 @@ type TabKey = SectionKey | "live" | "saved" | "history" | "photos" | "archive";
 /* ------------------------- deep links (SEO URLs) ------------------------ */
 
 // The portal's URLs are real and shareable: ?section= opens a section,
-// ?page= a trust page, ?q= a search, ?story= one story, and ?lang= any
-// of the ten languages. The same parameters are what the canonical
-// URLs, hreflang alternates and the sitemap advertise (see seo.ts),
-// and the address bar is kept in sync as the reader moves.
+// a clean path (/about, /faq, …) opens a trust page, ?q= a search,
+// ?story= one story, and ?lang= any of the ten languages. The old
+// ?page=<key> form still opens the same trust page (backwards
+// compatibility — the address bar is rewritten to the clean path on
+// load by the sync effect, via seo.ts localUrl), so links already
+// shared or submitted in the sitemap never break. The same
+// parameters are what the canonical URLs, hreflang alternates and
+// the sitemap advertise (see seo.ts), and the address bar is kept in
+// sync as the reader moves.
 const INITIAL_PARAMS = (() => {
   try {
     return new URLSearchParams(window.location.search);
@@ -138,6 +143,15 @@ function initialTab(): TabKey {
 }
 
 function initialPage(): PageKey | null {
+  // Clean path first: /about, /faq, … — then the legacy ?page= form,
+  // which still opens the same page (the address-bar sync effect
+  // rewrites it to the clean path on load).
+  try {
+    const path = window.location.pathname.replace(/^\/+|\/+$/g, "");
+    if (path && PAGE_KEYS.includes(path)) return path as PageKey;
+  } catch {
+    /* pathname unavailable in some embedded contexts */
+  }
   const page = INITIAL_PARAMS.get("page");
   return page && PAGE_KEYS.includes(page) ? (page as PageKey) : null;
 }
@@ -3851,16 +3865,23 @@ function SiteFooter({
                 ·
               </span>
             ) : null}
-            <button
-              type="button"
-              onClick={() => onOpenPage(key)}
+            {/* Real links to the clean trust-page URLs (/about, /faq,
+                …): crawlers and readers can follow them directly, and
+                opening one in a new tab loads the same page. The click
+                is still handled in-app so the reader never reloads. */}
+            <a
+              href={`/${key}`}
+              onClick={(e) => {
+                e.preventDefault();
+                onOpenPage(key);
+              }}
               aria-current={page === key ? "page" : undefined}
               className={`rounded-full px-2 py-1 text-sm font-semibold transition-colors hover:text-[var(--accent-2)] ${
                 page === key ? "text-[var(--accent-2)] underline underline-offset-4" : "text-[var(--text)]"
               }`}
             >
               {label}
-            </button>
+            </a>
           </span>
         ))}
         <span className="inline-flex items-center">

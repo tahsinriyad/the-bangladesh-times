@@ -57,6 +57,34 @@
    "destination": "/api/prerender"
   },
   {
+   "destination": "/api/prerender?page=about",
+   "source": "/about"
+  },
+  {
+   "destination": "/api/prerender?page=faq",
+   "source": "/faq"
+  },
+  {
+   "destination": "/api/prerender?page=privacy",
+   "source": "/privacy"
+  },
+  {
+   "destination": "/api/prerender?page=contact",
+   "source": "/contact"
+  },
+  {
+   "destination": "/api/prerender?page=terms",
+   "source": "/terms"
+  },
+  {
+   "destination": "/api/prerender?page=disclaimer",
+   "source": "/disclaimer"
+  },
+  {
+   "destination": "/api/prerender?page=cookies",
+   "source": "/cookies"
+  },
+  {
    "destination": "/api/sitemap-pages",
    "source": "/sitemap-pages.xml"
   },

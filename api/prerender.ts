@@ -160,6 +160,18 @@ const VIEWS: Record<string, { title: string; description: string }> = {
   },
 };
 
+/** Trust pages with clean direct URLs (/about, /faq, …) — their
+ *  canonical is the clean path, never the legacy ?page= form. */
+const TRUST_PAGE_KEYS = new Set([
+  "about",
+  "faq",
+  "privacy",
+  "contact",
+  "terms",
+  "disclaimer",
+  "cookies",
+]);
+
 type Story = {
   id: number | string;
   url: string;
@@ -325,6 +337,7 @@ async function loadShell(): Promise<string> {
     '    <meta charset="utf-8" />',
     '    <meta name="viewport" content="width=device-width, initial-scale=1" />',
     "    <title>The Bangladesh Times</title>",
+    '    <meta name="msvalidate.01" content="F7C03920990146CD83FA096759FE8CC7" />',
     '    <meta name="description" content="" />',
     `    <link rel="canonical" href="${ORIGIN}/" />`,
     '    <meta property="og:type" content="website" />',
@@ -534,9 +547,17 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     description = view.description;
     const qs = new URLSearchParams();
     if (sectionParam) qs.set("section", sectionParam);
-    if (pageParam) qs.set("page", pageParam);
-    const query = qs.toString();
-    canonical = query ? `${ORIGIN}/?${query}` : `${ORIGIN}/`;
+    // Trust pages have clean direct URLs (/about, /faq, …): the
+    // canonical is the clean path, never the legacy ?page= form.
+    // (The legacy form still renders the same page — the rewrite
+    // destination carries ?page=, and the client rewrites the bar.)
+    if (pageParam && TRUST_PAGE_KEYS.has(pageParam)) {
+      canonical = `${ORIGIN}/${pageParam}`;
+    } else {
+      if (pageParam) qs.set("page", pageParam);
+      const query = qs.toString();
+      canonical = query ? `${ORIGIN}/?${query}` : `${ORIGIN}/`;
+    }
     const headlines = await loadHeadlines(
       sectionParam && !pageParam ? sectionParam : null,
       20,

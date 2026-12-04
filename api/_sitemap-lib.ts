@@ -40,13 +40,13 @@ export const VIEWS: { path: string; changefreq: string; priority: string }[] = [
   { path: "?section=science", changefreq: "hourly", priority: "0.7" },
   { path: "?section=photos", changefreq: "hourly", priority: "0.6" },
   { path: "?section=archive", changefreq: "daily", priority: "0.5" },
-  { path: "?page=about", changefreq: "monthly", priority: "0.5" },
-  { path: "?page=faq", changefreq: "monthly", priority: "0.4" },
-  { path: "?page=contact", changefreq: "monthly", priority: "0.4" },
-  { path: "?page=privacy", changefreq: "monthly", priority: "0.3" },
-  { path: "?page=terms", changefreq: "monthly", priority: "0.3" },
-  { path: "?page=disclaimer", changefreq: "monthly", priority: "0.3" },
-  { path: "?page=cookies", changefreq: "monthly", priority: "0.3" },
+  { path: "about", changefreq: "monthly", priority: "0.5" },
+  { path: "faq", changefreq: "monthly", priority: "0.4" },
+  { path: "contact", changefreq: "monthly", priority: "0.4" },
+  { path: "privacy", changefreq: "monthly", priority: "0.3" },
+  { path: "terms", changefreq: "monthly", priority: "0.3" },
+  { path: "disclaimer", changefreq: "monthly", priority: "0.3" },
+  { path: "cookies", changefreq: "monthly", priority: "0.3" },
 ];
 
 export const HREFLANG_CODES = [
