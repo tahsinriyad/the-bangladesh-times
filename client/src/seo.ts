@@ -13,7 +13,8 @@
 // a section is ?section=<key>, a trust page is a clean path (/about,
 // /faq, /privacy, /contact, /terms, /disclaimer, /cookies — the old
 // ?page=<key> form still opens the same page, see App.tsx), a search
-// ?q=<terms>, an opened story ?story=<id>, and a non-default language
+// ?q=<terms>, an opened story /news/<headline-slug>-<id> (the legacy
+// ?story=<id> link still opens the same story), and a non-default language
 // adds &lang=<code>. App reads the same parameters on load, so every
 // URL the head advertises is a URL that opens that exact view.
 // A trust page's clean path and a story's /news/<slug>-<id> path share
@@ -21,9 +22,29 @@
 // slug can never collide with a trust-page path.
 
 import { LANG_CODES, type LangCode } from "./i18n";
+import {
+  publicIdFromStoryParam as headlinePublicId,
+  storyIdFromPath as headlineStoryId,
+  storyPath as headlineStoryPath,
+  storyPathFor as headlineStoryPathFor,
+  storyUrl as headlineStoryUrl,
+  storyUrlFor as headlineStoryUrlFor,
+} from "../../server/src/story-url";
 
 export const SITE_ORIGIN = "https://thebangladeshtimes.asf.run";
 export const SITE_NAME = "The Bangladesh Times";
+
+/** A story's headline share URL (see server/src/story-url.ts). */
+export const storyUrl = headlineStoryUrl;
+/** A story's headline path (/news/<headline-slug>-<id>). */
+export const storyPath = headlineStoryPath;
+/** Headline URL/path using the stored slug when one exists. */
+export const storyUrlFor = headlineStoryUrlFor;
+export const storyPathFor = headlineStoryPathFor;
+/** The public id named by a /news/<slug>-<id> path, or null. */
+export const storyIdFromPath = headlineStoryId;
+/** The public id named by a legacy ?story= value, or null. */
+export const publicIdFromStoryParam = headlinePublicId;
 
 /** The trust pages that have clean direct URLs (/about, /faq, …). */
 export const TRUST_PAGES: readonly string[] = [
@@ -51,6 +72,14 @@ export type UrlParams = {
   section?: string;
   page?: string;
   story?: number;
+  /** The story's ORIGINAL headline: when set, the story's URL is
+   *  its headline URL (/news/<slug>-<id>) instead of ?story=<id>.
+   *  The slug never comes from a translation — the URL is stable. */
+  storyTitle?: string;
+  /** The story's stored slug (null when the row predates slugs):
+   *  it wins over the title, so a corrected headline never moves
+   *  the URL. */
+  storySlug?: string | null;
   q?: string;
   lang?: LangCode;
 };
@@ -63,7 +92,12 @@ function queryString(params: UrlParams): string {
   // A trust page lives in the path now, not the query — only the
   // non-trust "seo" view still carries ?page=.
   if (params.page && !isTrustPage(params.page)) qs.set("page", params.page);
-  if (params.story != null) qs.set("story", String(params.story));
+  // A story with a headline URL carries its id in the path, never
+  // in the query — ?story= survives only for legacy links that have
+  // no headline to slugify.
+  if (params.story != null && !params.storyTitle) {
+    qs.set("story", String(params.story));
+  }
   if (params.q) qs.set("q", params.q);
   if (params.lang && params.lang !== "en") qs.set("lang", params.lang);
   const s = qs.toString();
@@ -72,6 +106,14 @@ function queryString(params: UrlParams): string {
 
 /** The canonical absolute URL for a view (or a story) of the portal. */
 export function siteUrl(params: UrlParams): string {
+  if (params.story != null && params.storyTitle) {
+    return headlineStoryUrlFor(
+      params.storySlug ?? null,
+      params.storyTitle,
+      params.story,
+      params.lang,
+    );
+  }
   if (params.page && isTrustPage(params.page)) {
     return `${SITE_ORIGIN}${trustPagePath(params.page)}${queryString(params)}`;
   }
@@ -80,12 +122,21 @@ export function siteUrl(params: UrlParams): string {
 
 /** The same URL as a local path, for history.replaceState. The path
  *  is derived from the view, never carried over from whatever the
- *  reader was on before — opening a story from /about lands on
- *  /?story=<id> (the headline-URL work owns /news/ paths), opening a
- *  trust page lands on its clean path. */
+ *  reader was on before — opening a story lands on its headline
+ *  URL (/news/<slug>-<id>), opening a trust page lands on its clean
+ *  path. A story whose headline is not loaded yet keeps the path it
+ *  arrived on (/news/... or /) until its headline is known. */
 export function localUrl(params: UrlParams): string {
+  if (params.story != null && params.storyTitle) {
+    return `${headlineStoryPathFor(params.storySlug ?? null, params.storyTitle, params.story)}${queryString(params)}`;
+  }
   if (params.page && isTrustPage(params.page)) {
     return `${trustPagePath(params.page)}${queryString(params)}`;
+  }
+  if (params.story != null) {
+    const path =
+      typeof window !== "undefined" ? window.location.pathname : "/";
+    return `${path}${queryString(params)}`;
   }
   return `/${queryString(params)}`;
 }
@@ -332,6 +383,10 @@ export type SeoArticle = {
   imageUrl: string | null;
   topic: string | null;
   publishedAt: string;
+  // The story's stored headline slug (null for RSS rows): it wins
+  // over the title, so the NewsArticle URL matches the sitemap and
+  // the share button.
+  slug?: string | null;
   // Real last-modified time of the stored copy (articles.updated_at /
   // original_articles.updated_at), carried by the list API. Absent
   // on older cached payloads — then dateModified is omitted, never
@@ -360,7 +415,11 @@ export function articleJsonLd(article: SeoArticle): Record<string, unknown> {
     datePublished: article.publishedAt,
     inLanguage: article.language,
     articleSection: article.topic ?? article.section,
-    mainEntityOfPage: siteUrl({ story: article.id }),
+    mainEntityOfPage: siteUrl({
+      story: article.id,
+      storyTitle: article.title,
+      storySlug: article.slug ?? null,
+    }),
     isAccessibleForFree: true,
     // Author rule (see above) — never the wire journalist's byline
     // presented as the portal's own, never the owner on wire stories.

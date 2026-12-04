@@ -38,7 +38,7 @@ import {
   localUrl,
   removeJsonLd,
   setJsonLd,
-  siteUrl,
+  storyUrlFor,
   type UrlParams,
 } from "./seo";
 import { ReactionIcon } from "./ReactionIcons";
@@ -159,11 +159,11 @@ function initialPage(): PageKey | null {
 function initialStoryId(): number | null {
   const raw = INITIAL_PARAMS.get("story");
   if (!raw) return null;
-  // Original articles share ?story=original-<id> links (sitemap,
-  // article URLs) with the numeric offset id the lists carry
-  // (real id + 1,000,000,000): both spellings resolve to the same
-  // public id, so a shared original link opens the right story
-  // instead of landing on nothing.
+  // Original articles share legacy ?story=original-<id> links
+  // (older sitemaps, article URLs) with the numeric offset id the
+  // lists carry (real id + 1,000,000,000): both spellings resolve
+  // to the same public id, so a shared original link opens the
+  // right story instead of landing on nothing.
   if (raw.startsWith("original-")) {
     const id = Number(raw.slice("original-".length));
     return Number.isInteger(id) && id > 0
@@ -584,11 +584,13 @@ function ShareButton({ article }: { article: Article }) {
   const sharingRef = useRef(false);
   const timerRef = useRef<number | null>(null);
 
-  // The shared link is always OUR deep link for this story
-  // (https://thebangladeshtimes.asf.run/?story=<id>), never the
-  // publisher's original URL: opening it lands on this story in
-  // our own reader, with home, sections and "More to read" intact.
-  const link = siteUrl({ story: article.id, lang });
+  // The shared link is always OUR headline deep link for this story
+  // (https://thebangladeshtimes.asf.run/news/<headline-slug>-<id>),
+  // never the publisher's original URL and never the legacy ?story=
+  // form: opening it lands on this story in our own reader, with
+  // home, sections and "More to read" intact. The slug comes from
+  // the story's ORIGINAL headline, never a translation.
+  const link = storyUrlFor(article.slug ?? null, article.title, article.id, lang);
 
   const showFeedback = (message: string) => {
     setFeedback(message);
@@ -3278,15 +3280,21 @@ function Reader({
 
   // An opened story owns the document head: the story's own headline
   // and summary become the title, description and Open Graph/Twitter
-  // tags, the canonical URL is the shareable ?story= link with its
-  // hreflang set, and a NewsArticle JSON-LD block names the publisher
-  // as the story's creator and points back to the original report.
+  // tags, the canonical URL is the shareable headline URL
+  // (/news/<slug>-<id>) with its hreflang set, and a NewsArticle
+  // JSON-LD block names the publisher as the story's creator and
+  // points back to the original report.
   // When the reader closes, the app restores the view's head.
   useEffect(() => {
     applyPageMeta({
       title: `${article.title} — The Bangladesh Times`,
       description: article.description || article.title,
-      params: { story: article.id, lang },
+      params: {
+        story: article.id,
+        storyTitle: article.title,
+        storySlug: article.slug ?? null,
+        lang,
+      },
       ogType: "article",
       image: article.imageUrl,
       publishedAt: article.publishedAt,
@@ -4628,7 +4636,16 @@ export function App() {
   // its canonical URL (seo.ts) is the one in the bar.
   useEffect(() => {
     const params: UrlParams = { lang };
-    if (readerId != null) params.story = readerId;
+    if (readerId != null) {
+      params.story = readerId;
+      // The headline is known once the reader article is loaded:
+      // the address bar then shows the headline URL. Until then the
+      // bar keeps the path the reader arrived on (/news/... or /).
+      if (readerArticle) {
+        params.storyTitle = readerArticle.title;
+        params.storySlug = readerArticle.slug ?? null;
+      }
+    }
     if (seoOpen) params.page = "seo";
     else if (page) params.page = page;
     else if (searching) params.q = submittedQuery.trim();

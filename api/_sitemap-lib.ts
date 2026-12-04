@@ -19,6 +19,10 @@ import { getDb } from "../deploy/db.js";
 import * as schema from "../server/src/schema.js";
 import { desc, eq } from "drizzle-orm";
 import { siteOrigin } from "./_lib.js";
+import {
+  ORIGINAL_ID_OFFSET,
+  storyPathFor,
+} from "../server/src/story-url.js";
 
 /** Google News sitemaps only accept stories from the last 2 days. */
 export const NEWS_WINDOW_MS = 48 * 60 * 60 * 1000;
@@ -75,11 +79,37 @@ export function origin(): string {
   return siteOrigin();
 }
 
+/** A story's headline path: /news/<headline-slug>-<id>. The stored
+ *  slug wins over the current title, so a corrected headline never
+ *  moves the URL; rows without a stored slug derive it from the
+ *  title, so a story always has a headline URL. */
+export function storyLoc(row: FeedRow): string {
+  // The RSS table has no slug column yet, so the stored slug is
+  // read tolerantly: present → it wins, absent → the slug is
+  // derived from the title, so a story always has a headline URL.
+  const slug = (row as { slug?: unknown }).slug;
+  return storyPathFor(
+    typeof slug === "string" && slug.trim() ? slug : null,
+    row.title,
+    row.id,
+  );
+}
+
+/** A published original's headline path, with its offset public id
+ *  and its stored editorial slug when it has one. */
+export function originalLoc(orig: OriginalRow): string {
+  return storyPathFor(orig.slug, orig.title, orig.id + ORIGINAL_ID_OFFSET);
+}
+
 export function localizedUrl(path: string, lang: string): string {
   const base = origin();
-  if (lang === "en") return `${base}/${path}`;
-  const glue = path.includes("?") ? "&" : "?";
-  return `${base}/${path}${glue}lang=${lang}`;
+  // Paths arrive in both shapes: "?story=..." (no leading slash) and
+  // "/news/<slug>-<id>" (leading slash). Strip one leading slash so
+  // a headline path never becomes a double-slash URL.
+  const clean = path.startsWith("/") ? path.slice(1) : path;
+  if (lang === "en") return `${base}/${clean}`;
+  const glue = clean.includes("?") ? "&" : "?";
+  return `${base}/${clean}${glue}lang=${lang}`;
 }
 
 export function hreflangLinks(path: string): string {

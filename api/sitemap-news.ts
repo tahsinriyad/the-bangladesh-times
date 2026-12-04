@@ -11,6 +11,7 @@ import {
   imageBlock,
   localizedUrl,
   newsRows,
+  storyLoc,
   xmlEscape,
 } from "./_sitemap-lib.js";
 
@@ -24,7 +25,7 @@ export default async function handler(_req: VercelReq, res: VercelRes) {
     '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:news="http://www.google.com/schemas/sitemap-news/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">',
   );
   for (const row of news) {
-    const path = `?story=${row.id}`;
+    const path = storyLoc(row);
     const published = row.publishedAt.toISOString();
     out.push("  <url>");
     out.push(`    <loc>${xmlEscape(localizedUrl(path, "en"))}</loc>`);

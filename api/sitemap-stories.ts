@@ -1,16 +1,18 @@
 // GET /sitemap-stories.xml — every story that is NOT in the Google
 // News file (older than 48 hours, or beyond the 1,000-URL news cap),
 // as plain URLs with NO <news:news> tags, plus published original
-// articles as ?story=original-<id> URLs. Part of the /sitemap.xml
-// index. A scheduled original only enters once its scheduled time
-// passes.
+// articles as headline URLs. Part of the /sitemap.xml index. A
+// scheduled original only enters once its scheduled time passes.
+// Every story URL is its headline URL (/news/<slug>-<id>).
 
 import type { VercelReq, VercelRes } from "./_lib.js";
 import {
   fetchSitemapData,
   imageBlock,
   localizedUrl,
+  originalLoc,
   plainRows,
+  storyLoc,
   xmlEscape,
 } from "./_sitemap-lib.js";
 
@@ -24,7 +26,7 @@ export default async function handler(_req: VercelReq, res: VercelRes) {
     '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">',
   );
   for (const row of plain) {
-    const path = `?story=${row.id}`;
+    const path = storyLoc(row);
     const published = row.publishedAt.toISOString();
     out.push("  <url>");
     out.push(`    <loc>${xmlEscape(localizedUrl(path, "en"))}</loc>`);
@@ -36,7 +38,7 @@ export default async function handler(_req: VercelReq, res: VercelRes) {
   }
   for (const orig of originals) {
     if (orig.scheduledAt && orig.scheduledAt > now) continue;
-    const path = `?story=original-${orig.id}`;
+    const path = originalLoc(orig);
     const published = (orig.publishedAt ?? orig.createdAt).toISOString();
     const title = orig.seoTitle ?? orig.title;
     out.push("  <url>");

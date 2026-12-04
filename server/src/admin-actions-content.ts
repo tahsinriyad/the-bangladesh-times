@@ -52,7 +52,7 @@ const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 
 // The sitemap (getSitemap in actions.ts, and api/sitemap.ts on Vercel)
 // lists these static views plus every cached RSS story plus every
-// published original article (as ?story=original-<id> URLs).
+// published original article (as headline /news/<slug>-<id> URLs).
 // 21 views: front page, live, 10 sections, photos, archive and the 7
 // trust pages — count them in SITEMAP_VIEWS (actions.ts) / VIEWS
 // (api/_sitemap-lib.ts) before changing this number. It used to say

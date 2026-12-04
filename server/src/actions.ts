@@ -34,6 +34,7 @@ import * as schema from "./schema.js";
 import { adminActions } from "./admin-actions.js";
 import { auditLog, getSetting, getSiteMode, requireAdmin, type SiteMode } from "./admin-auth.js";
 import { sanitizeAdHtml, safeAdUrl } from "./ad-sanitize.js";
+import { storyPathFor, storyUrlFor } from "./story-url.js";
 import {
   issueBotChallenge,
   verifyBotChallenge,
@@ -478,6 +479,11 @@ const articleShape = z.object({
   language: z.string(),
   author: z.string().nullable(),
   imageUrl: z.string().nullable(),
+  // The story's stored headline slug (null for RSS rows, which have
+  // no stored slug — the client derives their headline URL from the
+  // title). Originals carry their stored editorial slug, so the
+  // share button and the sitemap build the same headline URL.
+  slug: z.string().nullable(),
   topic: z.string().nullable(),
   publishedAt: z.string(),
   // Real last-modified time of our stored copy (articles.updated_at /
@@ -513,6 +519,9 @@ function toArticle(row: ArticleRow, bookmarkedIds: Set<number>): ArticleOut {
     updatedAt: row.updatedAt.toISOString(),
     views: row.views,
     bookmarked: bookmarkedIds.has(row.id),
+    // RSS rows have no stored slug: the client and the sitemap
+    // derive the headline slug from the title instead.
+    slug: null,
   };
 }
 
@@ -522,8 +531,9 @@ function toArticle(row: ArticleRow, bookmarkedIds: Set<number>): ArticleOut {
 // rows, but the two id spaces collide (both auto-increment from 1),
 // so public original ids are offset by this much. The admin panel
 // uses the real ids; only the public listArticles/search surface
-// carries offset ids, and the story URL names the real id
-// (?story=original-<id>) so a reader link never depends on the offset.
+// carries offset ids, and the story URL is the headline URL
+// (/news/<headline-slug>-<offsetId>), so a reader link never depends
+// on the offset alone.
 export const ORIGINAL_ID_OFFSET = 1_000_000_000;
 
 /** One published original article as a public list row. */
@@ -532,7 +542,7 @@ function toOriginalPublic(
 ): ArticleOut {
   return {
     id: row.id + ORIGINAL_ID_OFFSET,
-    url: `${SITE_ORIGIN}/?story=original-${row.id}`,
+    url: storyUrlFor(row.slug, row.title, row.id + ORIGINAL_ID_OFFSET),
     title: row.title,
     description: row.summary,
     source: "The Bangladesh Times",
@@ -547,6 +557,7 @@ function toOriginalPublic(
     // Bookmarks reference RSS rows only, so an original is never
     // bookmarked in this shape.
     bookmarked: false,
+    slug: row.slug,
   };
 }
 
@@ -941,9 +952,13 @@ const HREFLANG_CODES = [
 ] as const;
 
 function localizedUrl(path: string, lang: string): string {
-  if (lang === "en") return `${SITE_ORIGIN}/${path}`;
-  const glue = path.includes("?") ? "&" : "?";
-  return `${SITE_ORIGIN}/${path}${glue}lang=${lang}`;
+  // Paths arrive in both shapes: "?story=..." (no leading slash) and
+  // "/news/<slug>-<id>" (leading slash). Strip one leading slash so
+  // a headline path never becomes a double-slash URL.
+  const clean = path.startsWith("/") ? path.slice(1) : path;
+  if (lang === "en") return `${SITE_ORIGIN}/${clean}`;
+  const glue = clean.includes("?") ? "&" : "?";
+  return `${SITE_ORIGIN}/${clean}${glue}lang=${lang}`;
 }
 
 function xmlEscape(value: string): string {
@@ -2535,9 +2550,11 @@ function parseStoredTopics(stored: string | null): BriefingTopic[] {
 }
 
 // Every "Read the full story" link in the briefing goes to our own
-// reader — never to the publisher's site.
-const PORTAL_STORY_URL = (id: number) =>
-  `https://thebangladeshtimes.asf.run/?story=${id}`;
+// reader — never to the publisher's site. The link is the story's
+// headline URL (/news/<headline-slug>-<id>), derived from the
+// original headline so it never moves with translation.
+const PORTAL_STORY_URL = (title: string, id: number) =>
+  storyUrlFor(null, title, id);
 
 // The briefing is dated by the Asia/Dhaka calendar: dateKey (YYYY-MM-DD)
 // keys the once-a-day send log, label ("Friday, 4 December 2026") dates
@@ -2595,7 +2612,7 @@ function composeBriefingBody(args: {
     if (story.imageUrl) {
       lines.push(`Photo: ${story.imageUrl}`);
     }
-    lines.push(`Read: ${PORTAL_STORY_URL(story.id)}`);
+    lines.push(`Read: ${PORTAL_STORY_URL(story.title, story.id)}`);
     lines.push("");
   });
 
@@ -2665,11 +2682,11 @@ function composeBriefingHtml(args: {
       return [
         `<p style="margin:0 0 16px 0;font-family:Georgia,serif;font-size:16px;line-height:1.5;color:#1a1a1a;">`,
         story.imageUrl
-          ? `<a href="${PORTAL_STORY_URL(story.id)}"><img src="${escapeHtml(story.imageUrl)}" alt="" style="display:block;width:100%;max-width:560px;height:auto;border:0;margin:0 0 8px 0;"></a>`
+          ? `<a href="${PORTAL_STORY_URL(story.title, story.id)}"><img src="${escapeHtml(story.imageUrl)}" alt="" style="display:block;width:100%;max-width:560px;height:auto;border:0;margin:0 0 8px 0;"></a>`
           : "",
         `<strong>${i + 1}. ${escapeHtml(story.title)}</strong> — ${escapeHtml(story.source)}<br>`,
         summary ? `${escapeHtml(summary)}<br>` : "",
-        `<a href="${PORTAL_STORY_URL(story.id)}" style="color:#095220;">Read the full story</a>`,
+        `<a href="${PORTAL_STORY_URL(story.title, story.id)}" style="color:#095220;">Read the full story</a>`,
         `</p>`,
       ].join("");
     })
@@ -3006,7 +3023,7 @@ export const Actions = {
 
   getSitemap: defineAction({
     description:
-      "Generates the portal's XML sitemap on demand from the live story cache: the front page, the live blog, every section and the trust pages — each with hreflang alternates for the ten languages — plus every live story as ?story= URLs carrying Google News sitemap data (publisher, language, publication date, headline), plus every published original article as ?story=original-<id> URLs. Because it is built from the cache at request time, new stories enter the sitemap as they arrive.",
+      "Generates the portal's XML sitemap on demand from the live story cache: the front page, the live blog, every section and the trust pages — each with hreflang alternates for the ten languages — plus every live story as headline URLs (/news/<headline-slug>-<id>) carrying Google News sitemap data (publisher, language, publication date, headline), plus every published original article as headline URLs. Because it is built from the cache at request time, new stories enter the sitemap as they arrive.",
     request: z.object({}),
     response: z.object({
       xml: z.string(),
@@ -3042,7 +3059,7 @@ export const Actions = {
         out.push("  </url>");
       }
       for (const row of liveRows) {
-        const path = `?story=${row.id}`;
+        const path = storyPathFor(null, row.title, row.id);
         const published = row.publishedAt.toISOString();
         out.push("  <url>");
         out.push(`    <loc>${xmlEscape(localizedUrl(path, "en"))}</loc>`);
@@ -3074,9 +3091,9 @@ export const Actions = {
         }
         out.push("  </url>");
       }
-      // Published original articles: our own stories, as
-      // ?story=original-<id> URLs with their SEO title when set. A
-      // scheduled original only enters once its scheduled time passes.
+      // Published original articles: our own stories, as headline
+      // URLs with their stored editorial slug. A scheduled original
+      // only enters once its scheduled time passes.
       // Wrapped so a missing admin table can never break the sitemap.
       let originalCount = 0;
       try {
@@ -3092,7 +3109,11 @@ export const Actions = {
         for (const orig of originals) {
           if (orig.scheduledAt && orig.scheduledAt > now) continue;
           originalCount += 1;
-          const path = `?story=original-${orig.id}`;
+          const path = storyPathFor(
+            orig.slug,
+            orig.title,
+            orig.id + ORIGINAL_ID_OFFSET,
+          );
           const published = (orig.publishedAt ?? orig.createdAt).toISOString();
           const title = orig.seoTitle ?? orig.title;
           out.push("  <url>");

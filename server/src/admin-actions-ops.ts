@@ -41,6 +41,7 @@ import {
 } from "./portal-context.js";
 import { auditLog, countActiveSuperAdmins, generateRecoveryCodes, generateTotpSecret, getAllSettings, getSiteMode, hashPassword, parseSiteMode, publicAdminUser, requireAdmin, revokeAdminSessions, setSetting, setSiteMode, totpUri, type SiteMode } from "./admin-auth.js";
 import { sanitizeAdHtml, isSafeAdUrl } from "./ad-sanitize.js";
+import { storyUrlFor } from "./story-url.js";
 import { parseHomepageSections } from "./admin-actions-content.js";
 import { sendWebPush, type PushSubscription } from "./webpush.js";
 import * as schema from "./schema.js";
@@ -50,7 +51,8 @@ import * as schema from "./schema.js";
 const SITE_ORIGIN = "https://thebangladeshtimes.asf.run";
 const NEWSLETTER_LOGO_URL =
   "https://thebangladeshtimes.asf.run/newsletter-logo.png";
-const PORTAL_STORY_URL = (id: number) => `${SITE_ORIGIN}/?story=${id}`;
+const PORTAL_STORY_URL = (title: string, id: number) =>
+  storyUrlFor(null, title, id);
 
 const tokenField = {
   token: z.string().min(1, "Admin session token is required."),
@@ -1712,7 +1714,7 @@ export const opsAdminActions = {
             );
           }
           if (story.imageUrl) lines.push(`Photo: ${story.imageUrl}`);
-          lines.push(`Read: ${PORTAL_STORY_URL(story.id)}`, "");
+          lines.push(`Read: ${PORTAL_STORY_URL(story.title, story.id)}`, "");
         }
         lines.push(
           "—",
@@ -1734,11 +1736,11 @@ export const opsAdminActions = {
             return [
               `<p style="margin:0 0 16px 0;font-family:Georgia,serif;font-size:16px;line-height:1.5;color:#1a1a1a;">`,
               story.imageUrl
-                ? `<a href="${PORTAL_STORY_URL(story.id)}"><img src="${escapeHtml(story.imageUrl)}" alt="" style="display:block;width:100%;max-width:560px;height:auto;border:0;margin:0 0 8px 0;"></a>`
+                ? `<a href="${PORTAL_STORY_URL(story.title, story.id)}"><img src="${escapeHtml(story.imageUrl)}" alt="" style="display:block;width:100%;max-width:560px;height:auto;border:0;margin:0 0 8px 0;"></a>`
                 : "",
               `<strong>${i + 1}. ${escapeHtml(story.title)}</strong> — ${escapeHtml(story.source)}<br>`,
               summary ? `${escapeHtml(summary)}<br>` : "",
-              `<a href="${PORTAL_STORY_URL(story.id)}" style="color:#095220;">Read the full story</a>`,
+              `<a href="${PORTAL_STORY_URL(story.title, story.id)}" style="color:#095220;">Read the full story</a>`,
               `</p>`,
             ].join("");
           })
