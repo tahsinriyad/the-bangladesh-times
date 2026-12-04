@@ -57,6 +57,10 @@
    "destination": "/api/prerender"
   },
   {
+   "source": "/index.html",
+   "destination": "/app.html"
+  },
+  {
    "destination": "/api/prerender?page=about",
    "source": "/about"
   },
@@ -109,7 +113,7 @@
    "source": "/actions"
   },
   {
-   "destination": "/index.html",
+   "destination": "/app.html",
    "source": "/:slug([A-Za-z0-9]{22})"
   }
  ]

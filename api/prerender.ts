@@ -309,14 +309,16 @@ async function loadHeadlines(
   }
 }
 
-/** The live static shell (client/dist/index.html), fetched directly
- *  as /index.html so the "/" → /api/prerender rewrite cannot loop.
- *  Falls back to a minimal shell carrying the same head when the
- *  fetch fails — the crawler still gets title, meta and the
- *  rendered headlines. */
+/** The live static shell (client/dist/app.html), fetched directly
+ *  as /app.html so the "/" → /api/prerender rewrite cannot loop
+ *  (dist/index.html is excluded from the Vercel deployment via
+ *  .vercelignore — it is the Muse space entry and must stay in the
+ *  repo — so /app.html is the served copy). Falls back to a minimal
+ *  shell carrying the same head when the fetch fails — the crawler
+ *  still gets title, meta and the rendered headlines. */
 async function loadShell(): Promise<string> {
   try {
-    const res = await fetch(`${ORIGIN}/index.html`, {
+    const res = await fetch(`${ORIGIN}/app.html`, {
       headers: {
         "user-agent": "TBT-Prerender/1.0",
         accept: "text/html",
