@@ -54,12 +54,16 @@ async function completeWithOpenAI<T>(
   const model = process.env.OPENAI_MODEL ?? "gpt-4o-mini";
 
   // Groq (and OpenAI) reject response_format json_object unless the
-  // prompt itself contains the word "json" — append the instruction
-  // here so every caller is covered (translateAndCache + the other
-  // ctx.inference.complete call site).
+  // prompt itself contains the word "json" — and the model never sees
+  // the zod schema, so the shape must be spelled out too, or it
+  // guesses a different top-level key and the parse fails. Both call
+  // sites expect { items: [...] }, so state it here and cover both.
   const jsonPrompt =
     prompt +
-    "\n\nReturn the result as a JSON object matching the requested schema.";
+    "\n\nReturn the result as a JSON object with a single top-level " +
+    'key "items" whose value is an array of objects matching the ' +
+    "requested fields, one entry per input item, keeping each item's " +
+    "id/index unchanged.";
 
   const callOnce = async (): Promise<T> => {
     const res = await fetch(`${baseUrl}/chat/completions`, {
