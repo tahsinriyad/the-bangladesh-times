@@ -50,6 +50,7 @@
 import {
   createHash,
   randomBytes,
+  randomInt,
   scryptSync,
   timingSafeEqual,
   createHmac,
@@ -529,7 +530,10 @@ export function parseRecoveryHashes(stored: string | null): string[] {
 // hashes with a 15-minute expiry (see password_resets).
 
 export function generateResetCode(): string {
-  return String(Math.floor(100000 + Math.random() * 900000));
+  // Cryptographic randomness: the old Math.random code shared its
+  // seed space with every other Math.random caller, and a 6-digit
+  // code with a per-IP-only lockout was guessable across IPs.
+  return String(randomInt(100000, 1000000));
 }
 
 export function hashResetCode(code: string): string {
@@ -736,6 +740,21 @@ export async function setSiteMode(
 ): Promise<void> {
   await setSetting(ctx, "site_mode", mode);
   await setSetting(ctx, "maintenance_mode", mode === "maintenance" ? "1" : "0");
+}
+
+/** Freeze means the edition is paused: no new news may go live and
+ *  no outbound mail or push may be triggered — not even by an admin.
+ *  Draft edits and reads stay usable; only the actions that would
+ *  publish or notify are refused, with the mode switch named as the
+ *  way back. Maintenance keeps the panel usable (F-76), so this
+ *  refuses Freeze only. */
+export async function requireNotFrozen(ctx: PortalCtx): Promise<void> {
+  const mode = await getSiteMode(ctx);
+  if (mode === "freeze") {
+    throw new Error(
+      "The site is frozen right now — publishing and sending are paused. Switch the site mode back to Normal in Admin → Settings → Maintenance first.",
+    );
+  }
 }
 
 /* --------------------------------- misc ----------------------------------- */

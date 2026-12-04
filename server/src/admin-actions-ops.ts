@@ -39,7 +39,7 @@ import {
   definePortalAction,
   type PortalCtx,
 } from "./portal-context.js";
-import { auditLog, countActiveSuperAdmins, generateRecoveryCodes, generateTotpSecret, getAllSettings, getSiteMode, hashPassword, parseSiteMode, publicAdminUser, requireAdmin, revokeAdminSessions, setSetting, setSiteMode, totpUri, type SiteMode } from "./admin-auth.js";
+import { auditLog, countActiveSuperAdmins, generateRecoveryCodes, generateTotpSecret, getAllSettings, getSiteMode, hashPassword, parseSiteMode, publicAdminUser, requireAdmin, requireNotFrozen, revokeAdminSessions, setSetting, setSiteMode, totpUri, type SiteMode } from "./admin-auth.js";
 import { sanitizeAdHtml, isSafeAdUrl } from "./ad-sanitize.js";
 import { storyUrlFor } from "./story-url.js";
 import { parseHomepageSections } from "./admin-actions-content.js";
@@ -1374,9 +1374,22 @@ export const opsAdminActions = {
           : "send_failed";
       }
 
+      // "replied" is earned only when the email actually went out:
+      // a failed send keeps the message's previous status so the
+      // admin still sees it needs attention — and can retry — instead
+      // of a "replied" that the reader never received.
+      const set: {
+        reply: string;
+        status: string;
+        repliedAt?: Date;
+      } = { reply, status: row.status };
+      if (emailStatus === "sent") {
+        set.status = "replied";
+        set.repliedAt = new Date();
+      }
       await db
         .update(schema.contactMessages)
-        .set({ reply, status: "replied", repliedAt: new Date() })
+        .set(set)
         .where(eq(schema.contactMessages.id, args.contactId));
       await writeAudit(ctx, actor.id, "admin_reply_contact", "contact_message", args.contactId, {
         emailStatus,
@@ -1474,41 +1487,57 @@ export const opsAdminActions = {
     async handler(ctx, args) {
       const { user: actor } = await requireAdmin(ctx, args.token, "newsletter.*");
       const db = ctx.db();
+      // Email addresses are case-insensitive: store them lowercase
+      // so Test@x.com and test@x.com can never become two rows that
+      // both get the briefing. Topics are normalised to the known
+      // briefing topics, exactly like the public subscribe path.
+      const email = args.email.toLowerCase();
+      const allowedTopics = new Set(BRIEFING_TOPICS);
+      const topics = args.topics.filter(
+        (t): t is (typeof BRIEFING_TOPICS)[number] =>
+          (allowedTopics as Set<string>).has(t),
+      );
       const existing = await db
         .select()
         .from(schema.newsletterSubscribers)
-        .where(eq(schema.newsletterSubscribers.email, args.email))
+        .where(eq(schema.newsletterSubscribers.email, email))
         .limit(1);
+      // An empty topic list on an existing subscriber keeps the
+      // topics they already chose — it must not wipe them to null.
       const topicsValue =
-        args.topics.length > 0 ? JSON.stringify(args.topics) : null;
+        topics.length > 0
+          ? JSON.stringify(topics)
+          : existing[0]
+            ? existing[0].topics
+            : null;
       let subscriberRow: typeof schema.newsletterSubscribers.$inferSelect;
       let created: boolean;
       if (existing[0]) {
         await db
           .update(schema.newsletterSubscribers)
           .set({ topics: topicsValue })
-          .where(eq(schema.newsletterSubscribers.email, args.email));
-        await writeAudit(ctx, actor.id, "admin_update_subscriber", "subscriber", args.email, {
-          topics: args.topics,
+          .where(eq(schema.newsletterSubscribers.email, email));
+        await writeAudit(ctx, actor.id, "admin_update_subscriber", "subscriber", email, {
+          topics,
         });
         subscriberRow = { ...existing[0], topics: topicsValue };
         created = false;
       } else {
         const inserted = await db
           .insert(schema.newsletterSubscribers)
-          .values({ email: args.email, topics: topicsValue })
+          .values({ email, topics: topicsValue })
           .returning();
         const row = inserted[0];
         if (!row) throw new Error("The subscriber could not be added.");
-        await writeAudit(ctx, actor.id, "admin_add_subscriber", "subscriber", args.email, {
-          topics: args.topics,
+        await writeAudit(ctx, actor.id, "admin_add_subscriber", "subscriber", email, {
+          topics,
         });
         subscriberRow = row;
         created = true;
       }
       return {
-        email: args.email,
-        topics: args.topics,
+        email,
+        topics: parseTopics(subscriberRow.topics),
         created,
         subscriber: {
           id: subscriberRow.id,
@@ -1582,6 +1611,8 @@ export const opsAdminActions = {
     privileged: ["sendBriefingEmail"],
     async handler(ctx, args) {
       const { user: actor } = await requireAdmin(ctx, args.token, "newsletter.*");
+      // A frozen site sends nothing — not even by explicit admin send.
+      await requireNotFrozen(ctx);
       const db = ctx.db();
       const { key: dateKey, label: dateLabel } = dhakaToday();
 
@@ -1881,16 +1912,21 @@ export const opsAdminActions = {
           groups: groupReports,
         };
       }
-      if (!alreadyLogged) {
+      if (!alreadyLogged && sendError === null) {
+        // Only a fully successful first send of the day is logged:
+        // a partial send logs nothing, so the 07:00 scheduled send
+        // can still reach the subscribers this send missed instead
+        // of seeing "already_sent" and skipping them.
         await db
           .insert(schema.briefingSends)
           .values({ dateKey, recipients: sentTotal, sentAt: new Date() })
           .onConflictDoNothing();
       }
+      const loggedNow = !alreadyLogged && sendError === null;
       await writeAudit(ctx, actor.id, "admin_send_briefing", "briefing", dateKey, {
         recipients: sentTotal,
         stories: totalStories,
-        loggedToday: !alreadyLogged,
+        loggedToday: loggedNow,
         groups: groupReports,
       });
       const finalStatus: "sent" | "partial" =
@@ -1900,7 +1936,7 @@ export const opsAdminActions = {
         recipients: sentTotal,
         stories: totalStories,
         dateKey,
-        loggedToday: !alreadyLogged,
+        loggedToday: loggedNow,
         error: sendError,
         sent: true,
         topicsHonoured: true,
@@ -2359,7 +2395,11 @@ export const opsAdminActions = {
           body: args.body,
           url: args.url ?? null,
         };
-        if (args.status !== undefined) set.status = args.status;
+        // Saving never marks a notification sent: only adminSendPush
+        // may set "sent" (or "not_configured"), so a draft cannot be
+        // relabelled as delivered by editing it. "draft" is the only
+        // status a save may write.
+        if (args.status === "draft") set.status = "draft";
         await db
           .update(schema.pushNotifications)
           .set(set)
@@ -2415,6 +2455,8 @@ export const opsAdminActions = {
     }),
     async handler(ctx, args) {
       const { user: actor } = await requireAdmin(ctx, args.token, "newsletter.*");
+      // A frozen site sends nothing — not even by explicit admin send.
+      await requireNotFrozen(ctx);
       const db = ctx.db();
       const rows = await db
         .select()
@@ -2603,6 +2645,11 @@ export const opsAdminActions = {
     async handler(ctx, args) {
       const { user: actor } = await requireAdmin(ctx, args.token, "settings.*");
       let flat: Record<string, string>;
+      // True when the mode in this save comes only from the legacy
+      // maintenanceMode boolean (no explicit siteMode): such a save
+      // must never silently drop Freeze or Under Attack — those modes
+      // are only left through the Site Mode switch.
+      let modeViaFlagOnly = false;
       if (
         typeof args.settings === "object" &&
         args.settings !== null &&
@@ -2625,6 +2672,9 @@ export const opsAdminActions = {
           );
         }
         flat = flattenSettings(parsed.data);
+        modeViaFlagOnly =
+          parsed.data.siteMode === undefined &&
+          parsed.data.maintenanceMode !== undefined;
       } else {
         const record = args.settings as Record<string, string | boolean>;
         const unknown = Object.keys(record).filter(
@@ -2636,6 +2686,8 @@ export const opsAdminActions = {
           );
         }
         flat = {};
+        modeViaFlagOnly =
+          !("site_mode" in record) && "maintenance_mode" in record;
         for (const [key, value] of Object.entries(record)) {
           if (key === "site_mode") {
             if (
@@ -2689,6 +2741,18 @@ export const opsAdminActions = {
         throw new Error(
           'GA4 Measurement ID must look like G-XXXXXXXXXX (a "G-" followed by letters and digits). Leave it empty if you do not have one yet — GA4 stays not configured instead of pretending to work.',
         );
+      }
+      // A lone maintenanceMode save must never silently drop Freeze
+      // or Under Attack (see modeViaFlagOnly above): those modes are
+      // only left through the Site Mode switch, which refuses the
+      // same way.
+      if (modeViaFlagOnly) {
+        const currentMode = await getSiteMode(ctx);
+        if (currentMode === "under_attack" || currentMode === "freeze") {
+          throw new Error(
+            `The site is in ${currentMode === "freeze" ? "Freeze" : "Under Attack"} mode — a maintenance-mode save cannot change it. Use the Site Mode switch in Admin → Settings → Maintenance to leave ${currentMode === "freeze" ? "Freeze" : "Under Attack"} first.`,
+          );
+        }
       }
       for (const [key, value] of Object.entries(flat)) {
         await setSetting(ctx, key, value);

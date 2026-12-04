@@ -34,7 +34,7 @@ import {
   type PortalActionDef,
   type PortalCtx as Ctx,
 } from "./portal-context.js";
-import { requireAdmin, auditLog } from "./admin-auth.js";
+import { requireAdmin, requireNotFrozen, auditLog } from "./admin-auth.js";
 import {
   and,
   desc,
@@ -1006,6 +1006,11 @@ export const newsAdminActions: Record<string, PortalActionDef> = {
         args.token,
         "news.write",
       );
+      // Publishing goes live immediately: refused while frozen.
+      // Drafts and scheduled stories may still be created — a
+      // scheduled story cannot go live while frozen (see
+      // publishDueOriginals).
+      if (args.status === "published") await requireNotFrozen(ctx);
       const db = ctx.db();
       if (args.linkedId !== undefined && args.linkedId !== null) {
         await getOriginalOrThrow(db, args.linkedId);
@@ -1151,6 +1156,12 @@ export const newsAdminActions: Record<string, PortalActionDef> = {
           ? bilingual.body
           : row.body;
       const nextStatus = args.status ?? row.status;
+      // Moving INTO published goes live immediately: refused while
+      // frozen. Editing an already-published story, or a draft /
+      // scheduled edit, stays allowed.
+      if (args.status === "published" && row.status !== "published") {
+        await requireNotFrozen(ctx);
+      }
       const nextScheduledAt =
         args.scheduledAt !== undefined
           ? args.scheduledAt
@@ -1397,6 +1408,10 @@ export const newsAdminActions: Record<string, PortalActionDef> = {
         args.token,
         "news.write",
       );
+      // Bulk publish/approve puts stories live: refused while frozen.
+      if (args.action === "publish" || args.action === "approve") {
+        await requireNotFrozen(ctx);
+      }
       const db = ctx.db();
       const updatedIds: number[] = [];
       const skipped: { id: number; reason: string }[] = [];

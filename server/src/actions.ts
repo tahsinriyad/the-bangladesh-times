@@ -651,8 +651,14 @@ function hiddenExclusion(hiddenIds: Set<number>): SQL | undefined {
  *  the list handlers), so a scheduled story goes live at/after its
  *  time with no admin action. The update matches only rows still
  *  "scheduled", so a second run — or two racing runs — can never
- *  publish the same story twice. Returns the number published. */
+ *  publish the same story twice. Returns the number published.
+ *  Frozen/paused modes publish nothing: a scheduled story whose
+ *  time arrives during Freeze, Maintenance or Under Attack stays
+ *  scheduled until the site is Normal again — otherwise the modes
+ *  would not actually freeze the edition. */
 async function publishDueOriginals(ctx: Ctx): Promise<number> {
+  const mode = await getSiteMode(ctx);
+  if (mode !== "normal") return 0;
   const db = ctx.db();
   const now = new Date();
   try {
@@ -2791,6 +2797,26 @@ async function pickBriefingStories(
       ...newest.filter((s) => !seenIds.has(s.id)),
     ].slice(0, 8);
   }
+  // Stories hidden or archived by an admin override never go out
+  // in the scheduled briefing either — the admin "Send now" copy
+  // already filtered them, the scheduled pick did not.
+  if (stories.length > 0) {
+    const overrides = await db
+      .select()
+      .from(schema.articleOverrides)
+      .where(
+        inArray(
+          schema.articleOverrides.articleId,
+          stories.map((s) => s.id),
+        ),
+      );
+    const blocked = new Set(
+      overrides
+        .filter((o) => o.hidden === 1 || o.archived === 1)
+        .map((o) => o.articleId),
+    );
+    stories = stories.filter((s) => !blocked.has(s.id));
+  }
   return stories;
 }
 
@@ -2826,8 +2852,10 @@ async function refreshFeedCore(
 }> {
   const db = ctx.db();
   // Scheduled originals whose time has come go live on this run
-  // too — the 15-minute cron is the auto-publish trigger, and it
-  // runs before the mode gate below.
+  // too — the 15-minute cron is the auto-publish trigger. In a
+  // paused mode publishDueOriginals itself no-ops (see its own
+  // comment), so nothing goes live while the edition is frozen,
+  // and the mode gate below still stops the feed fetch.
   await publishDueOriginals(ctx);
   // In maintenance, under-attack and freeze modes no new news is
   // fetched from any source — the cached edition stays as it is.
@@ -3413,6 +3441,9 @@ export const Actions = {
     request: z.object({ articleId: z.number().int().positive() }),
     response: z.object({ bookmarked: z.boolean() }),
     async handler(ctx, args) {
+      // Freeze/Maintenance stop writes even by direct API call —
+      // the client hides the button, but the server is the guard.
+      await requireWritableSite(ctx);
       const db = ctx.db();
       // Bookmarks reference RSS rows only (the bookmarks table's
       // article_id points at the articles table), so an original
@@ -3457,6 +3488,9 @@ export const Actions = {
     request: z.object({ articleId: z.number().int().positive() }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
+      // A view is a write (read_history + view count): frozen and
+      // maintenance editions do not record it, even by direct call.
+      await requireWritableSite(ctx);
       const db = ctx.db();
       // C6: an original article's view counts on its own row (its
       // public id is offset by ORIGINAL_ID_OFFSET); read history is
@@ -3538,6 +3572,7 @@ export const Actions = {
     request: z.object({}),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx): Promise<{ ok: true }> {
+      await requireWritableSite(ctx);
       const db = ctx.db();
       await db.delete(schema.readHistory);
       ctx.invalidateQueries();

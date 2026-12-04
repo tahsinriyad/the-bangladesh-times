@@ -191,7 +191,7 @@ export function sanitizeAdHtml(input: unknown): string {
       if (attrName === "target" && value !== "_blank" && value !== "_self") {
         continue;
       }
-      attrs.push(`${attrName}="${escapeAttr(value)}`);
+      attrs.push(`${attrName}="${escapeAttr(value)}"`);
     }
     // Links that open a new tab always get rel="noopener" so the new
     // page cannot reach window.opener.
