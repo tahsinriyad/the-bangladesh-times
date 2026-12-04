@@ -922,6 +922,7 @@ const SITEMAP_VIEWS: { path: string; changefreq: string; priority: string }[] = 
   { path: "terms", changefreq: "monthly", priority: "0.3" },
   { path: "disclaimer", changefreq: "monthly", priority: "0.3" },
   { path: "cookies", changefreq: "monthly", priority: "0.3" },
+  { path: "sitemap", changefreq: "monthly", priority: "0.4" },
 ];
 
 // The ten interface languages, as hreflang codes. English is the
@@ -3129,7 +3130,7 @@ export const Actions = {
 
   getRobotsTxt: defineAction({
     description:
-      "Returns the portal's robots.txt content: every crawler may index the whole portal, the personal Saved and Recently Read views are disallowed, and the sitemap is named. Kept beside getSitemap so the two files can never disagree.",
+      "Returns the portal's robots.txt content: every crawler may index the whole portal; the personal Saved and Recently Read views, the legacy ?page= and ?story= query forms, and /api/ are disallowed; the sitemap is named. Kept beside getSitemap so the two files can never disagree.",
     request: z.object({}),
     response: z.object({ text: z.string() }),
     async handler(): Promise<{ text: string }> {
@@ -3156,8 +3157,15 @@ export const Actions = {
         "# robots.txt for The Bangladesh Times",
         "# Every crawler is welcome across the whole portal, including",
         "# AI crawlers and AI search assistants, named explicitly below.",
-        "# The Saved and Recently Read views are personal and carry",
-        "# nothing to index, so their query forms are disallowed.",
+        "# What is disallowed, and why:",
+        "# - /?section=saved and /?section=history are personal views",
+        "#   with nothing to index.",
+        "# - The legacy query forms /?page= and /?story= are disallowed",
+        "#   because every trust page has a clean direct URL (/about,",
+        "#   /faq, ...) and every story has a headline URL",
+        "#   (/news/<slug>-<id>); those canonical forms are what search",
+        "#   engines should index.",
+        "# - /api/ is the portal's server endpoint, not content.",
         "# Plain-text facts about this site for AI assistants: /llms.txt",
         "",
       ];
@@ -3167,6 +3175,9 @@ export const Actions = {
         "Allow: /",
         "Disallow: /?section=saved",
         "Disallow: /?section=history",
+        "Disallow: /?page=",
+        "Disallow: /?story=",
+        "Disallow: /api/",
         "",
         `Sitemap: ${SITE_ORIGIN}/sitemap.xml`,
         "",

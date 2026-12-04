@@ -34,6 +34,7 @@ export const TRUST_PAGES: readonly string[] = [
   "terms",
   "disclaimer",
   "cookies",
+  "sitemap",
 ];
 
 /** True when the page key is a trust page with a clean URL. The
@@ -205,6 +206,11 @@ export const SEO_VIEWS: Record<string, SeoView> = {
     title: "Cookie Policy",
     description:
       "The Bangladesh Times cookie policy: the portal sets no advertising or tracking cookies; language and theme preferences stay in the reader's own browser.",
+  },
+  sitemap: {
+    title: "Sitemap — Every Page on The Bangladesh Times",
+    description:
+      "The sitemap for The Bangladesh Times: every news section, every trust page and the machine-readable sitemap files.",
   },
   seo: {
     title: "Sitemap & robots.txt",

@@ -1909,6 +1909,7 @@ export type ExtraStrings = {
   pageTerms: string;
   pageDisclaimer: string;
   pageCookies: string;
+  pageSitemap: string;
   pageFaq: string;
   backToFront: string;
   contactName: string;
@@ -1949,6 +1950,7 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     pageTerms: "Terms of Use",
     pageDisclaimer: "Disclaimer",
     pageCookies: "Cookie Policy",
+    pageSitemap: "Sitemap",
     pageFaq: "FAQ",
     backToFront: "Back to the front page",
     contactName: "Your name",
@@ -1990,6 +1992,7 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     pageTerms: "ব্যবহারের শর্তাবলি",
     pageDisclaimer: "দায়মুক্তি",
     pageCookies: "কুকি নীতি",
+    pageSitemap: "সাইটম্যাপ",
     pageFaq: "প্রশ্নোত্তর",
     backToFront: "প্রথম পাতায় ফিরুন",
     contactName: "আপনার নাম",
@@ -2031,6 +2034,7 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     pageTerms: "उपयोग की शर्तें",
     pageDisclaimer: "अस्वीकरण",
     pageCookies: "कुकी नीति",
+    pageSitemap: "साइटमैप",
     pageFaq: "सामान्य प्रश्न",
     backToFront: "मुख्य पृष्ठ पर वापस जाएं",
     contactName: "आपका नाम",
@@ -2072,6 +2076,7 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     pageTerms: "استعمال کی شرائط",
     pageDisclaimer: "دستبرداری",
     pageCookies: "کوکی پالیسی",
+    pageSitemap: "سائٹ میپ",
     pageFaq: "عمومی سوالات",
     backToFront: "مرکزی صفحے پر واپس جائیں",
     contactName: "آپ کا نام",
@@ -2113,6 +2118,7 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     pageTerms: "شروط الاستخدام",
     pageDisclaimer: "إخلاء المسؤولية",
     pageCookies: "سياسة ملفات تعريف الارتباط",
+    pageSitemap: "خريطة الموقع",
     pageFaq: "الأسئلة الشائعة",
     backToFront: "العودة إلى الصفحة الرئيسية",
     contactName: "اسمك",
@@ -2153,6 +2159,7 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     pageTerms: "Términos de uso",
     pageDisclaimer: "Aviso legal",
     pageCookies: "Política de cookies",
+    pageSitemap: "Mapa del sitio",
     pageFaq: "Preguntas frecuentes",
     backToFront: "Volver a la portada",
     contactName: "Su nombre",
@@ -2194,6 +2201,7 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     pageTerms: "Conditions d'utilisation",
     pageDisclaimer: "Avis de non-responsabilité",
     pageCookies: "Politique relative aux cookies",
+    pageSitemap: "Plan du site",
     pageFaq: "FAQ",
     backToFront: "Retour à la une",
     contactName: "Votre nom",
@@ -2235,6 +2243,7 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     pageTerms: "Nutzungsbedingungen",
     pageDisclaimer: "Haftungsausschluss",
     pageCookies: "Cookie-Richtlinie",
+    pageSitemap: "Sitemap",
     pageFaq: "FAQ",
     backToFront: "Zurück zur Startseite",
     contactName: "Ihr Name",
@@ -2277,6 +2286,7 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     pageTerms: "Условия использования",
     pageDisclaimer: "Отказ от ответственности",
     pageCookies: "Политика использования файлов cookie",
+    pageSitemap: "Карта сайта",
     pageFaq: "Вопросы и ответы",
     backToFront: "Назад на главную",
     contactName: "Ваше имя",
@@ -2318,6 +2328,7 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     pageTerms: "使用条款",
     pageDisclaimer: "免责声明",
     pageCookies: "Cookie 政策",
+    pageSitemap: "网站地图",
     pageFaq: "常见问题",
     backToFront: "返回首页",
     contactName: "您的姓名",

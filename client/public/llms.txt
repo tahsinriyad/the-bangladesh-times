@@ -8,7 +8,14 @@
 - Website: https://thebangladeshtimes.asf.run/
 - About: https://thebangladeshtimes.asf.run/about
 - FAQ: https://thebangladeshtimes.asf.run/faq
-- Sitemap: https://thebangladeshtimes.asf.run/sitemap.xml
+- Privacy Policy: https://thebangladeshtimes.asf.run/privacy
+- Terms of Use: https://thebangladeshtimes.asf.run/terms
+- Disclaimer: https://thebangladeshtimes.asf.run/disclaimer
+- Cookie Policy: https://thebangladeshtimes.asf.run/cookies
+- Contact: https://thebangladeshtimes.asf.run/contact
+- Sitemap (human-readable): https://thebangladeshtimes.asf.run/sitemap
+- Sitemap (XML): https://thebangladeshtimes.asf.run/sitemap.xml
+- Robots: https://thebangladeshtimes.asf.run/robots.txt
 - Contact email: info@thebangladeshtimes.asf.run
 - Developer: Tahsinullah Riyad, full-stack developer (MERN) — tahsinullahriyad@gmail.com
 
@@ -76,8 +83,27 @@ tahsinullahriyad@gmail.com.
   French, German, Russian and Chinese.
 - How do I subscribe to the briefing? Enter your email address in
   the newsletter box on the front page.
-- Is it free to read? Yes, reading the portal is free.
-- Does it write its own news? No — it aggregates headlines and
+- Does it write its own news? Mostly it aggregates headlines and
   summaries from publishers, with attribution and a link to the
-  source. Original articles published by the portal itself are
-  labelled as its own.
+  source. Articles written and published by the portal itself are
+  labelled as its own original articles, bylined to The Bangladesh
+  Times newsroom and to the founder and editor, Tahsinullah Riyad,
+  and carry no other publisher's name.
+- Is it free to read? Yes — no paywall, no reader account, no
+  subscription fee.
+- Are there advertisements? Only the portal's own house
+  advertisements, labelled as advertisements. No third-party
+  advertising network is loaded.
+- How do I report an error? Write to info@thebangladeshtimes.asf.run
+  or use the form on the Contact page, naming the story and saying
+  what is wrong.
+- Can I republish a story? Sharing links is free. Republishing the
+  text needs the publisher's permission; the portal's own original
+  articles need the portal's permission, with credit and a link back.
+- How do push notifications work? Allow them and the portal can send
+  breaking-news notifications; turn them off from the footer switch
+  or your browser's site settings at any time.
+- What data does the portal keep about me? See the Privacy Policy:
+  newsletter email, comment name and email, saved stories, reading
+  history and push subscriptions; no advertising or tracking
+  cookies, no reader accounts, no data sold to anyone.
