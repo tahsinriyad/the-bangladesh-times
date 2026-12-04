@@ -5,8 +5,8 @@
 // whether the cron secret and the actions endpoint are set. It never
 // prints secret values — only set / not-set.
 
-import { getClient } from "../deploy/db";
-import { siteOrigin, type VercelReq, type VercelRes } from "./_lib";
+import { getClient } from "../deploy/db.js";
+import { siteOrigin, type VercelReq, type VercelRes } from "./_lib.js";
 
 export default async function handler(_req: VercelReq, res: VercelRes) {
   let database: "ok" | "not_configured" | "unreachable" = "not_configured";

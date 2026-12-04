@@ -7,10 +7,10 @@
 // the story cache from the Turso/libSQL database (deploy/db.ts)
 // instead of ctx.db, so it works on Vercel's serverless runtime.
 
-import { getDb } from "../deploy/db";
-import * as schema from "../server/src/schema";
+import { getDb } from "../deploy/db.js";
+import * as schema from "../server/src/schema.js";
 import { desc } from "drizzle-orm";
-import { siteOrigin, type VercelReq, type VercelRes } from "./_lib";
+import { siteOrigin, type VercelReq, type VercelRes } from "./_lib.js";
 
 const VIEWS: { path: string; changefreq: string; priority: string }[] = [
   { path: "", changefreq: "hourly", priority: "1.0" },

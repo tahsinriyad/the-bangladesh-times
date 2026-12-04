@@ -10,7 +10,7 @@
 // portal's actions endpoint (the refreshFeed action), so the refresh
 // logic lives in exactly one place.
 
-import { invokeAction, isAuthorizedCron, type VercelReq, type VercelRes } from "../_lib";
+import { invokeAction, isAuthorizedCron, type VercelReq, type VercelRes } from "../_lib.js";
 
 export const config = { maxDuration: 300 };
 

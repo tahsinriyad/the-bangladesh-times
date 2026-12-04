@@ -4,7 +4,7 @@
 // every crawler welcome, the personal Saved / Recently Read views
 // disallowed, and the sitemap named on the canonical domain.
 
-import { siteOrigin, type VercelReq, type VercelRes } from "./_lib";
+import { siteOrigin, type VercelReq, type VercelRes } from "./_lib.js";
 
 export default function handler(_req: VercelReq, res: VercelRes) {
   const text = [

@@ -9,7 +9,7 @@
 // action itself guarantees the briefing can never go twice in one
 // Dhaka day.
 
-import { invokeAction, isAuthorizedCron, type VercelReq, type VercelRes } from "../_lib";
+import { invokeAction, isAuthorizedCron, type VercelReq, type VercelRes } from "../_lib.js";
 
 export const config = { maxDuration: 300 };
 

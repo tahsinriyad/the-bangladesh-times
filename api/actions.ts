@@ -18,7 +18,7 @@
 // run them. The cron functions and this dispatcher share the
 // { action, args } JSON contract the client already uses.
 
-import type { VercelReq, VercelRes } from "./_lib";
+import type { VercelReq, VercelRes } from "./_lib.js";
 
 const ACTION_NAMES = [
   "refreshFeed",

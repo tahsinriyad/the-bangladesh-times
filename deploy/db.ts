@@ -18,7 +18,7 @@
 
 import { createClient, type Client } from "@libsql/client";
 import { drizzle, type LibSQLDatabase } from "drizzle-orm/libsql";
-import * as schema from "../server/src/schema";
+import * as schema from "../server/src/schema.js";
 
 export type PortalDb = LibSQLDatabase<typeof schema>;
 
