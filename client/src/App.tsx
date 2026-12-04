@@ -171,14 +171,19 @@ const NAV: { key: TabKey }[] = [
 
 // The active interface language, its string table, and a story-text
 // resolver: a story renders in the reader's language when a translation
-// exists for it. When the story's own language differs from the chosen
-// one and no translation has arrived yet, the story is hidden
-// everywhere — no placeholder, and never the original text in the
-// wrong language — until its translation is complete. `ready` reports
-// whether a story already reads completely in the chosen language, and
-// every list on the page is gated on it; the resolver's own fallback
-// is empty text, so nothing of an untranslated story can render even
-// by accident.
+// exists for it. ENGLISH is the one strict edition: a story whose own
+// language differs from English and whose English translation has not
+// arrived yet is hidden everywhere — no placeholder, and never the
+// original text in the wrong language — until its translation is
+// complete, so English mode never shows Bangla. In EVERY other
+// language the opposite rule applies: a story is NEVER hidden for
+// lack of a translation. Until its translation arrives it shows in
+// its original words (almost always English), and the on-demand
+// translation pass keeps replacing those originals with real
+// translations as they complete. `ready` reports whether a story may
+// be shown in the chosen language, and every list on the page is
+// gated on it; in English the resolver's fallback is empty text, so
+// nothing of an untranslated story can render even by accident.
 type ArticleText = {
   title: string;
   description: string;
@@ -3172,8 +3177,9 @@ function Reader({
     body.data?.status === "ok" ? body.data.paragraphs : null;
   const relatedAll = body.data?.related ?? [];
   // Related coverage and "More to read" obey the same rule as every
-  // other list on the page: a story whose translation has not arrived
-  // yet is not shown at all, in any language slot.
+  // other list on the page: in English a story whose translation has
+  // not arrived yet is not shown at all; in any other language it
+  // shows in its original words until translated.
   const related = relatedAll.filter((a) => ready(a));
   // "More to read" comes from the page's own list, which can overlap
   // the server's related picks (e.g. in a single-publisher filtered
@@ -4260,10 +4266,12 @@ export function App() {
 
   const top5 = useQuery({
     queryKey: ["top5"],
-    // Ten candidates for five slots: the digest only prints stories
-    // that already read completely in the chosen language, so the
+    // Ten candidates for five slots: in English the digest only
+    // prints stories that already read completely in English, so the
     // extra candidates fill the five slots while some of the day's
-    // most-read stories are still being translated.
+    // most-read stories are still being translated. In any other
+    // language every candidate prints (in its original words until
+    // translated).
     queryFn: () => api.listTopStories({ limit: 10 }),
     refetchInterval: 60_000,
   });
@@ -4618,15 +4626,22 @@ export function App() {
   // page reads through the Ui context.
   const [txMap, setTxMap] = useState<Map<string, ArticleText>>(new Map());
   const txRequested = useRef<Set<string>>(new Set());
-  // A story "reads ready" in the chosen language when it was published
-  // in that language or its translation has already arrived.
+  // A story "reads ready" in the chosen language. English is the
+  // strict edition: only when it was published in English or its
+  // English translation has already arrived. In every other language
+  // a story is always ready — it shows in its original words until
+  // its translation arrives, so switching language can never empty
+  // the site.
   const isReady = (a: Article) =>
-    a.language === lang || txMap.has(`${lang}:${a.id}`);
+    lang !== "en" || a.language === lang || txMap.has(`${lang}:${a.id}`);
 
-  // Until a story reads ready it is not shown anywhere on the page:
-  // every rendered list below draws from this filtered set, while the
-  // raw `articles` still feeds the translation pass, so a hidden
-  // story's translation is requested and the story appears the moment
+  // Until a story reads ready (English edition only — see above) it
+  // is not shown anywhere on the page: every rendered list below
+  // draws from this filtered set, while the raw `articles` still
+  // feeds the translation pass, so a hidden story's translation is
+  // requested and the story appears the moment it completes. In any
+  // other language this filter passes everything through, and the
+  // translation pass upgrades stories to their real translation as
   // it completes.
   const visibleArticles = useMemo(
     () => articles.filter(isReady),
@@ -4634,8 +4649,10 @@ export function App() {
     [articles, lang, txMap],
   );
 
-  // The lead story is a high-visibility slot: only stories that already
-  // read completely in the chosen language can lead the page.
+  // The lead story is a high-visibility slot: in English only stories
+  // that already read completely in English can lead the page; in
+  // any other language every story may lead (in its original words
+  // until translated).
   // Homepage config from Admin → Homepage (getSiteSettings): the
   // featured story leads the hero when set, the section order drives
   // the front-page previews, and the hero count sizes the top grid —
@@ -4752,8 +4769,10 @@ export function App() {
   // banner (listBreaking, which also puts the homepage's chosen
   // breaking story first); the freshest wires fill the rest.
   const breakingItems = useMemo(() => {
-    // The banner is a high-visibility slot: only stories that already
-    // read completely in the chosen language may appear in it.
+    // The banner is a high-visibility slot: in English only stories
+    // that already read completely in English may appear in it; in
+    // any other language every story may appear (in its original
+    // words until translated), so the banner is never empty.
     const ready = tickerItems.filter(isReady);
     const flagged = (breaking.data?.articles ?? []).filter(isReady);
     const combined = [
@@ -4767,8 +4786,10 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tickerItems, breaking.data, lang, txMap]);
 
-  // The headline ticker obeys the same rule as every other list: a
-  // headline whose translation is still on its way does not appear.
+  // The headline ticker obeys the same rule as every other list: in
+  // English a headline whose translation is still on its way does not
+  // appear; in any other language it appears in its original words
+  // until translated, so the ticker is never empty.
   const tickerShown = tickerItems.filter(isReady);
 
   // (The translation map itself is declared above, with the hero, so
@@ -4845,9 +4866,12 @@ export function App() {
           return next;
         });
       } catch {
-        // Translation failed: the stories stay hidden (never the
-        // original text), and un-marking the batch lets the next
-        // language switch or refresh retry it.
+        // Translation failed: in English the stories stay hidden
+        // (never the original text), and un-marking the batch lets
+        // the next language switch or refresh retry it. In any other
+        // language the stories are already showing in their original
+        // words, so the retry only upgrades them to a real
+        // translation when it succeeds.
         for (const id of ids) txRequested.current.delete(`${lang}:${id}`);
       }
     };
@@ -4882,13 +4906,33 @@ export function App() {
               : a.author;
           return { ...translated, author };
         }
-        // No translation yet: the story is filtered out of every list
-        // before it can render, and this fallback is empty text as a
-        // second line of defence — never the original words in the
-        // wrong language, and no placeholder either.
-        return { title: "", description: "", topic: null, author: null };
+        // No translation yet. In English the story is filtered out
+        // of every list before it can render, and this fallback is
+        // empty text as a second line of defence — never the original
+        // words in the wrong language, and no placeholder either.
+        // In every other language the story shows in its original
+        // words (almost always English) until its translation
+        // arrives — a language switch must never empty the site.
+        // A Bangla-script byline never prints outside the Bangla
+        // edition, same as in the translated branch.
+        if (lang === "en") {
+          return { title: "", description: "", topic: null, author: null };
+        }
+        return {
+          title: a.title,
+          description: a.description,
+          topic: a.topic,
+          author:
+            a.author && lang !== "bn" && containsBangla(a.author)
+              ? null
+              : a.author,
+        };
       },
-      ready: (a) => a.language === lang || txMap.has(`${lang}:${a.id}`),
+      // English: only stories published in English or already
+      // translated into English may show. Every other language:
+      // every story shows, in its original words until translated.
+      ready: (a) =>
+        lang !== "en" || a.language === lang || txMap.has(`${lang}:${a.id}`),
       source: (name) => sourceLabel(name, lang),
       siteMode,
     }),
@@ -5610,8 +5654,8 @@ export function App() {
 
             {/* Photo of the Day — never the lead story itself: the
                 front page's first story (and the hero actually shown)
-                are excluded, and the slot is gated to stories that
-                already read completely in the chosen language. */}
+                are excluded, and in English the slot is gated to
+                stories that already read completely in English. */}
             {(() => {
               const leadPhoto = (photosFront.data?.articles ?? []).find(
                 (a) =>

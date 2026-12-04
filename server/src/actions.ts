@@ -4038,7 +4038,7 @@ export const Actions = {
 
   getArticleBody: defineAction({
     description:
-      "Returns the full text of one story for the reader view: the article's own paragraphs fetched from the publisher's page (cached after the first fetch, and translated into the reader's language on demand), or status \"unavailable\" when the page cannot be read — the reader then shows the wire summary plus the link to the story at its source. Also returns related stories: more from the same publisher first, then the same topic, then the same section.",
+      "Returns the full text of one story for the reader view: the article's own paragraphs fetched from the publisher's page (cached after the first fetch, and translated into the reader's language on demand), or status \"unavailable\" when the page cannot be read — the reader then shows the wire summary plus the link to the story at its source. In a non-English language a body that could not be translated falls back to the original paragraphs instead of \"unavailable\"; English keeps the strict rule (no Bangla body). Also returns related stories: more from the same publisher first, then the same topic, then the same section.",
     request: z.object({
       articleId: z.number().int().positive(),
       lang: z.enum(["en", "bn", "hi", "ur", "ar", "es", "fr", "de", "ru", "zh"]),
@@ -4147,6 +4147,14 @@ export const Actions = {
               await storeBodyRow(ctx, article.id, args.lang, [], "failed");
             }
           }
+        }
+        // Fallback (non-English only): a body that could not be
+        // translated still reads in its original words — switching
+        // language must never empty the reader. English keeps the
+        // strict rule: an untranslated Bangla body stays
+        // "unavailable" and the reader shows the English summary.
+        if (!paragraphs && args.lang !== "en") {
+          paragraphs = await ensureOriginalBody(ctx, article);
         }
       }
 
