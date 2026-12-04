@@ -6,7 +6,11 @@
 // and description, no story, no headlines. The sitemap already
 // lists every story as ?story=<id>, so crawlers DO arrive at story
 // URLs; this endpoint is what they get instead of the shell, via
-// the vercel.json rewrites (bot user-agent on "/" → /api/prerender):
+// the vercel.json rewrite ("/" → /api/prerender for every request:
+// the UA-conditional version never fired on Vercel — bot requests
+// kept getting the edge-cached static shell even with no-store —
+// so the function serves everyone and the client removes the
+// #prerendered block on mount):
 // the same shell, but with the story's (or section's) real title,
 // description, canonical URL, Open Graph / Twitter tags and a
 // NewsArticle JSON-LD block in <head>, and the headlines rendered
@@ -293,14 +297,14 @@ async function loadHeadlines(
   }
 }
 
-/** The live static shell (client/dist/index.html), fetched from the
- *  site itself with a non-bot user-agent so the rewrite does not
- *  loop. Falls back to a minimal shell carrying the same head when
- *  the fetch fails — the crawler still gets title, meta and the
+/** The live static shell (client/dist/index.html), fetched directly
+ *  as /index.html so the "/" → /api/prerender rewrite cannot loop.
+ *  Falls back to a minimal shell carrying the same head when the
+ *  fetch fails — the crawler still gets title, meta and the
  *  rendered headlines. */
 async function loadShell(): Promise<string> {
   try {
-    const res = await fetch(`${ORIGIN}/`, {
+    const res = await fetch(`${ORIGIN}/index.html`, {
       headers: {
         "user-agent": "TBT-Prerender/1.0",
         accept: "text/html",

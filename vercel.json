@@ -53,15 +53,8 @@
  "outputDirectory": "client/dist",
  "rewrites": [
   {
-   "destination": "/api/prerender",
-   "has": [
-    {
-     "key": "user-agent",
-     "type": "header",
-     "value": ".*(Googlebot|Mediapartners-Google|AdsBot-Google|bingbot|msnbot|Slurp|DuckDuckBot|Baiduspider|YandexBot|facebookexternalhit|Twitterbot|LinkedInBot|GPTBot|ChatGPT-User|OAI-SearchBot|ClaudeBot|anthropic-ai|PerplexityBot|CCBot|Applebot|Google-Extended|Bytespider|cohere-ai|Meta-ExternalAgent|redditbot|SemrushBot|AhrefsBot|DotBot).*"
-    }
-   ],
-   "source": "/"
+   "source": "/",
+   "destination": "/api/prerender"
   },
   {
    "destination": "/api/sitemap-pages",
