@@ -7,13 +7,30 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../../api";
 
 interface SystemHealth {
+  ok?: boolean;
+  status?: "healthy" | "degraded" | "error" | string;
+  checkedAt?: string | null;
   db: { ok: boolean; latencyMs?: number; error?: string };
   articles: { total: number; rss: number; original: number };
   subscribers: number;
   lastRefresh: string | number | null;
+  lastRefreshAgeMinutes?: number | null;
+  feedStale?: boolean;
   r2Configured: boolean;
   resendConfigured: boolean;
   ga4Configured: boolean;
+  briefingEnabled?: boolean;
+  cron?: {
+    scheduleUtc?: string;
+    path?: string;
+    timeDhaka?: string;
+    briefingEnabled?: boolean;
+    nextSendAt?: string | null;
+    lastBriefingAt?: string | null;
+    lastBriefingRecipients?: number | null;
+  } | null;
+  checks?: { name: string; status: string; detail: string }[];
+  uptimeNote?: string | null;
 }
 
 interface AdminApi {
@@ -114,6 +131,39 @@ export default function HealthPage({ token: tokenProp }: { token?: string }) {
         <div className="grid gap-4 lg:grid-cols-2">
           <section className={cardCls}>
             <h2 className="mb-2 text-base font-bold text-[var(--text)]">
+              Overall status
+            </h2>
+            <p
+              className={`text-lg font-black ${
+                health.status === "healthy" || health.ok === true
+                  ? "text-[#095220] dark:text-[#2f9e5f]"
+                  : health.status === "degraded"
+                    ? "text-[#b45309] dark:text-[#f0b429]"
+                    : "text-[#dd080c]"
+              }`}
+            >
+              {health.status
+                ? health.status === "healthy"
+                  ? "Healthy"
+                  : health.status === "degraded"
+                    ? "Degraded — see checks below"
+                    : "Error"
+                : health.ok === true
+                  ? "Healthy"
+                  : "Error"}
+            </p>
+            <p className="mt-1 text-xs text-[var(--dim)]">
+              Checked{" "}
+              {health.checkedAt
+                ? fmtDate(health.checkedAt)
+                : "just now"}{" "}
+              — every item below is a live check, not a fixed label.
+              {health.uptimeNote ? ` ${health.uptimeNote}` : ""}
+            </p>
+          </section>
+
+          <section className={cardCls}>
+            <h2 className="mb-2 text-base font-bold text-[var(--text)]">
               Database
             </h2>
             <div className="flex items-center gap-2">
@@ -172,10 +222,95 @@ export default function HealthPage({ token: tokenProp }: { token?: string }) {
                 <dt className="text-[var(--dim)]">Last feed refresh</dt>
                 <dd className="font-bold text-[var(--text)]">
                   {fmtDate(health.lastRefresh)}
+                  {typeof health.lastRefreshAgeMinutes === "number"
+                    ? ` (${health.lastRefreshAgeMinutes} min ago)`
+                    : ""}
+                </dd>
+              </div>
+              {health.feedStale && (
+                <p className="text-xs font-semibold text-[#b45309] dark:text-[#f0b429]">
+                  Feed refresh is stale — no refresh for over 2 hours
+                  (expected every 15 minutes). Check the feed cron.
+                </p>
+              )}
+            </dl>
+          </section>
+
+          <section className={cardCls}>
+            <h2 className="mb-2 text-base font-bold text-[var(--text)]">
+              Scheduled jobs
+            </h2>
+            <dl className="space-y-2 text-sm">
+              <div className="flex justify-between">
+                <dt className="text-[var(--dim)]">Morning Briefing</dt>
+                <dd className="font-bold text-[var(--text)]">
+                  {health.cron
+                    ? `${health.cron.timeDhaka ?? "07:00"} Asia/Dhaka (${health.cron.scheduleUtc ?? "0 1 * * *"} UTC)`
+                    : "07:00 Asia/Dhaka"}
+                </dd>
+              </div>
+              <div className="flex justify-between">
+                <dt className="text-[var(--dim)]">Scheduled send</dt>
+                <dd
+                  className={`font-bold ${health.briefingEnabled === false ? "text-[#dd080c]" : "text-[#095220] dark:text-[#2f9e5f]"}`}
+                >
+                  {health.briefingEnabled === false
+                    ? "Off — daily send will not go out"
+                    : "On"}
+                </dd>
+              </div>
+              <div className="flex justify-between">
+                <dt className="text-[var(--dim)]">Next briefing send</dt>
+                <dd className="font-bold text-[var(--text)]">
+                  {health.cron?.nextSendAt
+                    ? fmtDate(health.cron.nextSendAt)
+                    : "—"}
+                </dd>
+              </div>
+              <div className="flex justify-between">
+                <dt className="text-[var(--dim)]">Last briefing sent</dt>
+                <dd className="font-bold text-[var(--text)]">
+                  {health.cron?.lastBriefingAt
+                    ? `${fmtDate(health.cron.lastBriefingAt)} (${health.cron.lastBriefingRecipients ?? 0} recipients)`
+                    : "Never"}
                 </dd>
               </div>
             </dl>
           </section>
+
+          {health.checks && health.checks.length > 0 && (
+            <section className={cardCls}>
+              <h2 className="mb-2 text-base font-bold text-[var(--text)]">
+                Checks
+              </h2>
+              <ul className="space-y-2 text-sm">
+                {health.checks.map((c) => (
+                  <li
+                    key={c.name}
+                    className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--border)] pb-2 last:border-0 last:pb-0"
+                  >
+                    <span className="font-semibold text-[var(--text)]">
+                      {c.name}
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-xs font-bold ${
+                        c.status === "ok"
+                          ? "bg-[#e6f2ea] text-[#095220] dark:bg-[#14301f] dark:text-[#2f9e5f]"
+                          : c.status === "warning"
+                            ? "bg-[#fdf3e0] text-[#b45309] dark:bg-[#33270f] dark:text-[#f0b429]"
+                            : "bg-[#fdecec] text-[#dd080c] dark:bg-[#2e1416]"
+                      }`}
+                    >
+                      {c.status}
+                    </span>
+                    <span className="w-full text-xs text-[var(--dim)]">
+                      {c.detail}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
 
           <section className={cardCls}>
             <h2 className="mb-2 text-base font-bold text-[var(--text)]">
