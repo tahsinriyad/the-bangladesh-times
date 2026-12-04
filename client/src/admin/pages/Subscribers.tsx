@@ -57,6 +57,7 @@ interface AdminApi {
     sent: boolean;
     recipients: number;
     status?: string;
+    error: string | null;
   }>;
 }
 
@@ -299,7 +300,7 @@ export default function SubscribersPage({
         setNotice("No subscribers — nothing was sent.");
       } else {
         setNotice(
-          `Briefing was not sent${res.status ? ` (${res.status}).` : "."}`,
+          `Briefing was not sent${res.error ? `: ${res.error}` : res.status ? ` (${res.status}).` : "."}`,
         );
       }
     } catch (err) {

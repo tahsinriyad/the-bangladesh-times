@@ -73,6 +73,9 @@ interface AdminApi {
     sent: boolean;
     recipients: number;
     status?: string;
+    /** The server's real failure reason (e.g. RESEND_API_KEY not
+     *  set in Vercel) — shown to the admin, never faked. */
+    error: string | null;
   }>;
 }
 
@@ -270,13 +273,25 @@ export default function NewsletterPage({
       const res = await adminApi.adminSendBriefingNow({ token });
       if (res.sent) {
         setNotice(
-          `Briefing sent to ${res.recipients} subscriber${res.recipients === 1 ? "" : "s"}.`,
+          res.status === "partial"
+            ? `Briefing sent to ${res.recipients} subscriber${res.recipients === 1 ? "" : "s"}, but part of it failed: ${res.error ?? "unknown error"}`
+            : `Briefing sent to ${res.recipients} subscriber${res.recipients === 1 ? "" : "s"}.`,
         );
-      } else {
+      } else if (res.status === "no_subscribers") {
+        // Honest, actionable: the Vercel (Turso) subscriber list is
+        // empty — add subscribers on this page first.
         setNotice(
-          res.status === "no_subscribers"
-            ? "No subscribers — nothing was sent."
-            : "Briefing was not sent.",
+          "No subscribers in this deployment's list — nothing was sent. Add a subscriber below first.",
+        );
+      } else if (res.status === "no_stories") {
+        setNotice("No stories to send right now — nothing was sent.");
+      } else {
+        // "failed": show the server's real reason (e.g. RESEND_API_KEY
+        // not set in Vercel) instead of a bare "not sent", so the
+        // admin knows exactly what to fix.
+        setError(
+          res.error ??
+            "Briefing was not sent. Check the Resend status above.",
         );
       }
     } catch (err) {

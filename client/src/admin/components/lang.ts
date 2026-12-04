@@ -272,7 +272,8 @@ const BN: AdminStrings = {
   forgotSubtitle: "আপনার ইমেইলে একটি ৬ সংখ্যার রিসেট কোড পাঠানো হবে।",
   sendCodeButton: "কোড পাঠান",
   sendingCode: "পাঠানো হচ্ছে…",
-  codeSent: "কোড পাঠানো হয়েছে। ইমেইল চেক করুন।",
+  codeSent:
+    "এই ইমেইলের অ্যাকাউন্ট থাকলে রিসেট কোড পাঠানো হয়েছে। ইমেইল চেক করুন।",
   resetCode: "রিসেট কোড",
   newPassword: "নতুন পাসওয়ার্ড",
   resetPasswordButton: "পাসওয়ার্ড রিসেট করুন",
@@ -432,7 +433,8 @@ const EN: AdminStrings = {
   forgotSubtitle: "A 6-digit reset code will be sent to your email.",
   sendCodeButton: "Send code",
   sendingCode: "Sending…",
-  codeSent: "Code sent. Check your email.",
+  codeSent:
+    "If an account exists for this email, a reset code has been sent. Check your email.",
   resetCode: "Reset code",
   newPassword: "New password",
   resetPasswordButton: "Reset password",

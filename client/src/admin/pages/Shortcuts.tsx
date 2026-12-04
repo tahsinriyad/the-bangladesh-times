@@ -150,6 +150,7 @@ interface BriefingApi {
     sent: boolean;
     recipients: number;
     status?: string;
+    error: string | null;
   }>;
 }
 
@@ -287,7 +288,9 @@ export default function ShortcutsPage({
         );
       } else {
         setBriefingOk(false);
-        setBriefingMsg(s.briefingFailed);
+        setBriefingMsg(
+          res.error ? `${s.briefingFailed} ${res.error}` : s.briefingFailed,
+        );
       }
     } catch {
       setBriefingOk(false);
