@@ -3029,6 +3029,109 @@ function SeoFilesPage({ onBack }: { onBack: () => void }) {
   );
 }
 
+/* ------------------------- house ads (public) ------------------------- */
+
+// House ads saved in Admin → Ads render live here (listActiveAds).
+// Only the owner's own house ads — no third-party ad network, no
+// Monetag. The server returns an ad only while it is enabled and
+// inside its schedule, so disabling or deleting it in the panel
+// removes it from the public site on the next fetch (staleTime 60s).
+// Impressions are counted once per ad per page load, even if the same
+// ad mounts twice (the main footer and the reader's footer both mount
+// while a story is open). Clicks are counted on the link tap.
+// `code` ads are owner-authored HTML from the panel; image ads are
+// preferred and render as a plain link + image.
+type HouseAdItem = {
+  id: number;
+  name: string;
+  slot: string;
+  code: string;
+  imageUrl: string | null;
+  targetUrl: string | null;
+};
+
+// Impressions counted this page load, by ad id.
+const adImpressionSeen = new Set<number>();
+
+function useActiveAds() {
+  return useQuery({
+    queryKey: ["active-ads"],
+    queryFn: () =>
+      (
+        api as unknown as {
+          listActiveAds: (args: Record<string, never>) => Promise<{
+            ads: HouseAdItem[];
+          }>;
+        }
+      ).listActiveAds({}),
+    staleTime: 60 * 1000,
+    retry: false,
+  });
+}
+
+function recordAdEvent(
+  action: "recordAdImpression" | "recordAdClick",
+  adId: number,
+) {
+  void (
+    api as unknown as {
+      [K in typeof action]: (args: { adId: number }) => Promise<unknown>;
+    }
+  )[action]({ adId }).catch(() => undefined);
+}
+
+function HouseAd({ slots }: { slots: string[] }) {
+  const { data } = useActiveAds();
+  const ads = (data?.ads ?? []).filter((a) => slots.includes(a.slot));
+  const adIds = ads.map((a) => a.id).join(",");
+  useEffect(() => {
+    if (ads.length === 0) return;
+    for (const ad of ads) {
+      if (adImpressionSeen.has(ad.id)) continue;
+      adImpressionSeen.add(ad.id);
+      recordAdEvent("recordAdImpression", ad.id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adIds]);
+  if (ads.length === 0) return null;
+  return (
+    <div className="my-4" role="complementary" aria-label="Advertisement">
+      {ads.map((ad) => (
+        <div key={ad.id} className="mb-3 last:mb-0">
+          <p className="mb-1 text-center text-[10px] font-bold uppercase tracking-[0.2em] text-[var(--dim)]">
+            Advertisement
+          </p>
+          {ad.imageUrl ? (
+            <a
+              href={ad.targetUrl ?? undefined}
+              target="_blank"
+              rel="noopener sponsored"
+              onClick={() => recordAdEvent("recordAdClick", ad.id)}
+            >
+              <img
+                src={ad.imageUrl}
+                alt={ad.name}
+                loading="lazy"
+                onError={(e) => {
+                  // Never show a broken-image icon: hide the whole ad.
+                  const box = e.currentTarget.closest("div");
+                  if (box) (box as HTMLElement).style.display = "none";
+                }}
+                className="mx-auto block max-w-full"
+              />
+            </a>
+          ) : ad.code ? (
+            <div
+              dangerouslySetInnerHTML={{ __html: ad.code }}
+              onClick={() => recordAdEvent("recordAdClick", ad.id)}
+            />
+          ) : null}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function Reader({
   article,
   more,
@@ -3204,6 +3307,9 @@ function Reader({
           </div>
         </div>
 
+        {/* House ad: article top */}
+        <HouseAd slots={["article-top", "story-top"]} />
+
         <div className="pt-6">
           <Kicker article={article} />
           <h1 className="font-news mt-2 text-3xl font-black leading-tight text-[var(--text)] sm:text-4xl">
@@ -3295,6 +3401,9 @@ function Reader({
           {fill(t.readFullAt, { source: sourceLabel(article.source, lang) })}
         </a>
 
+        {/* House ad: article middle (inside the story) */}
+        <HouseAd slots={["story-middle"]} />
+
         <CommentsSection articleId={article.id} />
 
         {related.length > 0 ? (
@@ -3322,6 +3431,9 @@ function Reader({
             </div>
           </section>
         ) : null}
+
+        {/* House ad: article bottom */}
+        <HouseAd slots={["article-bottom"]} />
       </div>
       {/* The page footer lives underneath this fixed overlay, so the
           reader renders the same footer at the bottom of its scroll. */}
@@ -3631,6 +3743,7 @@ function SiteFooter({
   lastUpdated,
   total,
   showEditionCount,
+  socialLinks,
 }: {
   onOpenPage: (key: PageKey) => void;
   onOpenSeo: () => void;
@@ -3640,12 +3753,45 @@ function SiteFooter({
   lastUpdated: string | null;
   total: number;
   showEditionCount: boolean;
+  // Social links set in Admin → Settings; only the ones the admin
+  // filled in render, so an empty setting shows nothing.
+  socialLinks?: {
+    facebook: string | null;
+    x: string | null;
+    youtube: string | null;
+    instagram: string | null;
+  } | null;
 }) {
   const { t, lang } = useUi();
   const extra = EXTRA_STRINGS[lang];
+  const socials = (
+    [
+      ["Facebook", socialLinks?.facebook],
+      ["X", socialLinks?.x],
+      ["YouTube", socialLinks?.youtube],
+      ["Instagram", socialLinks?.instagram],
+    ] as const
+  ).filter(([, href]) => !!href) as [string, string][];
   return (
   <footer className="border-t-2 border-[var(--text)]">
     <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+      {/* House ad: footer (above the footer, on every page) */}
+      <HouseAd slots={["footer"]} />
+      {socials.length > 0 ? (
+        <div className="mb-4 flex flex-wrap items-center justify-center gap-2">
+          {socials.map(([label, href]) => (
+            <a
+              key={label}
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-bold text-[var(--accent-2)] hover:underline"
+            >
+              {label}
+            </a>
+          ))}
+        </div>
+      ) : null}
       <p>
         <span className="sr-only">The Bangladesh Times</span>
         <img
@@ -4001,13 +4147,57 @@ export function App() {
             maintenanceMode: boolean;
             maintenanceMessage: string | null;
             siteMode: SiteMode;
+            seoTitle: string;
+            seoDescription: string;
+            seoOgImage: string;
+            logoUrl: string | null;
+            socialLinks: {
+              facebook: string | null;
+              x: string | null;
+              youtube: string | null;
+              instagram: string | null;
+            };
+            homepage: {
+              featuredArticleId: number | null;
+              breakingArticleId: number | null;
+              heroCount: number;
+              sections: {
+                key: string;
+                title: string;
+                enabled: boolean;
+              }[];
+            };
           }>;
         }
       ).getSiteSettings({}),
-    staleTime: 60 * 1000,
+    // Site modes are switched in the admin panel: an open public tab
+    // must pick the switch up on its own, within ~30 seconds, without
+    // a reload. Without this poll the settings were fetched once on
+    // load (staleTime 60s, no refetch) — so switching to Maintenance
+    // in admin changed nothing on a public tab that was already open.
+    // That was the mode-switch bug: the write worked, the read never
+    // re-ran.
+    staleTime: 30 * 1000,
+    refetchInterval: 30 * 1000,
     retry: false,
   });
   const siteMode: SiteMode = siteSettings.data?.siteMode ?? "normal";
+  // Breaking stories the admin flagged in the panel (listBreaking):
+  // they lead the breaking banner; when none are flagged the banner
+  // falls back to the freshest wires as before.
+  const breaking = useQuery({
+    queryKey: ["breaking"],
+    queryFn: () =>
+      (
+        api as unknown as {
+          listBreaking: (args: { limit: number }) => Promise<{
+            articles: Article[];
+          }>;
+        }
+      ).listBreaking({ limit: 10 }),
+    staleTime: 60 * 1000,
+    retry: false,
+  });
 
   const searching = submittedQuery.trim().length >= 2;
   const isSaved = tab === "saved";
@@ -4052,11 +4242,16 @@ export function App() {
   const headlines = useQuery({
     queryKey: ["headlines"],
     queryFn: () => api.listArticles({ section: "front", limit: 12 }),
+    // Re-read every minute so new stories reach an open front page
+    // without a reload (reads the cache only — the feed fetch itself
+    // still runs on the 15-minute schedule; see the note on refresh).
+    refetchInterval: 60_000,
   });
 
   const trending = useQuery({
     queryKey: ["trending"],
     queryFn: () => api.listTrending({ limit: 10 }),
+    refetchInterval: 60_000,
   });
 
   const top5 = useQuery({
@@ -4066,6 +4261,7 @@ export function App() {
     // extra candidates fill the five slots while some of the day's
     // most-read stories are still being translated.
     queryFn: () => api.listTopStories({ limit: 10 }),
+    refetchInterval: 60_000,
   });
 
   const main = useQuery({
@@ -4100,8 +4296,16 @@ export function App() {
       });
     },
     // The live blog polls the wire cache while it is on screen, so new
-    // stories appear without the reader touching anything.
-    refetchInterval: isLive && !searching ? 60_000 : false,
+    // stories appear without the reader touching anything. The front
+    // page and section tabs re-read every minute too, so a new story
+    // reaches an open page within a minute of arriving in the cache.
+    // (The cache itself is filled by the 15-minute feed refresh — a
+    // 1-minute feed fetch is not safe: 51 feeds take ~17s per run and
+    // already 429 at 15 minutes, and cron-job.org times out at 30s.)
+    refetchInterval:
+      !searching && !isSaved && !isHistory && !isPhotos && !isArchive
+        ? 60_000
+        : false,
   });
 
   const filterOptions = useQuery({
@@ -4151,6 +4355,7 @@ export function App() {
     queryKey: ["photos", "front"],
     queryFn: () => api.listPhotos({ limit: 6 }),
     staleTime: 5 * 60 * 1000,
+    refetchInterval: 60_000,
   });
 
   const refresh = useMutation({
@@ -4427,11 +4632,29 @@ export function App() {
 
   // The lead story is a high-visibility slot: only stories that already
   // read completely in the chosen language can lead the page.
-  const hero = useMemo(
-    () =>
-      visibleArticles.find((a) => a.imageUrl) ?? visibleArticles[0] ?? null,
-    [visibleArticles],
-  );
+  // Homepage config from Admin → Homepage (getSiteSettings): the
+  // featured story leads the hero when set, the section order drives
+  // the front-page previews, and the hero count sizes the top grid —
+  // but only once the admin has actually saved the config (a saved
+  // section list is present); until then the built-in layout applies
+  // unchanged, so an untouched panel never reshapes the front page.
+  // Original articles carry offset ids in public lists (+1,000,000,000),
+  // so a featured original matches on its real id too.
+  const homepageConfig = siteSettings.data?.homepage ?? null;
+  const homepageSaved = (homepageConfig?.sections.length ?? 0) > 0;
+  const hero = useMemo(() => {
+    const featuredId = homepageConfig?.featuredArticleId ?? null;
+    if (featuredId !== null) {
+      const featured = visibleArticles.find(
+        (a) => a.id === featuredId || a.id - 1_000_000_000 === featuredId,
+      );
+      if (featured) return featured;
+    }
+    return (
+      visibleArticles.find((a) => a.imageUrl) ?? visibleArticles[0] ?? null
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleArticles, homepageConfig?.featuredArticleId]);
   const rest = useMemo(
     () =>
       hero
@@ -4440,7 +4663,25 @@ export function App() {
     [visibleArticles, hero],
   );
   const latestRail = rest.slice(0, 8);
-  const gridStories = rest.slice(0, 9);
+  const gridStories = homepageSaved
+    ? rest.slice(0, Math.max(1, (homepageConfig?.heroCount ?? 5) - 1))
+    : rest.slice(0, 9);
+  const previewOrder = useMemo(() => {
+    if (!homepageSaved) return PREVIEW_ORDER;
+    const saved = (homepageConfig?.sections ?? [])
+      .filter((s) => s.enabled)
+      .map((s) => s.key)
+      .filter(
+        (k): k is SectionKey =>
+          (PREVIEW_ORDER as string[]).includes(k) ||
+          k in (t.sections as Record<string, string>),
+      );
+    if (saved.length === 0) return PREVIEW_ORDER;
+    // Sections the admin never listed (e.g. added later) keep showing,
+    // after the admin's order.
+    return [...saved, ...PREVIEW_ORDER.filter((k) => !saved.includes(k))];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [homepageSaved, homepageConfig?.sections]);
   const bySection = useMemo(() => {
     const map = new Map<string, Article[]>();
     for (const a of visibleArticles) {
@@ -4503,16 +4744,24 @@ export function App() {
   // The breaking banner rotates through the freshest wires: stories
   // from the last 3 hours when there are enough of them, otherwise the
   // newest handful overall — up to 10 headlines, one every 10 seconds.
+  // Stories the admin flagged as breaking in the panel lead the
+  // banner (listBreaking, which also puts the homepage's chosen
+  // breaking story first); the freshest wires fill the rest.
   const breakingItems = useMemo(() => {
     // The banner is a high-visibility slot: only stories that already
     // read completely in the chosen language may appear in it.
     const ready = tickerItems.filter(isReady);
-    const fresh = ready.filter(
+    const flagged = (breaking.data?.articles ?? []).filter(isReady);
+    const combined = [
+      ...flagged,
+      ...ready.filter((a) => !flagged.some((f) => f.id === a.id)),
+    ];
+    const fresh = combined.filter(
       (a) => Date.now() - new Date(a.publishedAt).getTime() <= 3 * 60 * 60 * 1000,
     );
-    return (fresh.length >= 2 ? fresh : ready).slice(0, 10);
+    return (fresh.length >= 2 ? fresh : combined).slice(0, 10);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tickerItems, lang, txMap]);
+  }, [tickerItems, breaking.data, lang, txMap]);
 
   // The headline ticker obeys the same rule as every other list: a
   // headline whose translation is still on its way does not appear.
@@ -4718,12 +4967,13 @@ export function App() {
 
       {/* Masthead — the reader's own "The Bangladesh Times" wordmark,
           colours and letterforms untouched; on a light panel in dark
-          mode so the deep green keeps its contrast. */}
+          mode so the deep green keeps its contrast. The logo URL set in
+          Admin → Settings replaces the bundled wordmark when one is set. */}
       <header className="mx-auto max-w-6xl px-4 sm:px-6">
         <h1 className="pb-2 pt-5">
           <span className="sr-only">The Bangladesh Times</span>
           <img
-            src={wordmarkColor}
+            src={siteSettings.data?.logoUrl ?? wordmarkColor}
             alt=""
             onError={(e) => {
               e.currentTarget.style.display = "none";
@@ -5183,6 +5433,8 @@ export function App() {
           </section>
         ) : tab === "front" ? (
           <>
+            {/* House ad: homepage top */}
+            <HouseAd slots={["homepage-top"]} />
             {/* Front page: hero + latest rail */}
             <div className="grid gap-8 pt-6 lg:grid-cols-3">
               <div className="lg:col-span-2">
@@ -5221,6 +5473,10 @@ export function App() {
                   {gridStories.slice(0, 4).map((a) => (
                     <StoryCard key={a.id} article={a} onOpen={openArticle} onToggle={onToggle} />
                   ))}
+                  {/* House ad: homepage middle / between sections */}
+                  <div className="sm:col-span-2">
+                    <HouseAd slots={["homepage-middle", "between-sections"]} />
+                  </div>
                   {gridStories.slice(4).map((a) => (
                     <StoryCard key={a.id} article={a} onOpen={openArticle} onToggle={onToggle} />
                   ))}
@@ -5246,6 +5502,8 @@ export function App() {
                     </div>
                   ))}
                 </div>
+                {/* House ad: sidebar */}
+                <HouseAd slots={["sidebar"]} />
               </aside>
             </div>
 
@@ -5302,8 +5560,9 @@ export function App() {
               </section>
             ) : null}
 
-            {/* Section previews */}
-            {PREVIEW_ORDER.map((key) => {
+            {/* Section previews — order from Admin → Homepage when the
+                admin saved one, otherwise the built-in order. */}
+            {previewOrder.map((key) => {
               const items = bySection.get(key) ?? [];
               if (items.length < 3) return null;
               const [lead, ...headlinesOnly] = items;
@@ -5547,6 +5806,7 @@ export function App() {
         showEditionCount={
           !searching && !isSaved && !isHistory && !isLive && !filtersActive
         }
+        socialLinks={siteSettings.data?.socialLinks ?? null}
       />
 
 
@@ -5571,6 +5831,7 @@ export function App() {
               showEditionCount={
                 !searching && !isSaved && !isHistory && !isLive && !filtersActive
               }
+              socialLinks={siteSettings.data?.socialLinks ?? null}
             />
           }
         />
