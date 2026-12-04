@@ -46,6 +46,7 @@ import {
   localUrl,
   removeJsonLd,
   setJsonLd,
+  siteUrl,
   type UrlParams,
 } from "./seo";
 import wordmarkColor from "./assets/wordmark-color.png";
@@ -295,61 +296,148 @@ function BookmarkButton({
   onToggle: (article: Article) => void;
 }) {
   const { t } = useUi();
+  // A short "Saved" confirmation after a tap. The filled icon itself
+  // flips instantly through the mutation's optimistic update (see the
+  // bookmark mutation below); this label is only the extra feedback.
+  const [justSaved, setJustSaved] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  useEffect(() => {
+    setJustSaved(false);
+    if (timerRef.current != null) window.clearTimeout(timerRef.current);
+    return () => {
+      if (timerRef.current != null) window.clearTimeout(timerRef.current);
+    };
+  }, [article.id]);
   return (
-    <button
-      type="button"
-      aria-label={article.bookmarked ? t.removeSaved : t.saveStory}
-      title={article.bookmarked ? t.savedLabel : t.saveForLater}
-      onClick={(e) => {
-        e.stopPropagation();
-        onToggle(article);
-      }}
-      className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--dim)] transition-colors hover:bg-[var(--space-surface-alt)] hover:text-[var(--accent)]"
-    >
-      <svg
-        width="17"
-        height="17"
-        viewBox="0 0 24 24"
-        fill={article.bookmarked ? "var(--accent)" : "none"}
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
+    <span className="inline-flex shrink-0 items-center gap-1">
+      {justSaved ? (
+        <span
+          className="text-xs font-semibold text-[var(--accent)]"
+          role="status"
+          aria-live="polite"
+        >
+          {t.savedLabel}
+        </span>
+      ) : null}
+      <button
+        type="button"
+        aria-label={article.bookmarked ? t.removeSaved : t.saveStory}
+        aria-pressed={article.bookmarked}
+        title={article.bookmarked ? t.savedLabel : t.saveForLater}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (!article.bookmarked) {
+            setJustSaved(true);
+            if (timerRef.current != null) window.clearTimeout(timerRef.current);
+            timerRef.current = window.setTimeout(() => setJustSaved(false), 1800);
+          } else {
+            setJustSaved(false);
+          }
+          onToggle(article);
+        }}
+        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--dim)] transition-all hover:bg-[var(--space-surface-alt)] hover:text-[var(--accent)] active:scale-90"
       >
-        <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
-      </svg>
-    </button>
+        <svg
+          width="17"
+          height="17"
+          viewBox="0 0 24 24"
+          fill={article.bookmarked ? "var(--accent)" : "none"}
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+        </svg>
+      </button>
+    </span>
   );
 }
 
 function ShareButton({ article }: { article: Article }) {
-  const { t, text } = useUi();
+  const { t, text, lang } = useUi();
   const [feedback, setFeedback] = useState<string | null>(null);
+  const sharingRef = useRef(false);
+  const timerRef = useRef<number | null>(null);
+
+  // The shared link is always OUR deep link for this story
+  // (https://thebangladeshtimes.asf.run/?story=<id>), never the
+  // publisher's original URL: opening it lands on this story in
+  // our own reader, with home, sections and "More to read" intact.
+  const link = siteUrl({ story: article.id, lang });
+
+  const showFeedback = (message: string) => {
+    setFeedback(message);
+    if (timerRef.current != null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => setFeedback(null), 2500);
+  };
+
+  // The button instance is reused when the story it shows changes:
+  // stale feedback (or a pending timer) must not follow the next story.
+  useEffect(() => {
+    setFeedback(null);
+    if (timerRef.current != null) window.clearTimeout(timerRef.current);
+    return () => {
+      if (timerRef.current != null) window.clearTimeout(timerRef.current);
+    };
+  }, [article.id]);
+
+  const copyLink = async (): Promise<boolean> => {
+    try {
+      await navigator.clipboard.writeText(link);
+      return true;
+    } catch {
+      // Clipboard API unavailable (older browsers, non-secure
+      // contexts): fall back to a temporary textarea + execCommand.
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = link;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        return ok;
+      } catch {
+        return false;
+      }
+    }
+  };
 
   const share = async () => {
-    const payload = { title: article.title, text: article.title, url: article.url };
-    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
-      try {
-        await navigator.share(payload);
-      } catch {
-        /* the reader dismissed the share sheet */
-      }
-      return;
-    }
+    // Guard against double-taps opening two share sheets / copies.
+    if (sharingRef.current) return;
+    sharingRef.current = true;
     try {
-      await navigator.clipboard.writeText(article.url);
-      setFeedback(t.linkCopied);
-    } catch {
-      /* clipboard unavailable — no message is shown */
+      const title = text(article).title;
+      if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+        try {
+          await navigator.share({ title, text: title, url: link });
+        } catch (err) {
+          // Dismissing the sheet is not an error — only fall back
+          // to copying when the share itself actually failed.
+          if (err instanceof DOMException && err.name === "AbortError") return;
+          if (await copyLink()) showFeedback(t.linkCopied);
+        }
+        return;
+      }
+      if (await copyLink()) showFeedback(t.linkCopied);
+    } finally {
+      sharingRef.current = false;
     }
-    window.setTimeout(() => setFeedback(null), 2500);
   };
 
   return (
     <span className="inline-flex shrink-0 items-center gap-1">
       {feedback ? (
-        <span className="text-xs font-semibold text-[var(--accent)]" role="status">
+        <span
+          className="text-xs font-semibold text-[var(--accent)]"
+          role="status"
+          aria-live="polite"
+        >
           {feedback}
         </span>
       ) : null}
@@ -361,7 +449,7 @@ function ShareButton({ article }: { article: Article }) {
           e.stopPropagation();
           void share();
         }}
-        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--dim)] transition-colors hover:bg-[var(--space-surface-alt)] hover:text-[var(--accent)]"
+        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--dim)] transition-all hover:bg-[var(--space-surface-alt)] hover:text-[var(--accent)] active:scale-90"
       >
         <svg
           width="17"
@@ -2348,14 +2436,77 @@ export function App() {
   const bookmark = useMutation({
     mutationFn: async (article: Article) =>
       api.toggleBookmark({ articleId: article.id }),
-    onSuccess: () => {
+    // Flip the icon instantly: the server round-trip used to be the
+    // only thing that moved the bookmark, so a tap felt dead until
+    // the refetch landed. Optimistically flip `bookmarked` in every
+    // cached list (plus the deep-linked story's own cache and the
+    // related-stories map), then let the server result confirm it.
+    // On failure the previous state is restored, so the icon never
+    // lies about what is actually saved.
+    onMutate: async (article) => {
+      const next = !article.bookmarked;
+      const listKeys = ["articles", "headlines", "trending", "top5", "photos"];
+      const isBookmarkCache = (q: { queryKey: readonly unknown[] }) =>
+        listKeys.includes(String(q.queryKey[0])) ||
+        q.queryKey[0] === "article-by-id";
+      await queryClient.cancelQueries({ predicate: isBookmarkCache });
+      const previous = queryClient.getQueriesData({
+        predicate: isBookmarkCache,
+      });
+      const flipList = (old: unknown) => {
+        if (!old || typeof old !== "object") return old;
+        const list = (old as { articles?: unknown }).articles;
+        if (!Array.isArray(list)) return old;
+        return {
+          ...(old as Record<string, unknown>),
+          articles: list.map((a) =>
+            (a as Article).id === article.id
+              ? { ...(a as Article), bookmarked: next }
+              : a,
+          ),
+        };
+      };
+      queryClient.setQueriesData(
+        { predicate: (q) => listKeys.includes(String(q.queryKey[0])) },
+        flipList,
+      );
+      queryClient.setQueriesData(
+        { queryKey: ["article-by-id", article.id] },
+        (old: unknown) => {
+          if (!old || typeof old !== "object") return old;
+          const a = (old as { article?: Article }).article;
+          if (!a || a.id !== article.id) return old;
+          return {
+            ...(old as Record<string, unknown>),
+            article: { ...a, bookmarked: next },
+          };
+        },
+      );
+      // A story that arrived through a shared ?story= link lives in
+      // the related-stories map, not in any list — flip it there too
+      // so the reader's Save icon moves instantly for shared links.
+      setExtraArticles((prev) => {
+        const current = prev.get(article.id);
+        if (!current) return prev;
+        const nextMap = new Map(prev);
+        nextMap.set(article.id, { ...current, bookmarked: next });
+        return nextMap;
+      });
+      return { previous };
+    },
+    onError: (_err, _article, context) => {
+      if (!context) return;
+      for (const [key, data] of context.previous) {
+        queryClient.setQueryData(key, data);
+      }
+    },
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["articles"] });
       queryClient.invalidateQueries({ queryKey: ["headlines"] });
       queryClient.invalidateQueries({ queryKey: ["trending"] });
       queryClient.invalidateQueries({ queryKey: ["top5"] });
       queryClient.invalidateQueries({ queryKey: ["photos"] });
     },
-    onError: () => undefined,
   });
 
   const recordView = useMutation({
