@@ -61,7 +61,7 @@ const HOME_DESCRIPTION =
 
 export const SEO_VIEWS: Record<string, SeoView> = {
   front: {
-    title: "The Bangladesh Times — Bangladesh & World News, Updated Hourly",
+    title: "The Bangladesh Times",
     description: HOME_DESCRIPTION,
   },
   live: {
@@ -235,6 +235,9 @@ export type PageMeta = {
  *  alternates, and the Open Graph / Twitter cards that mirror them. */
 export function applyPageMeta(meta: PageMeta): void {
   const canonical = siteUrl(meta.params);
+  // Views and stories without their own photo fall back to the TBT
+  // monogram, so every page has a share image and a large card.
+  const image = meta.image ?? `${SITE_ORIGIN}/favicon.png`;
   document.title = meta.title;
   setMeta("name", "description", meta.description);
   setCanonical(canonical);
@@ -244,15 +247,11 @@ export function applyPageMeta(meta: PageMeta): void {
   setMeta("property", "og:title", meta.title);
   setMeta("property", "og:description", meta.description);
   setMeta("property", "og:url", canonical);
-  setMeta("property", "og:image", meta.image ?? null);
-  setMeta(
-    "name",
-    "twitter:card",
-    meta.image ? "summary_large_image" : "summary",
-  );
+  setMeta("property", "og:image", image);
+  setMeta("name", "twitter:card", "summary_large_image");
   setMeta("name", "twitter:title", meta.title);
   setMeta("name", "twitter:description", meta.description);
-  setMeta("name", "twitter:image", meta.image ?? null);
+  setMeta("name", "twitter:image", image);
   setMeta("property", "article:published_time", meta.publishedAt ?? null);
   setMeta("property", "article:section", meta.sectionLabel ?? null);
 }
