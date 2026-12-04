@@ -10,6 +10,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { adminApi } from "../adminApi";
 import type { TFn } from "../components/lang";
+import BotCheck, { type BotCheckValue } from "../components/BotCheck";
 import {
   CopyField,
   ErrorBox,
@@ -42,6 +43,11 @@ export default function Setup({ t, onDone }: SetupProps) {
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // The site's own bot check (BotCheck): the server only accepts a
+  // setup carrying a passed challenge. Single-use, so every submit
+  // spends it and fetches a fresh one via botKey.
+  const [bot, setBot] = useState<BotCheckValue | null>(null);
+  const [botKey, setBotKey] = useState(0);
   const [result, setResult] = useState<SetupResult | null>(null);
   const [saved, setSaved] = useState(false);
   const [enableCode, setEnableCode] = useState("");
@@ -80,6 +86,10 @@ export default function Setup({ t, onDone }: SetupProps) {
       setError(t("passwordTooShort"));
       return;
     }
+    if (!bot) {
+      setError(t("botCheckIncomplete"));
+      return;
+    }
     setBusy(true);
     void adminApi
       .adminSetup({
@@ -87,10 +97,19 @@ export default function Setup({ t, onDone }: SetupProps) {
         username: username.trim(),
         name: name.trim(),
         password,
+        botChallengeToken: bot.token,
+        botChallengeAnswer: bot.answer,
       })
       .then((res) => {
+        setBotKey((k) => k + 1);
         if (!res.ok || !res.token || !res.totpSecret || !res.otpauthUrl) {
-          setError(res.error ?? t("loginFailed"));
+          setError(
+            res.error === "too_many_attempts"
+              ? t("tooManyAttempts")
+              : res.error === "bot_check_failed"
+                ? t("botCheckFailed")
+                : (res.error ?? t("loginFailed")),
+          );
           return;
         }
         setResult({
@@ -101,6 +120,7 @@ export default function Setup({ t, onDone }: SetupProps) {
         });
       })
       .catch((err: unknown) => {
+        setBotKey((k) => k + 1);
         // A duplicate setup throws "setup_already_complete" — show the
         // already-done screen instead of a bare error.
         if (
@@ -110,7 +130,15 @@ export default function Setup({ t, onDone }: SetupProps) {
           setAlreadyDone(true);
           return;
         }
-        setError(err instanceof Error ? err.message : t("loginFailed"));
+        setError(
+          err instanceof Error && /too_many_attempts/i.test(err.message)
+            ? t("tooManyAttempts")
+            : err instanceof Error && /bot_check_failed/i.test(err.message)
+              ? t("botCheckFailed")
+              : err instanceof Error
+                ? err.message
+                : t("loginFailed"),
+        );
       })
       .finally(() => setBusy(false));
   };
@@ -273,7 +301,12 @@ export default function Setup({ t, onDone }: SetupProps) {
           required
         />
         {error ? <ErrorBox message={error} /> : null}
-        <PrimaryButton type="submit" disabled={busy} className="w-full">
+        <BotCheck t={t} refreshKey={botKey} onChange={setBot} />
+        <PrimaryButton
+          type="submit"
+          disabled={busy || !bot}
+          className="w-full"
+        >
           {busy ? t("creatingAdmin") : t("createAdminButton")}
         </PrimaryButton>
         <GhostButton onClick={onDone} className="w-full">

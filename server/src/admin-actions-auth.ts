@@ -45,6 +45,11 @@ import {
   verifyTotp,
   type AdminContext,
 } from "./admin-auth.js";
+import {
+  enforceBotCheck,
+  issueBotChallenge,
+  requestIp,
+} from "./admin-botcheck.js";
 import * as schema from "./schema.js";
 
 type AdminUserRow = typeof schema.adminUsers.$inferSelect;
@@ -131,6 +136,19 @@ const userShape = z.object({
   createdAt: z.string(),
 });
 
+// The bot/robot check every login + setup attempt must carry
+// (server/src/admin-botcheck.ts): the server-issued, single-use
+// challenge token and the human's answer to its arithmetic question.
+// A request without a valid pair is rejected before any password is
+// checked — a client-side boolean is never trusted.
+const botCheckRequest = {
+  botChallengeToken: z.string().min(1),
+  botChallengeAnswer: z.string().min(1).max(10),
+};
+
+// Seconds until an IP lockout lifts; null when not locked out.
+const retryAfterField = z.number().nullable();
+
 // The login / TOTP responses share this envelope: a failed credential
 // check is an honest { ok: false, error } rather than a thrown error,
 // so the client can show "wrong email or password" without a 500.
@@ -140,11 +158,36 @@ const authResult = z.object({
   requiresTotp: z.boolean(),
   token: z.string().nullable(),
   user: userShape.nullable(),
+  retryAfterSeconds: retryAfterField,
 });
 
 /* ------------------------------ auth actions ------------------------------ */
 
 export const authAdminActions: Record<string, PortalActionDef> = {
+  adminBotChallenge: definePortalAction({
+    description:
+      "Issues one bot/robot challenge for the admin login or setup page: a small arithmetic question the human answers. Returns the server-issued, single-use challenge token (10-minute expiry) and the question text. The answer is never sent to the client — only its hash is stored, and the challenge is consumed on the first verification attempt.",
+    request: z.object({}),
+    response: z.object({
+      ok: z.boolean(),
+      challengeToken: z.string().nullable(),
+      question: z.string().nullable(),
+      expiresInSeconds: z.number(),
+    }),
+    async handler(ctx) {
+      const challenge = await issueBotChallenge(
+        ctx,
+        ctx.clientIp ?? null,
+      );
+      return {
+        ok: true,
+        challengeToken: challenge.token,
+        question: challenge.question,
+        expiresInSeconds: challenge.expiresInSeconds,
+      };
+    },
+  }),
+
   adminSetupStatus: definePortalAction({
     description:
       "Reports whether the first admin account already exists. The setup page calls this on load: when setupComplete is false it shows the first-admin form, otherwise it redirects to login.",
@@ -163,6 +206,7 @@ export const authAdminActions: Record<string, PortalActionDef> = {
       username: z.string().min(3).max(50),
       name: z.string().min(1).max(100),
       password: z.string().min(8).max(128),
+      ...botCheckRequest,
     }),
     response: z.object({
       ok: z.boolean(),
@@ -172,8 +216,27 @@ export const authAdminActions: Record<string, PortalActionDef> = {
       totpSecret: z.string().nullable(),
       otpauthUrl: z.string().nullable(),
       recoveryCodes: z.array(z.string()),
+      retryAfterSeconds: retryAfterField,
     }),
     async handler(ctx, args) {
+      const email = args.email.toLowerCase().trim();
+      const ip = requestIp(ctx);
+      const device = ctx.userAgent ?? "";
+      // Bot check + IP lockout first: no setup attempt is accepted
+      // without a passed challenge, even the first-admin one.
+      const gate = await enforceBotCheck(ctx, args, email, ip, device);
+      if (!gate.ok) {
+        return {
+          ok: false,
+          error: gate.error,
+          user: null,
+          token: null,
+          totpSecret: null,
+          otpauthUrl: null,
+          recoveryCodes: [],
+          retryAfterSeconds: gate.retryAfterSeconds,
+        };
+      }
       if ((await countAdmins(ctx)) > 0) {
         return {
           ok: false,
@@ -183,10 +246,10 @@ export const authAdminActions: Record<string, PortalActionDef> = {
           totpSecret: null,
           otpauthUrl: null,
           recoveryCodes: [],
+          retryAfterSeconds: null,
         };
       }
       const db = ctx.db();
-      const email = args.email.toLowerCase().trim();
       const secret = generateTotpSecret();
       const otpauthUrl = totpUri(secret, email);
       const { codes: recoveryCodes, hashed } = generateRecoveryCodes();
@@ -215,6 +278,7 @@ export const authAdminActions: Record<string, PortalActionDef> = {
           totpSecret: null,
           otpauthUrl: null,
           recoveryCodes: [],
+          retryAfterSeconds: null,
         };
       }
       // The TOTP secret is stored but not yet enabled: the setup
@@ -232,31 +296,44 @@ export const authAdminActions: Record<string, PortalActionDef> = {
         totpSecret: secret,
         otpauthUrl,
         recoveryCodes,
+        retryAfterSeconds: null,
       };
     },
   }),
 
   adminLogin: definePortalAction({
     description:
-      "Logs an admin in with email and password. When the account has TOTP enabled, no session is created yet — the response says requiresTotp and the client must call adminVerifyTotp. Every attempt (success or failure) is written to admin_login_history. Suspended accounts are rejected.",
+      "Logs an admin in with email and password. When the account has TOTP enabled, no session is created yet — the response says requiresTotp and the client must call adminVerifyTotp. Every attempt (success or failure) is written to admin_login_history. Suspended accounts are rejected. A bot/robot challenge (adminBotChallenge) must be passed first, and after 5 failed attempts from one IP in 15 minutes the IP is locked out.",
     request: z.object({
       email: z.string().email(),
       password: z.string().min(1).max(128),
       device: z.string().max(500).optional(),
       ip: z.string().max(100).optional(),
+      ...botCheckRequest,
     }),
     response: authResult,
     async handler(ctx, args) {
       const email = args.email.toLowerCase().trim();
-      const device = args.device ?? "";
-      const ip = args.ip ?? "";
-      const fail = (reason: string): z.infer<typeof authResult> => ({
+      // The transport-supplied IP wins over the client-claimed one;
+      // the device falls back to the transport User-Agent.
+      const ip = requestIp(ctx, args.ip);
+      const device = ctx.userAgent ?? args.device ?? "";
+      const fail = (
+        reason: string,
+        retryAfterSeconds: number | null = null,
+      ): z.infer<typeof authResult> => ({
         ok: false,
         error: reason,
         requiresTotp: false,
         token: null,
         user: null,
+        retryAfterSeconds,
       });
+      // Bot check + IP lockout before any password is checked.
+      const gate = await enforceBotCheck(ctx, args, email, ip, device);
+      if (!gate.ok) {
+        return fail(gate.error, gate.retryAfterSeconds);
+      }
       const user = await findUserByEmail(ctx, email);
       if (!user) {
         await logLoginAttempt(ctx, null, email, false, "unknown_email", ip, device);
@@ -280,6 +357,7 @@ export const authAdminActions: Record<string, PortalActionDef> = {
           requiresTotp: true,
           token: null,
           user: publicAdminUser(user),
+          retryAfterSeconds: null,
         };
       }
       const token = await issueSession(ctx, user, device, ip);
@@ -290,19 +368,21 @@ export const authAdminActions: Record<string, PortalActionDef> = {
         requiresTotp: false,
         token,
         user: publicAdminUser(user),
+        retryAfterSeconds: null,
       };
     },
   }),
 
   adminVerifyTotp: definePortalAction({
     description:
-      "Second step of login for TOTP-enabled accounts: re-checks the password, then accepts either the current 6-digit TOTP code (±1 step window) or one of the account's recovery codes. A used recovery code is consumed — it can never be used again. On success a session is created.",
+      "Second step of login for TOTP-enabled accounts: re-checks the password, then accepts either the current 6-digit TOTP code (±1 step window) or one of the account's recovery codes. A used recovery code is consumed — it can never be used again. On success a session is created. A fresh bot/robot challenge must be passed first, and the same 5-failed-attempts-per-IP lockout applies.",
     request: z.object({
       email: z.string().email(),
       password: z.string().min(1).max(128),
       code: z.string().min(6).max(64),
       device: z.string().max(500).optional(),
       ip: z.string().max(100).optional(),
+      ...botCheckRequest,
     }),
     response: z.object({
       ok: z.boolean(),
@@ -310,19 +390,26 @@ export const authAdminActions: Record<string, PortalActionDef> = {
       token: z.string().nullable(),
       user: userShape.nullable(),
       usedRecoveryCode: z.boolean(),
+      retryAfterSeconds: retryAfterField,
     }),
     async handler(ctx, args) {
       const email = args.email.toLowerCase().trim();
-      const device = args.device ?? "";
-      const ip = args.ip ?? "";
+      const ip = requestIp(ctx, args.ip);
+      const device = ctx.userAgent ?? args.device ?? "";
       const code = args.code.trim();
-      const fail = (error: string) => ({
+      const fail = (error: string, retryAfterSeconds: number | null = null) => ({
         ok: false,
         error,
         token: null,
         user: null,
         usedRecoveryCode: false,
+        retryAfterSeconds,
       });
+      // Fresh bot check + IP lockout before the password/code are checked.
+      const gate = await enforceBotCheck(ctx, args, email, ip, device);
+      if (!gate.ok) {
+        return fail(gate.error, gate.retryAfterSeconds);
+      }
       const user = await findUserByEmail(ctx, email);
       if (!user || !verifyPassword(args.password, user.passwordHash)) {
         await logLoginAttempt(ctx, user?.id ?? null, email, false, "invalid_credentials", ip, device);
@@ -373,6 +460,7 @@ export const authAdminActions: Record<string, PortalActionDef> = {
         token,
         user: publicAdminUser(user),
         usedRecoveryCode,
+        retryAfterSeconds: null,
       };
     },
   }),
@@ -731,11 +819,12 @@ export const authAdminActions: Record<string, PortalActionDef> = {
 
   adminLoginHistory: definePortalAction({
     description:
-      "Lists admin login attempts, newest first, paginated. Super Admins and Admins see every account's attempts; other roles see only their own.",
+      "Lists admin login attempts, newest first, paginated. Super Admins and Admins see every account's attempts; other roles see only their own. Failed attempts (wrong password, failed bot check, lockout) carry their reason, time and IP, so the admin can see brute-force attempts here.",
     request: z.object({
       token: z.string().min(1),
       page: z.number().int().positive().default(1),
       limit: z.number().int().min(1).max(100).default(50),
+      success: z.boolean().optional(),
     }),
     response: z.object({
       entries: z.array(
@@ -759,9 +848,17 @@ export const authAdminActions: Record<string, PortalActionDef> = {
       const db = ctx.db();
       const canSeeAll =
         admin.user.role === "super_admin" || admin.user.role === "admin";
-      const scope = canSeeAll
+      const ownScope = canSeeAll
         ? undefined
         : eq(schema.adminLoginHistory.userId, admin.user.id);
+      const successScope =
+        args.success === undefined
+          ? undefined
+          : eq(schema.adminLoginHistory.success, args.success ? 1 : 0);
+      const scope =
+        ownScope && successScope
+          ? and(ownScope, successScope)
+          : (ownScope ?? successScope);
       const countRows = await db
         .select({ n: sql<number>`count(*)` })
         .from(schema.adminLoginHistory)

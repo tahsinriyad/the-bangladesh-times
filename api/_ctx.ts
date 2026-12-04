@@ -25,6 +25,7 @@
 
 import { z } from "zod";
 import { getDb } from "../deploy/db.js";
+import { clientIpFromHeaders, userAgentFromHeaders, type VercelReq } from "./_lib.js";
 import {
   TranslationUnavailableError,
   type PortalCtx,
@@ -146,9 +147,15 @@ async function sendBriefingEmailViaResend(
 
 /* --------------------------------- context -------------------------------- */
 
-export function createVercelCtx(): PortalCtx {
+export function createVercelCtx(req?: VercelReq): PortalCtx {
   return {
     db: () => getDb(),
+    // The transport-supplied client IP / user agent, when this
+    // context is built for a real HTTP request (api/actions.ts
+    // passes its req). Cron and other non-HTTP callers omit req and
+    // get nulls, which the bot-check guard treats as "no IP".
+    clientIp: req ? clientIpFromHeaders(req) : null,
+    userAgent: req ? userAgentFromHeaders(req) : null,
     inference: {
       complete: (prompt, { schema }) =>
         completeWithOpenAI(prompt, schema),

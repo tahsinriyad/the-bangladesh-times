@@ -8,6 +8,7 @@ import {
   type AdminUser,
 } from "../adminApi";
 import type { TFn } from "../components/lang";
+import BotCheck, { type BotCheckValue } from "../components/BotCheck";
 import { ErrorBox, PrimaryButton, TextField } from "../components/ui";
 
 export interface LoginProps {
@@ -62,25 +63,44 @@ export default function Login({
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // The site's own bot check (BotCheck): the server only accepts a
+  // login carrying a passed challenge. A challenge is single-use, so
+  // every submit — success or failure — spends it and fetches a
+  // fresh one via botKey.
+  const [bot, setBot] = useState<BotCheckValue | null>(null);
+  const [botKey, setBotKey] = useState(0);
+
+  const errorFor = (code: string | null | undefined): string => {
+    if (code === "too_many_attempts") return t("tooManyAttempts");
+    if (code === "bot_check_failed") return t("botCheckFailed");
+    if (code === "account_suspended") return t("accountSuspended");
+    if (code === "invalid_credentials") return t("invalidCredentials");
+    return t("loginFailed");
+  };
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (!bot) {
+      setError(t("botCheckIncomplete"));
+      return;
+    }
     setBusy(true);
     // The server looks the account up by email only (adminLogin takes
     // { email, password }); there is no username login.
     const trimmedEmail = email.trim();
     void adminApi
-      .adminLogin({ email: trimmedEmail, password })
+      .adminLogin({
+        email: trimmedEmail,
+        password,
+        botChallengeToken: bot.token,
+        botChallengeAnswer: bot.answer,
+      })
       .then((res) => {
+        // The spent challenge is gone either way — fetch a fresh one.
+        setBotKey((k) => k + 1);
         if (!res.ok || res.error) {
-          setError(
-            res.error === "account_suspended"
-              ? t("accountSuspended")
-              : res.error === "invalid_credentials"
-                ? t("invalidCredentials")
-                : t("loginFailed"),
-          );
+          setError(errorFor(res.error));
           return;
         }
         if (res.requiresTotp) {
@@ -96,13 +116,18 @@ export default function Login({
       })
       .catch((err: unknown) => {
         // The proxy throws the server's error string when ok is false.
+        setBotKey((k) => k + 1);
         const message = err instanceof Error ? err.message : "";
         setError(
-          /invalid_credentials/i.test(message)
-            ? t("invalidCredentials")
-            : /account_suspended/i.test(message)
-              ? t("accountSuspended")
-              : t("loginFailed"),
+          /too_many_attempts/i.test(message)
+            ? t("tooManyAttempts")
+            : /bot_check_failed/i.test(message)
+              ? t("botCheckFailed")
+              : /invalid_credentials/i.test(message)
+                ? t("invalidCredentials")
+                : /account_suspended/i.test(message)
+                  ? t("accountSuspended")
+                  : t("loginFailed"),
         );
       })
       .finally(() => setBusy(false));
@@ -128,7 +153,12 @@ export default function Login({
           required
         />
         {error ? <ErrorBox message={error} /> : null}
-        <PrimaryButton type="submit" disabled={busy} className="w-full">
+        <BotCheck t={t} refreshKey={botKey} onChange={setBot} />
+        <PrimaryButton
+          type="submit"
+          disabled={busy || !bot}
+          className="w-full"
+        >
           {busy ? t("loggingIn") : t("loginButton")}
         </PrimaryButton>
       </form>

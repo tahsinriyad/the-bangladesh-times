@@ -12,6 +12,7 @@ import {
   type AdminUser,
 } from "../adminApi";
 import type { TFn } from "../components/lang";
+import BotCheck, { type BotCheckValue } from "../components/BotCheck";
 import { ErrorBox, GhostButton, PrimaryButton, TextField } from "../components/ui";
 import { AuthShell } from "./Login";
 
@@ -34,22 +35,54 @@ export default function Totp({
   const [isRecovery, setIsRecovery] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // The TOTP step re-checks the password, so it is a second login
+  // attempt: it needs its own fresh bot challenge (BotCheck).
+  // Single-use, so every submit spends it and fetches a fresh one.
+  const [bot, setBot] = useState<BotCheckValue | null>(null);
+  const [botKey, setBotKey] = useState(0);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (!bot) {
+      setError(t("botCheckIncomplete"));
+      return;
+    }
     setBusy(true);
     void adminApi
-      .adminVerifyTotp({ email, password, code: code.trim() })
+      .adminVerifyTotp({
+        email,
+        password,
+        code: code.trim(),
+        botChallengeToken: bot.token,
+        botChallengeAnswer: bot.answer,
+      })
       .then((res) => {
+        setBotKey((k) => k + 1);
         if (!res.ok || !res.token || !res.user) {
-          setError(t("invalidCode"));
+          setError(
+            res.error === "too_many_attempts"
+              ? t("tooManyAttempts")
+              : res.error === "bot_check_failed"
+                ? t("botCheckFailed")
+                : t("invalidCode"),
+          );
           return;
         }
         setAdminToken(res.token);
         onLoggedIn(res.token, res.user);
       })
-      .catch(() => setError(t("invalidCode")))
+      .catch((err: unknown) => {
+        setBotKey((k) => k + 1);
+        const message = err instanceof Error ? err.message : "";
+        setError(
+          /too_many_attempts/i.test(message)
+            ? t("tooManyAttempts")
+            : /bot_check_failed/i.test(message)
+              ? t("botCheckFailed")
+              : t("invalidCode"),
+        );
+      })
       .finally(() => setBusy(false));
   };
 
@@ -78,7 +111,12 @@ export default function Totp({
           {t("useRecoveryCode")}
         </button>
         {error ? <ErrorBox message={error} /> : null}
-        <PrimaryButton type="submit" disabled={busy} className="w-full">
+        <BotCheck t={t} refreshKey={botKey} onChange={setBot} />
+        <PrimaryButton
+          type="submit"
+          disabled={busy || !bot}
+          className="w-full"
+        >
           {busy ? t("verifying") : t("verifyButton")}
         </PrimaryButton>
         <GhostButton onClick={onBack} className="w-full">

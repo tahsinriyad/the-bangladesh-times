@@ -653,6 +653,29 @@ export const storyNotes = sqliteTable(
   (table) => [index("story_notes_article_idx").on(table.articleId)],
 );
 
+// Bot/robot challenges for the admin login + first setup (see
+// server/src/admin-botcheck.ts). Only SHA-256 hashes are stored —
+// the token and the answer are never stored or returned. A row is
+// deleted the first time it is verified, so every challenge is
+// single-use; expiresAt bounds it to 10 minutes.
+export const adminBotChallenges = sqliteTable(
+  "admin_bot_challenges",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    tokenHash: text("token_hash").notNull().unique(),
+    answerHash: text("answer_hash").notNull(),
+    ip: text("ip"),
+    used: integer("used").notNull().default(0),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [
+    index("admin_bot_challenges_token_hash_idx").on(table.tokenHash),
+  ],
+);
+
 // Password-reset codes: codeHash is the SHA-256 of the 6-digit code,
 // which is emailed once and never stored in plaintext. A row is good
 // for one use within 15 minutes.

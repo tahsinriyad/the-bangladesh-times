@@ -38,6 +38,27 @@ function header(req: VercelReq, name: string): string | null {
 }
 
 /**
+ * The IP the HTTP request really came from: the first entry of
+ * x-forwarded-for (Vercel sits behind its edge proxy, so the direct
+ * peer is Vercel's, not the visitor's), falling back to x-real-ip.
+ * Used for the admin login brute-force guard — never trust an IP
+ * the client puts in its own request body.
+ */
+export function clientIpFromHeaders(req: VercelReq): string | null {
+  const forwarded = header(req, "x-forwarded-for");
+  if (forwarded) {
+    const first = forwarded.split(",")[0]?.trim();
+    if (first) return first;
+  }
+  return header(req, "x-real-ip");
+}
+
+/** The request's User-Agent header, for the login-history device column. */
+export function userAgentFromHeaders(req: VercelReq): string | null {
+  return header(req, "user-agent");
+}
+
+/**
  * Cron endpoints are reachable only with the shared secret. Vercel
  * Cron sends `Authorization: Bearer <CRON_SECRET>` automatically when
  * the CRON_SECRET environment variable exists; an external scheduler

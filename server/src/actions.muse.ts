@@ -48,6 +48,11 @@ function adaptCtx(ctx: Ctx): PortalCtx {
     executePrivileged: (_contract, args) =>
       ctx.executePrivileged(privileged.sendBriefingEmail, args),
     invalidateQueries: () => ctx.invalidateQueries(),
+    // The Muse runtime has no HTTP transport, so there is no
+    // transport-supplied client IP; the bot-check guard treats a
+    // missing IP as "no IP" (rate limiting by IP is off there).
+    clientIp: null,
+    userAgent: null,
   };
 }
 

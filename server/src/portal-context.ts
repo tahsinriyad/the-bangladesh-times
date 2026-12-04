@@ -81,6 +81,15 @@ export interface PortalCtx {
    *  runtimes without a live query client (the Vercel client refetches
    *  on its own after mutations). */
   invalidateQueries(): void;
+  /** The IP the HTTP request really came from, as seen by the
+   *  transport (Vercel: first entry of x-forwarded-for). Absent on
+   *  runtimes without an HTTP transport (the Muse runtime). The
+   *  admin bot check + brute-force guard use this — never a
+   *  client-supplied IP, which is spoofable. */
+  clientIp?: string | null;
+  /** The request's User-Agent header, same transport source as
+   *  clientIp; used only for the login-history device column. */
+  userAgent?: string | null;
 }
 
 export type PortalActionDef<

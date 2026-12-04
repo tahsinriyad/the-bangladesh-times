@@ -28,7 +28,14 @@ import type { VercelReq, VercelRes } from "./_lib.js";
 
 const ACTION_NAMES = Object.keys(Actions);
 
-const dispatch = createDispatcher(Actions, createVercelCtx);
+// The dispatcher is built per request, not once at module load: the
+// context carries this request's client IP / user agent (from the
+// transport headers), which the admin bot check + brute-force guard
+// rely on. A module-level dispatcher would share one context — and
+// one IP — across every caller.
+function dispatchFor(req: VercelReq) {
+  return createDispatcher(Actions, () => createVercelCtx(req));
+}
 
 type ReqWithBody = VercelReq & { body?: unknown };
 
@@ -74,6 +81,6 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     });
     return;
   }
-  const result = await dispatch(action, args ?? {});
+  const result = await dispatchFor(req)(action, args ?? {});
   res.status(result.status).json(result.body);
 }

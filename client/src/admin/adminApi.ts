@@ -116,6 +116,15 @@ export interface GlobalSearchHit {
 /* Action names are exactly the ones in ADMIN-PLAN.md / worker A's code.  */
 
 export interface AdminActions {
+  /** Issues one bot/robot challenge: a small sum + a single-use
+   *  token (10-minute expiry). The answer is never sent to the
+   *  client — the server stores only its hash. */
+  adminBotChallenge: (args: Record<string, never>) => Promise<{
+    ok: boolean;
+    challengeToken: string | null;
+    question: string | null;
+    expiresInSeconds: number;
+  }>;
   adminSetupStatus: (args: Record<string, never>) => Promise<{
     setupComplete: boolean;
   }>;
@@ -124,6 +133,9 @@ export interface AdminActions {
     username: string;
     name: string;
     password: string;
+    /** Server-issued bot-check token + the answer to its question. */
+    botChallengeToken: string;
+    botChallengeAnswer: string;
   }) => Promise<{
     ok: boolean;
     error: string | null;
@@ -136,6 +148,8 @@ export interface AdminActions {
     otpauthUrl: string | null;
     /** Recovery codes, shown once. */
     recoveryCodes: string[];
+    /** Seconds until an IP lockout lifts; null when not locked out. */
+    retryAfterSeconds: number | null;
   }>;
   adminLogin: (args: {
     /** Email only — the server looks the account up by email. */
@@ -143,12 +157,17 @@ export interface AdminActions {
     password: string;
     device?: string;
     ip?: string;
+    /** Server-issued bot-check token + the answer to its question. */
+    botChallengeToken: string;
+    botChallengeAnswer: string;
   }) => Promise<{
     ok: boolean;
     error: string | null;
     requiresTotp: boolean;
     token: string | null;
     user: AdminUser | null;
+    /** Seconds until an IP lockout lifts; null when not locked out. */
+    retryAfterSeconds: number | null;
   }>;
   adminVerifyTotp: (args: {
     email: string;
@@ -158,12 +177,18 @@ export interface AdminActions {
     code: string;
     device?: string;
     ip?: string;
+    /** Fresh server-issued bot-check token + answer (the TOTP step
+     *  is a second login attempt, so it needs its own challenge). */
+    botChallengeToken: string;
+    botChallengeAnswer: string;
   }) => Promise<{
     ok: boolean;
     error: string | null;
     token: string | null;
     user: AdminUser | null;
     usedRecoveryCode: boolean;
+    /** Seconds until an IP lockout lifts; null when not locked out. */
+    retryAfterSeconds: number | null;
   }>;
   adminLogout: (args: { token: string }) => Promise<{ ok: boolean }>;
   adminMe: (args: { token: string }) => Promise<{

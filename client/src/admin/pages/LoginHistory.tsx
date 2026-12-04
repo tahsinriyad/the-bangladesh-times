@@ -8,8 +8,12 @@ import { api } from "../../api";
 
 interface LoginHistoryEntry {
   id: number;
-  userEmail: string;
+  userId?: number | null;
+  // The server returns `email`; older clients read `userEmail`.
+  email?: string;
+  userEmail?: string;
   success: boolean;
+  reason?: string | null;
   ip?: string | null;
   userAgent?: string | null;
   createdAt: string | number | null;
@@ -108,7 +112,10 @@ export default function LoginHistoryPage({
       <p className="text-sm text-[var(--dim)]">
         Every admin sign-in attempt — time, IP address, device and whether
         it succeeded. Failed attempts are a sign someone is trying a
-        password.
+        password. The reason column names the failure: wrong_password,
+        bot_check_failed (the robot check was not passed) or
+        rate_limited (the IP was locked out after 5 failures in 15
+        minutes).
       </p>
 
       {error && (
@@ -153,6 +160,7 @@ export default function LoginHistoryPage({
                     <th className="py-2 pr-3">User</th>
                     <th className="py-2 pr-3">IP</th>
                     <th className="py-2 pr-3">Device / browser</th>
+                    <th className="py-2 pr-3">Reason</th>
                     <th className="py-2">Result</th>
                   </tr>
                 </thead>
@@ -166,13 +174,16 @@ export default function LoginHistoryPage({
                         {fmtDate(e.createdAt)}
                       </td>
                       <td className="py-2 pr-3 font-semibold text-[var(--text)]">
-                        {e.userEmail}
+                        {e.email ?? e.userEmail ?? "—"}
                       </td>
                       <td className="py-2 pr-3 font-mono text-xs text-[var(--text)]">
                         {e.ip ?? "—"}
                       </td>
                       <td className="max-w-[280px] truncate py-2 pr-3 text-xs text-[var(--dim)]">
                         {e.userAgent ?? "—"}
+                      </td>
+                      <td className="py-2 pr-3 font-mono text-xs text-[var(--text)]">
+                        {e.success ? "—" : (e.reason ?? "failed")}
                       </td>
                       <td className="py-2">
                         {e.success ? (

@@ -162,6 +162,14 @@ export type AdminStringKey =
   | "totpEnabled"
   | "totpEnableFailed"
   | "accountSuspended"
+  | "botCheckLabel"
+  | "botCheckLoading"
+  | "botCheckHint"
+  | "botCheckAnswerPlaceholder"
+  | "botCheckNewQuestion"
+  | "botCheckFailed"
+  | "botCheckIncomplete"
+  | "tooManyAttempts"
   | "staySignedIn"
   | "inactiveTitle"
   | "inactiveBody"
@@ -313,6 +321,16 @@ const BN: AdminStrings = {
   totpEnabled: "দুই ধাপের যাচাই চালু হয়েছে।",
   totpEnableFailed: "কোডটি মেলেনি। অথেনটিকেটর অ্যাপের বর্তমান কোডটি দিন।",
   accountSuspended: "এই অ্যাকাউন্টটি স্থগিত করা হয়েছে।",
+  botCheckLabel: "আমি রোবট নই",
+  botCheckLoading: "যাচাই লোড হচ্ছে…",
+  botCheckHint: "আপনি রোবট নন তা প্রমাণ করতে নিচের অঙ্কটির উত্তর দিন।",
+  botCheckAnswerPlaceholder: "উত্তর লিখুন",
+  botCheckNewQuestion: "নতুন প্রশ্ন নিন",
+  botCheckFailed: "রোবট যাচাই হয়নি। আবার চেষ্টা করুন।",
+  botCheckIncomplete:
+    "প্রথমে “আমি রোবট নই” টিক দিন এবং অঙ্কের উত্তর লিখুন।",
+  tooManyAttempts:
+    "অনেকবার ভুল চেষ্টা হয়েছে। কিছুক্ষণ অপেক্ষা করে আবার চেষ্টা করুন।",
   staySignedIn: "সাইন ইন থাকুন",
   inactiveTitle: "আপনি কি এখনো আছেন?",
   inactiveBody: "নিষ্ক্রিয়তার কারণে শীঘ্রই লগ আউট হয়ে যাবেন।",
@@ -463,6 +481,16 @@ const EN: AdminStrings = {
   totpEnabled: "Two-step verification is on.",
   totpEnableFailed: "That code did not match. Enter the current code from your authenticator app.",
   accountSuspended: "This account is suspended.",
+  botCheckLabel: "I'm not a robot",
+  botCheckLoading: "Loading check…",
+  botCheckHint: "To prove you're not a robot, answer the sum below.",
+  botCheckAnswerPlaceholder: "Type the answer",
+  botCheckNewQuestion: "Get a new question",
+  botCheckFailed: "The robot check did not pass. Please try again.",
+  botCheckIncomplete:
+    "First tick “I'm not a robot” and answer the sum.",
+  tooManyAttempts:
+    "Too many failed attempts. Wait a little while and try again.",
   staySignedIn: "Stay signed in",
   inactiveTitle: "Are you still there?",
   inactiveBody: "You will be logged out soon because of inactivity.",
