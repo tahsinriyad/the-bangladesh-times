@@ -41,6 +41,7 @@ import {
   siteUrl,
   type UrlParams,
 } from "./seo";
+import { ReactionIcon } from "./ReactionIcons";
 import wordmarkColor from "./assets/wordmark-color.png";
 import developerPhoto from "./assets/developer-photo.jpg";
 import ownerPhoto from "./assets/owner-photo.jpg";
@@ -491,11 +492,11 @@ function ShareButton({ article }: { article: Article }) {
 
 type ReactionKind = "like" | "love" | "care" | "angry";
 
-const REACTION_META: { kind: ReactionKind; emoji: string }[] = [
-  { kind: "like", emoji: "👍" },
-  { kind: "love", emoji: "❤️" },
-  { kind: "care", emoji: "🤗" },
-  { kind: "angry", emoji: "😠" },
+const REACTION_META: { kind: ReactionKind }[] = [
+  { kind: "like" },
+  { kind: "love" },
+  { kind: "care" },
+  { kind: "angry" },
 ];
 
 const COMMENT_TEXT = {
@@ -654,7 +655,7 @@ function ReactionRow({
   return (
     <div>
       <div className="flex flex-wrap items-center gap-1.5" role="group">
-        {REACTION_META.map(({ kind, emoji }) => {
+        {REACTION_META.map(({ kind }) => {
           const active = myReaction === kind;
           return (
             <button
@@ -671,7 +672,7 @@ function ReactionRow({
                   : "border-[var(--border)] text-[var(--text)] hover:border-[var(--accent)]"
               }`}
             >
-              <span aria-hidden="true">{emoji}</span>
+              <ReactionIcon kind={kind} className="h-[18px] w-[18px]" />
               <span>{counts[kind]}</span>
             </button>
           );
@@ -695,13 +696,13 @@ function ReactionRow({
             <p className="mt-2 text-sm text-[var(--dim)]">{strings.noReactions}</p>
           ) : (
             <ul className="mt-2 space-y-1">
-              {REACTION_META.map(({ kind, emoji }) => (
+              {REACTION_META.map(({ kind }) => (
                 <li
                   key={kind}
                   className="flex items-center justify-between text-sm text-[var(--text)]"
                 >
-                  <span>
-                    <span aria-hidden="true">{emoji} </span>
+                  <span className="inline-flex items-center gap-2">
+                    <ReactionIcon kind={kind} className="h-5 w-5" />
                     {strings[kind]}
                   </span>
                   <span className="font-bold">{counts[kind]}</span>
