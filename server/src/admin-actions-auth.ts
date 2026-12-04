@@ -1,0 +1,795 @@
+// Admin auth actions for The Bangladesh Times admin panel.
+//
+// This is the auth half of the admin actions (see ADMIN-PLAN.md). It
+// exports `authAdminActions`, a record of PortalActionDef definitions
+// in the same definePortalAction / zod pattern as server/src/actions.ts.
+// The Sector A lead merges it into `Actions` alongside the rest of
+// server/src/admin-actions.ts.
+//
+// Auth logic itself lives in ./admin-auth.ts (scrypt passwords,
+// sessions, TOTP, recovery codes, audit log); this file only wires
+// those helpers to action definitions and the admin_* tables in
+// ./schema.ts. Passwords and codes are never logged, never stored in
+// plaintext, and never returned except where the plan explicitly says
+// so (TOTP secret + recovery codes, shown once at setup).
+//
+// Note: this file deliberately uses definePortalAction + explicit
+// requireAdmin / auditLog calls rather than the defineAdminAction
+// wrapper in admin-auth.ts, because the wrapper writes the action's
+// args (minus the token) into the audit log — and these actions'
+// args contain passwords and codes, which must never reach the audit
+// log. Audit details here are hand-picked and secret-free.
+
+import { z } from "zod";
+import { and, desc, eq, gt, sql } from "drizzle-orm";
+import {
+  definePortalAction,
+  type PortalActionDef,
+  type PortalCtx,
+} from "./portal-context.js";
+import {
+  auditLog,
+  consumeRecoveryCode,
+  createAdminSession,
+  generateRecoveryCodes,
+  generateResetCode,
+  generateTotpSecret,
+  hashPassword,
+  hashResetCode,
+  logLoginAttempt,
+  parseRecoveryHashes,
+  publicAdminUser,
+  requireAdmin,
+  totpUri,
+  verifyPassword,
+  verifyTotp,
+  type AdminContext,
+} from "./admin-auth.js";
+import * as schema from "./schema.js";
+
+type AdminUserRow = typeof schema.adminUsers.$inferSelect;
+
+/* --------------------------------- helpers -------------------------------- */
+
+async function findUserByEmail(
+  ctx: PortalCtx,
+  email: string,
+): Promise<AdminUserRow | null> {
+  const db = ctx.db();
+  const rows = await db
+    .select()
+    .from(schema.adminUsers)
+    .where(eq(schema.adminUsers.email, email.toLowerCase().trim()))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+// Loads the full account row (password hash, TOTP secret, recovery
+// hashes) for a session that requireAdmin already validated.
+// requireAdmin returns only the public profile, which is not enough
+// for password / TOTP checks.
+async function loadUserRow(
+  ctx: PortalCtx,
+  admin: AdminContext,
+): Promise<AdminUserRow | null> {
+  const db = ctx.db();
+  const rows = await db
+    .select()
+    .from(schema.adminUsers)
+    .where(eq(schema.adminUsers.id, admin.user.id))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+async function countAdmins(ctx: PortalCtx): Promise<number> {
+  const db = ctx.db();
+  const rows = await db
+    .select({ n: sql<number>`count(*)` })
+    .from(schema.adminUsers);
+  return rows[0]?.n ?? 0;
+}
+
+// Creates a session for a verified login, stamps the last-login time,
+// and audits the login. The token is returned to the caller; only its
+// hash ever reaches the database (see createAdminSession).
+async function issueSession(
+  ctx: PortalCtx,
+  user: AdminUserRow,
+  device: string,
+  ip: string,
+): Promise<string> {
+  const db = ctx.db();
+  const { token } = await createAdminSession(ctx, user.id, device, ip);
+  await db
+    .update(schema.adminUsers)
+    .set({ lastLoginAt: new Date(), updatedAt: new Date() })
+    .where(eq(schema.adminUsers.id, user.id));
+  await auditLog(ctx, user.id, "admin.login", "admin_user", user.id, {
+    email: user.email,
+  });
+  return token;
+}
+
+/* ------------------------------ shared shapes ----------------------------- */
+
+const tokenRequest = z.object({ token: z.string().min(1) });
+
+// Matches publicAdminUser in admin-auth.ts: everything the client may
+// show, and nothing secret (no password hash, TOTP secret, or
+// recovery-code hashes). permissions is null when no override is
+// stored and the role defaults apply.
+const userShape = z.object({
+  id: z.number(),
+  email: z.string(),
+  username: z.string(),
+  name: z.string(),
+  role: z.string(),
+  permissions: z.array(z.string()).nullable(),
+  totpEnabled: z.boolean(),
+  suspended: z.boolean(),
+  lastLoginAt: z.string().nullable(),
+  createdAt: z.string(),
+});
+
+// The login / TOTP responses share this envelope: a failed credential
+// check is an honest { ok: false, error } rather than a thrown error,
+// so the client can show "wrong email or password" without a 500.
+const authResult = z.object({
+  ok: z.boolean(),
+  error: z.string().nullable(),
+  requiresTotp: z.boolean(),
+  token: z.string().nullable(),
+  user: userShape.nullable(),
+});
+
+/* ------------------------------ auth actions ------------------------------ */
+
+export const authAdminActions: Record<string, PortalActionDef> = {
+  adminSetupStatus: definePortalAction({
+    description:
+      "Reports whether the first admin account already exists. The setup page calls this on load: when setupComplete is false it shows the first-admin form, otherwise it redirects to login.",
+    request: z.object({}),
+    response: z.object({ setupComplete: z.boolean() }),
+    async handler(ctx) {
+      return { setupComplete: (await countAdmins(ctx)) > 0 };
+    },
+  }),
+
+  adminSetup: definePortalAction({
+    description:
+      "Creates the first (Super Admin) account. Only works while admin_users is empty — afterwards it fails, so there is no way to mint a second super admin through this action. Returns the TOTP secret and recovery codes exactly once, plus a session token so the setup wizard can continue straight to enabling TOTP.",
+    request: z.object({
+      email: z.string().email(),
+      username: z.string().min(3).max(50),
+      name: z.string().min(1).max(100),
+      password: z.string().min(8).max(128),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      error: z.string().nullable(),
+      user: userShape.nullable(),
+      token: z.string().nullable(),
+      totpSecret: z.string().nullable(),
+      otpauthUrl: z.string().nullable(),
+      recoveryCodes: z.array(z.string()),
+    }),
+    async handler(ctx, args) {
+      if ((await countAdmins(ctx)) > 0) {
+        return {
+          ok: false,
+          error: "setup_already_complete",
+          user: null,
+          token: null,
+          totpSecret: null,
+          otpauthUrl: null,
+          recoveryCodes: [],
+        };
+      }
+      const db = ctx.db();
+      const email = args.email.toLowerCase().trim();
+      const secret = generateTotpSecret();
+      const otpauthUrl = totpUri(secret, email);
+      const { codes: recoveryCodes, hashed } = generateRecoveryCodes();
+      const inserted = await db
+        .insert(schema.adminUsers)
+        .values({
+          email,
+          username: args.username.trim(),
+          name: args.name.trim(),
+          passwordHash: hashPassword(args.password),
+          role: "super_admin",
+          permissions: null,
+          totpSecret: secret,
+          totpEnabled: 0,
+          recoveryCodes: JSON.stringify(hashed),
+          suspended: 0,
+        })
+        .returning();
+      const user = inserted[0];
+      if (!user) {
+        return {
+          ok: false,
+          error: "setup_failed",
+          user: null,
+          token: null,
+          totpSecret: null,
+          otpauthUrl: null,
+          recoveryCodes: [],
+        };
+      }
+      // The TOTP secret is stored but not yet enabled: the setup
+      // wizard enables it with adminEnableTotp using this token.
+      const token = await issueSession(ctx, user, "setup", "");
+      await auditLog(ctx, user.id, "admin.setup", "admin_user", user.id, {
+        email: user.email,
+        username: user.username,
+      });
+      return {
+        ok: true,
+        error: null,
+        user: publicAdminUser(user),
+        token,
+        totpSecret: secret,
+        otpauthUrl,
+        recoveryCodes,
+      };
+    },
+  }),
+
+  adminLogin: definePortalAction({
+    description:
+      "Logs an admin in with email and password. When the account has TOTP enabled, no session is created yet — the response says requiresTotp and the client must call adminVerifyTotp. Every attempt (success or failure) is written to admin_login_history. Suspended accounts are rejected.",
+    request: z.object({
+      email: z.string().email(),
+      password: z.string().min(1).max(128),
+      device: z.string().max(500).optional(),
+      ip: z.string().max(100).optional(),
+    }),
+    response: authResult,
+    async handler(ctx, args) {
+      const email = args.email.toLowerCase().trim();
+      const device = args.device ?? "";
+      const ip = args.ip ?? "";
+      const fail = (reason: string): z.infer<typeof authResult> => ({
+        ok: false,
+        error: reason,
+        requiresTotp: false,
+        token: null,
+        user: null,
+      });
+      const user = await findUserByEmail(ctx, email);
+      if (!user) {
+        await logLoginAttempt(ctx, null, email, false, "unknown_email", ip, device);
+        return fail("invalid_credentials");
+      }
+      if (user.suspended === 1) {
+        await logLoginAttempt(ctx, user.id, email, false, "account_suspended", ip, device);
+        return fail("account_suspended");
+      }
+      if (!verifyPassword(args.password, user.passwordHash)) {
+        await logLoginAttempt(ctx, user.id, email, false, "wrong_password", ip, device);
+        return fail("invalid_credentials");
+      }
+      if (user.totpEnabled === 1) {
+        // Password is right, but the second factor still has to pass.
+        // No session is created and no success is recorded yet — the
+        // login only counts once TOTP (or a recovery code) verifies.
+        return {
+          ok: true,
+          error: null,
+          requiresTotp: true,
+          token: null,
+          user: publicAdminUser(user),
+        };
+      }
+      const token = await issueSession(ctx, user, device, ip);
+      await logLoginAttempt(ctx, user.id, email, true, null, ip, device);
+      return {
+        ok: true,
+        error: null,
+        requiresTotp: false,
+        token,
+        user: publicAdminUser(user),
+      };
+    },
+  }),
+
+  adminVerifyTotp: definePortalAction({
+    description:
+      "Second step of login for TOTP-enabled accounts: re-checks the password, then accepts either the current 6-digit TOTP code (±1 step window) or one of the account's recovery codes. A used recovery code is consumed — it can never be used again. On success a session is created.",
+    request: z.object({
+      email: z.string().email(),
+      password: z.string().min(1).max(128),
+      code: z.string().min(6).max(64),
+      device: z.string().max(500).optional(),
+      ip: z.string().max(100).optional(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      error: z.string().nullable(),
+      token: z.string().nullable(),
+      user: userShape.nullable(),
+      usedRecoveryCode: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      const email = args.email.toLowerCase().trim();
+      const device = args.device ?? "";
+      const ip = args.ip ?? "";
+      const code = args.code.trim();
+      const fail = (error: string) => ({
+        ok: false,
+        error,
+        token: null,
+        user: null,
+        usedRecoveryCode: false,
+      });
+      const user = await findUserByEmail(ctx, email);
+      if (!user || !verifyPassword(args.password, user.passwordHash)) {
+        await logLoginAttempt(ctx, user?.id ?? null, email, false, "invalid_credentials", ip, device);
+        return fail("invalid_credentials");
+      }
+      if (user.suspended === 1) {
+        await logLoginAttempt(ctx, user.id, email, false, "account_suspended", ip, device);
+        return fail("account_suspended");
+      }
+      if (user.totpEnabled !== 1 || !user.totpSecret) {
+        return fail("totp_not_enabled");
+      }
+      let usedRecoveryCode = false;
+      if (!verifyTotp(user.totpSecret, code)) {
+        // Not a valid TOTP code — try the recovery codes.
+        const remaining = consumeRecoveryCode(
+          parseRecoveryHashes(user.recoveryCodes),
+          code,
+        );
+        if (remaining === null) {
+          await logLoginAttempt(ctx, user.id, email, false, "invalid_totp", ip, device);
+          return fail("invalid_code");
+        }
+        // Consume the recovery code so it cannot be reused.
+        const db = ctx.db();
+        await db
+          .update(schema.adminUsers)
+          .set({
+            recoveryCodes: JSON.stringify(remaining),
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.adminUsers.id, user.id));
+        usedRecoveryCode = true;
+      }
+      const token = await issueSession(ctx, user, device, ip);
+      await logLoginAttempt(
+        ctx,
+        user.id,
+        email,
+        true,
+        usedRecoveryCode ? "recovery_code" : null,
+        ip,
+        device,
+      );
+      return {
+        ok: true,
+        error: null,
+        token,
+        user: publicAdminUser(user),
+        usedRecoveryCode,
+      };
+    },
+  }),
+
+  adminLogout: definePortalAction({
+    description:
+      "Ends the session behind the given token. Idempotent: an already-invalid token still returns ok, so the client can always clear its local session.",
+    request: tokenRequest,
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      try {
+        const admin = await requireAdmin(ctx, args.token);
+        const db = ctx.db();
+        await db
+          .delete(schema.adminSessions)
+          .where(eq(schema.adminSessions.id, admin.sessionId));
+        await auditLog(ctx, admin.user.id, "admin.logout", "admin_session", admin.sessionId, {});
+      } catch {
+        // Unknown or expired token: nothing to revoke, still ok.
+      }
+      return { ok: true };
+    },
+  }),
+
+  adminMe: definePortalAction({
+    description:
+      "Returns the signed-in admin's own profile (role, permissions, TOTP state). Used by the admin shell on load to decide what the user may see.",
+    request: tokenRequest,
+    response: z.object({
+      ok: z.boolean(),
+      error: z.string().nullable(),
+      user: userShape.nullable(),
+    }),
+    async handler(ctx, args) {
+      const admin = await requireAdmin(ctx, args.token);
+      return { ok: true, error: null, user: admin.user };
+    },
+  }),
+
+  adminChangePassword: definePortalAction({
+    description:
+      "Changes the signed-in admin's password after checking the current one. All other sessions are revoked, so a password change also signs the account out everywhere else.",
+    request: z.object({
+      token: z.string().min(1),
+      currentPassword: z.string().min(1).max(128),
+      newPassword: z.string().min(8).max(128),
+    }),
+    response: z.object({ ok: z.boolean(), error: z.string().nullable() }),
+    async handler(ctx, args) {
+      const admin = await requireAdmin(ctx, args.token);
+      const user = await loadUserRow(ctx, admin);
+      if (!user) {
+        return { ok: false, error: "account_not_found" };
+      }
+      if (!verifyPassword(args.currentPassword, user.passwordHash)) {
+        return { ok: false, error: "wrong_current_password" };
+      }
+      const db = ctx.db();
+      await db
+        .update(schema.adminUsers)
+        .set({ passwordHash: hashPassword(args.newPassword), updatedAt: new Date() })
+        .where(eq(schema.adminUsers.id, user.id));
+      // Revoke every session except the one making this call.
+      await db
+        .delete(schema.adminSessions)
+        .where(
+          and(
+            eq(schema.adminSessions.userId, user.id),
+            sql`${schema.adminSessions.id} != ${admin.sessionId}`,
+          ),
+        );
+      await auditLog(ctx, user.id, "admin.change_password", "admin_user", user.id, {});
+      return { ok: true, error: null };
+    },
+  }),
+
+  adminSetupTotp: definePortalAction({
+    description:
+      "Starts TOTP setup for the signed-in admin: generates a fresh secret and otpauth:// URL (shown as a QR code plus the manual secret) and stores the secret. TOTP is not enforced until adminEnableTotp verifies a code against it.",
+    request: tokenRequest,
+    response: z.object({
+      ok: z.boolean(),
+      error: z.string().nullable(),
+      secret: z.string().nullable(),
+      otpauthUrl: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const admin = await requireAdmin(ctx, args.token);
+      const secret = generateTotpSecret();
+      const otpauthUrl = totpUri(secret, admin.user.email);
+      const db = ctx.db();
+      await db
+        .update(schema.adminUsers)
+        .set({ totpSecret: secret, totpEnabled: 0, updatedAt: new Date() })
+        .where(eq(schema.adminUsers.id, admin.user.id));
+      await auditLog(ctx, admin.user.id, "admin.totp_setup", "admin_user", admin.user.id, {});
+      return { ok: true, error: null, secret, otpauthUrl };
+    },
+  }),
+
+  adminEnableTotp: definePortalAction({
+    description:
+      "Finishes TOTP setup: verifies a code from the authenticator app against the secret stored by adminSetupTotp and only then turns TOTP enforcement on.",
+    request: z.object({
+      token: z.string().min(1),
+      code: z.string().min(6).max(8),
+    }),
+    response: z.object({ ok: z.boolean(), error: z.string().nullable() }),
+    async handler(ctx, args) {
+      const admin = await requireAdmin(ctx, args.token);
+      const user = await loadUserRow(ctx, admin);
+      if (!user || !user.totpSecret) {
+        return { ok: false, error: "totp_not_started" };
+      }
+      if (!verifyTotp(user.totpSecret, args.code.trim())) {
+        return { ok: false, error: "invalid_code" };
+      }
+      const db = ctx.db();
+      await db
+        .update(schema.adminUsers)
+        .set({ totpEnabled: 1, updatedAt: new Date() })
+        .where(eq(schema.adminUsers.id, user.id));
+      await auditLog(ctx, user.id, "admin.totp_enable", "admin_user", user.id, {});
+      return { ok: true, error: null };
+    },
+  }),
+
+  adminRegenerateRecoveryCodes: definePortalAction({
+    description:
+      "Replaces the signed-in admin's recovery codes with a fresh set of 8. The old codes stop working at once; the new codes are returned exactly once and must be shown to the user to save.",
+    request: tokenRequest,
+    response: z.object({
+      ok: z.boolean(),
+      error: z.string().nullable(),
+      recoveryCodes: z.array(z.string()),
+    }),
+    async handler(ctx, args) {
+      const admin = await requireAdmin(ctx, args.token);
+      const { codes: recoveryCodes, hashed } = generateRecoveryCodes();
+      const db = ctx.db();
+      await db
+        .update(schema.adminUsers)
+        .set({
+          recoveryCodes: JSON.stringify(hashed),
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.adminUsers.id, admin.user.id));
+      await auditLog(ctx, admin.user.id, "admin.recovery_codes_regenerate", "admin_user", admin.user.id, {});
+      return { ok: true, error: null, recoveryCodes };
+    },
+  }),
+
+  adminForgotPassword: definePortalAction({
+    description:
+      "Starts a password reset: creates a 6-digit code (hashed, 15-minute expiry, one use) and emails it via Resend through the sendBriefingEmail privileged contract. When Resend is not configured the response carries error \"not_configured\" and no code is kept. An unknown email returns ok with sent false, so the action never reveals whether an address has an account.",
+    request: z.object({ email: z.string().email() }),
+    response: z.object({
+      ok: z.boolean(),
+      sent: z.boolean(),
+      error: z.string().nullable(),
+    }),
+    privileged: ["sendBriefingEmail"],
+    async handler(ctx, args) {
+      const email = args.email.toLowerCase().trim();
+      const user = await findUserByEmail(ctx, email);
+      if (!user) {
+        return { ok: true, sent: false, error: null };
+      }
+      const db = ctx.db();
+      const code = generateResetCode();
+      // Invalidate any earlier unused codes for this user first.
+      await db
+        .delete(schema.passwordResets)
+        .where(
+          and(
+            eq(schema.passwordResets.userId, user.id),
+            eq(schema.passwordResets.used, 0),
+          ),
+        );
+      const inserted = await db
+        .insert(schema.passwordResets)
+        .values({
+          userId: user.id,
+          codeHash: hashResetCode(code),
+          expiresAt: new Date(Date.now() + 15 * 60 * 1000),
+          used: 0,
+        })
+        .returning();
+      const resetRow = inserted[0];
+      let result: { ok: boolean; error: string | null };
+      try {
+        result = await ctx.executePrivileged("sendBriefingEmail", {
+          recipients: [user.email],
+          subject: "Your Bangladesh Times admin password reset code",
+          body:
+            `Hello ${user.name},\n\n` +
+            `Your password reset code for The Bangladesh Times admin panel is:\n\n${code}\n\n` +
+            `It expires in 15 minutes and can be used once. If you did not ask for a password reset, ignore this email — your password has not changed.\n\n— The Bangladesh Times`,
+        });
+      } catch (err) {
+        result = {
+          ok: false,
+          error: err instanceof Error ? err.message : "Email send failed",
+        };
+      }
+      if (!result.ok) {
+        // The code must not linger when the email never went out.
+        if (resetRow) {
+          await db
+            .delete(schema.passwordResets)
+            .where(eq(schema.passwordResets.id, resetRow.id));
+        }
+        const message = result.error ?? "Email send failed";
+        return {
+          ok: false,
+          sent: false,
+          error: /not configured/i.test(message)
+            ? "not_configured"
+            : "send_failed",
+        };
+      }
+      return { ok: true, sent: true, error: null };
+    },
+  }),
+
+  adminResetPassword: definePortalAction({
+    description:
+      "Completes a password reset with the 6-digit code emailed by adminForgotPassword. The code must match the latest unused, unexpired code for the account; on success the password is set, the code is marked used, and every session for the account is revoked.",
+    request: z.object({
+      email: z.string().email(),
+      code: z.string().regex(/^\d{6}$/),
+      newPassword: z.string().min(8).max(128),
+    }),
+    response: z.object({ ok: z.boolean(), error: z.string().nullable() }),
+    async handler(ctx, args) {
+      const email = args.email.toLowerCase().trim();
+      const user = await findUserByEmail(ctx, email);
+      if (!user) {
+        return { ok: false, error: "invalid_code" };
+      }
+      const db = ctx.db();
+      const rows = await db
+        .select()
+        .from(schema.passwordResets)
+        .where(
+          and(
+            eq(schema.passwordResets.userId, user.id),
+            eq(schema.passwordResets.used, 0),
+            gt(schema.passwordResets.expiresAt, new Date()),
+          ),
+        )
+        .orderBy(desc(schema.passwordResets.createdAt))
+        .limit(1);
+      const resetRow = rows[0];
+      if (!resetRow) {
+        return { ok: false, error: "invalid_or_expired_code" };
+      }
+      if (resetRow.codeHash !== hashResetCode(args.code)) {
+        return { ok: false, error: "invalid_code" };
+      }
+      await db
+        .update(schema.passwordResets)
+        .set({ used: 1 })
+        .where(eq(schema.passwordResets.id, resetRow.id));
+      await db
+        .update(schema.adminUsers)
+        .set({ passwordHash: hashPassword(args.newPassword), updatedAt: new Date() })
+        .where(eq(schema.adminUsers.id, user.id));
+      await db
+        .delete(schema.adminSessions)
+        .where(eq(schema.adminSessions.userId, user.id));
+      await auditLog(ctx, user.id, "admin.password_reset", "admin_user", user.id, {
+        email: user.email,
+      });
+      return { ok: true, error: null };
+    },
+  }),
+
+  adminListSessions: definePortalAction({
+    description:
+      "Lists the signed-in admin's own sessions (device, IP, created, last seen, expiry), newest first, marking which one is the current session.",
+    request: tokenRequest,
+    response: z.object({
+      sessions: z.array(
+        z.object({
+          id: z.number(),
+          userAgent: z.string().nullable(),
+          ip: z.string().nullable(),
+          createdAt: z.string(),
+          lastSeenAt: z.string(),
+          expiresAt: z.string(),
+          current: z.boolean(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const admin = await requireAdmin(ctx, args.token);
+      const db = ctx.db();
+      const rows = await db
+        .select()
+        .from(schema.adminSessions)
+        .where(eq(schema.adminSessions.userId, admin.user.id))
+        .orderBy(desc(schema.adminSessions.lastSeenAt));
+      return {
+        sessions: rows.map((row) => ({
+          id: row.id,
+          userAgent: row.userAgent,
+          ip: row.ip,
+          createdAt: row.createdAt.toISOString(),
+          lastSeenAt: row.lastSeenAt.toISOString(),
+          expiresAt: row.expiresAt.toISOString(),
+          current: row.id === admin.sessionId,
+        })),
+      };
+    },
+  }),
+
+  adminRevokeSession: definePortalAction({
+    description:
+      "Revokes one session by id. An admin may revoke their own sessions; a Super Admin may revoke any admin's session.",
+    request: z.object({
+      token: z.string().min(1),
+      sessionId: z.number().int().positive().optional(),
+      // The Sessions page sends `id`.
+      id: z.number().int().positive().optional(),
+    }),
+    response: z.object({ ok: z.boolean(), error: z.string().nullable() }),
+    async handler(ctx, args) {
+      const admin = await requireAdmin(ctx, args.token);
+      const sessionId = args.sessionId ?? args.id;
+      if (sessionId === undefined) {
+        return { ok: false, error: "session_id_required" };
+      }
+      const db = ctx.db();
+      const rows = await db
+        .select()
+        .from(schema.adminSessions)
+        .where(eq(schema.adminSessions.id, sessionId))
+        .limit(1);
+      const session = rows[0];
+      if (!session) {
+        return { ok: false, error: "session_not_found" };
+      }
+      if (session.userId !== admin.user.id && admin.user.role !== "super_admin") {
+        return { ok: false, error: "not_allowed" };
+      }
+      await db
+        .delete(schema.adminSessions)
+        .where(eq(schema.adminSessions.id, sessionId));
+      await auditLog(ctx, admin.user.id, "admin.session_revoke", "admin_session", sessionId, {
+        revokedUserId: session.userId,
+      });
+      return { ok: true, error: null };
+    },
+  }),
+
+  adminLoginHistory: definePortalAction({
+    description:
+      "Lists admin login attempts, newest first, paginated. Super Admins and Admins see every account's attempts; other roles see only their own.",
+    request: z.object({
+      token: z.string().min(1),
+      page: z.number().int().positive().default(1),
+      limit: z.number().int().min(1).max(100).default(50),
+    }),
+    response: z.object({
+      entries: z.array(
+        z.object({
+          id: z.number(),
+          userId: z.number().nullable(),
+          email: z.string(),
+          success: z.boolean(),
+          reason: z.string().nullable(),
+          ip: z.string().nullable(),
+          userAgent: z.string().nullable(),
+          createdAt: z.string(),
+        }),
+      ),
+      total: z.number(),
+      page: z.number(),
+      limit: z.number(),
+    }),
+    async handler(ctx, args) {
+      const admin = await requireAdmin(ctx, args.token);
+      const db = ctx.db();
+      const canSeeAll =
+        admin.user.role === "super_admin" || admin.user.role === "admin";
+      const scope = canSeeAll
+        ? undefined
+        : eq(schema.adminLoginHistory.userId, admin.user.id);
+      const countRows = await db
+        .select({ n: sql<number>`count(*)` })
+        .from(schema.adminLoginHistory)
+        .where(scope);
+      const total = countRows[0]?.n ?? 0;
+      const offset = (args.page - 1) * args.limit;
+      const rows = await db
+        .select()
+        .from(schema.adminLoginHistory)
+        .where(scope)
+        .orderBy(desc(schema.adminLoginHistory.createdAt))
+        .limit(args.limit)
+        .offset(offset);
+      return {
+        entries: rows.map((row) => ({
+          id: row.id,
+          userId: row.userId,
+          email: row.email,
+          success: row.success === 1,
+          reason: row.reason,
+          ip: row.ip,
+          userAgent: row.userAgent,
+          createdAt: row.createdAt.toISOString(),
+        })),
+        total,
+        page: args.page,
+        limit: args.limit,
+      };
+    },
+  }),
+};

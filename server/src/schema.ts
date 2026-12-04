@@ -23,6 +23,7 @@
 // the portal's team to read and answer.
 
 import {
+  index,
   integer,
   sqliteTable,
   text,
@@ -109,6 +110,11 @@ export const contactMessages = sqliteTable("contact_messages", {
   email: text("email").notNull(),
   subject: text("subject").notNull(),
   message: text("message").notNull(),
+  // Admin workflow: new → read → replied. reply holds the stored
+  // reply text; repliedAt is set when the reply is sent/stored.
+  status: text("status").notNull().default("new"),
+  reply: text("reply"),
+  repliedAt: integer("replied_at", { mode: "timestamp_ms" }),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
@@ -131,6 +137,11 @@ export const storyComments = sqliteTable("story_comments", {
   authorEmail: text("author_email"),
   body: text("body").notNull(),
   clientId: text("client_id").notNull(),
+  // Admin moderation: visible (default) | hidden | deleted. "delete"
+  // in adminModerateComment hard-deletes the row (and its reactions).
+  // The public comment list (getStoryEngagement) only returns
+  // status = "visible", so hiding a comment removes it from readers.
+  status: text("status").notNull().default("visible"),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
@@ -237,4 +248,427 @@ export const articleTranslations = sqliteTable(
       table.lang,
     ),
   ],
+);
+
+/* ------------------------------ admin panel ------------------------------ */
+
+// Admin accounts. passwordHash is `salt:hash` (scrypt, node:crypto) —
+// never a plaintext password. totpSecret is the base32 TOTP secret,
+// stored only after setup and never returned by any action.
+// recoveryCodes is a JSON array of SHA-256 hashes of the one-time
+// recovery codes; the plaintext codes are shown once at setup and
+// never stored. permissions is a JSON array of permission keys that,
+// when non-empty, replaces the role's defaults (see admin-auth.ts).
+export const adminUsers = sqliteTable(
+  "admin_users",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    email: text("email").notNull().unique(),
+    username: text("username").notNull().unique(),
+    name: text("name").notNull(),
+    passwordHash: text("password_hash").notNull(),
+    role: text("role", {
+      enum: ["super_admin", "admin", "editor", "reporter", "moderator"],
+    })
+      .notNull()
+      .default("reporter"),
+    permissions: text("permissions"),
+    totpSecret: text("totp_secret"),
+    totpEnabled: integer("totp_enabled").notNull().default(0),
+    recoveryCodes: text("recovery_codes"),
+    suspended: integer("suspended").notNull().default(0),
+    lastLoginAt: integer("last_login_at", { mode: "timestamp_ms" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [index("admin_users_role_idx").on(table.role)],
+);
+
+// One row per admin login session. Only the SHA-256 hash of the
+// 32-byte token is stored; the token itself lives in the admin
+// client's localStorage and is never logged.
+export const adminSessions = sqliteTable(
+  "admin_sessions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => adminUsers.id),
+    tokenHash: text("token_hash").notNull().unique(),
+    userAgent: text("user_agent"),
+    ip: text("ip"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [index("admin_sessions_user_idx").on(table.userId)],
+);
+
+// Every admin login attempt, successful or not, for the login-history
+// page. userId is null when the email matched no account.
+export const adminLoginHistory = sqliteTable(
+  "admin_login_history",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: integer("user_id").references(() => adminUsers.id),
+    email: text("email").notNull(),
+    success: integer("success").notNull().default(0),
+    reason: text("reason"),
+    ip: text("ip"),
+    userAgent: text("user_agent"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [index("admin_login_history_user_idx").on(table.userId)],
+);
+
+// One row per mutating admin action: who did what to which entity.
+// details is a JSON object with the changed fields (never secrets).
+export const adminAuditLogs = sqliteTable(
+  "admin_audit_logs",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: integer("user_id").references(() => adminUsers.id),
+    action: text("action").notNull(),
+    entity: text("entity"),
+    entityId: text("entity_id"),
+    details: text("details"),
+    ip: text("ip"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    index("admin_audit_logs_user_idx").on(table.userId),
+    index("admin_audit_logs_action_idx").on(table.action),
+  ],
+);
+
+// Original articles written by the portal's own team (as opposed to
+// RSS wire stories in `articles`, which are read-only except for the
+// flag overrides in article_overrides). status: draft, pending
+// (awaiting approval), published, scheduled (published_at in future
+// via scheduled_at), archived, trashed (soft delete). linkedId points
+// at the same story's counterpart in the other language (bilingual
+// pair). slug is the public address segment.
+export const originalArticles = sqliteTable(
+  "original_articles",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    title: text("title").notNull(),
+    slug: text("slug").notNull().unique(),
+    summary: text("summary").notNull().default(""),
+    body: text("body").notNull().default(""),
+    section: text("section").notNull(),
+    language: text("language").notNull().default("en"),
+    status: text("status", {
+      enum: [
+        "draft",
+        "pending",
+        "published",
+        "scheduled",
+        "archived",
+        "trashed",
+      ],
+    })
+      .notNull()
+      .default("draft"),
+    authorId: integer("author_id").references(() => adminUsers.id),
+    authorName: text("author_name"),
+    imageUrl: text("image_url"),
+    seoTitle: text("seo_title"),
+    seoDescription: text("seo_description"),
+    linkedId: integer("linked_id"),
+    // Editorial flags on originals (the admin list/editor toggles
+    // these; RSS stories carry the same flags in article_overrides).
+    featured: integer("featured").notNull().default(0),
+    breaking: integer("breaking").notNull().default(0),
+    scheduledAt: integer("scheduled_at", { mode: "timestamp_ms" }),
+    publishedAt: integer("published_at", { mode: "timestamp_ms" }),
+    views: integer("views").notNull().default(0),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    index("original_articles_status_idx").on(table.status),
+    index("original_articles_section_idx").on(table.section),
+    index("original_articles_language_idx").on(table.language),
+  ],
+);
+
+// A snapshot of an original article saved on every create/update, so
+// any earlier version can be read back (adminListRevisions).
+export const articleRevisions = sqliteTable(
+  "article_revisions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    articleId: integer("article_id")
+      .notNull()
+      .references(() => originalArticles.id),
+    title: text("title").notNull(),
+    summary: text("summary").notNull().default(""),
+    body: text("body").notNull().default(""),
+    note: text("note"),
+    changedBy: integer("changed_by").references(() => adminUsers.id),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [index("article_revisions_article_idx").on(table.articleId)],
+);
+
+// Per-RSS-story admin flags. One row per RSS article id that has any
+// flag set; the RSS rows themselves are never edited. hidden/archived
+// remove the story from the public lists; featured sorts it first in
+// its section; breaking marks it as breaking news.
+export const articleOverrides = sqliteTable("article_overrides", {
+  articleId: integer("article_id").primaryKey(),
+  hidden: integer("hidden").notNull().default(0),
+  featured: integer("featured").notNull().default(0),
+  breaking: integer("breaking").notNull().default(0),
+  archived: integer("archived").notNull().default(0),
+  updatedBy: integer("updated_by").references(() => adminUsers.id),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const categories = sqliteTable(
+  "categories",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    name: text("name").notNull(),
+    slug: text("slug").notNull().unique(),
+    description: text("description"),
+    // Bangla display name for the category (the admin Categories
+    // page edits it alongside the English name).
+    nameBn: text("name_bn"),
+    parentId: integer("parent_id"),
+    sortOrder: integer("sort_order").notNull().default(0),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [index("categories_parent_idx").on(table.parentId)],
+);
+
+export const tags = sqliteTable("tags", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  name: text("name").notNull(),
+  slug: text("slug").notNull().unique(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const originalArticleTags = sqliteTable(
+  "original_article_tags",
+  {
+    articleId: integer("article_id")
+      .notNull()
+      .references(() => originalArticles.id),
+    tagId: integer("tag_id")
+      .notNull()
+      .references(() => tags.id),
+  },
+  (table) => [
+    uniqueIndex("original_article_tags_unique").on(
+      table.articleId,
+      table.tagId,
+    ),
+  ],
+);
+
+// Static trust/about pages managed from the admin panel.
+export const sitePages = sqliteTable("site_pages", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  slug: text("slug").notNull().unique(),
+  title: text("title").notNull(),
+  body: text("body").notNull().default(""),
+  status: text("status", { enum: ["draft", "published"] })
+    .notNull()
+    .default("draft"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Named navigation menus; items is a JSON array of
+// { label, url } objects. location is where the menu renders
+// (header / footer / ...); the admin Menus page edits it.
+export const menus = sqliteTable("menus", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  name: text("name").notNull().unique(),
+  location: text("location").notNull().default("header"),
+  items: text("items").notNull().default("[]"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Uploaded/registered media. url points at the file (R2 when uploads
+// go through adminUploadMedia); nothing is ever stored in the repo.
+// folder is the library folder the item is filed under (the admin
+// Media / MediaFolders pages); null/empty means Uncategorized.
+export const mediaItems = sqliteTable(
+  "media_items",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    filename: text("filename").notNull(),
+    url: text("url").notNull(),
+    mimeType: text("mime_type"),
+    size: integer("size"),
+    altText: text("alt_text"),
+    folder: text("folder"),
+    uploadedBy: integer("uploaded_by").references(() => adminUsers.id),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [index("media_items_created_idx").on(table.createdAt)],
+);
+
+// House ads managed from the panel. code is the ad HTML snippet; it is
+// stored only — no ad tag is ever injected on the public site. The
+// impressions/clicks counters are internal bookkeeping only.
+export const ads = sqliteTable("ads", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  name: text("name").notNull(),
+  slot: text("slot").notNull(),
+  code: text("code").notNull().default(""),
+  active: integer("active").notNull().default(1),
+  impressions: integer("impressions").notNull().default(0),
+  clicks: integer("clicks").notNull().default(0),
+  // Placement-ad fields (the admin Ads page edits these; slot is the
+  // placement key, e.g. "homepage-top"). Kept beside code so both ad
+  // models share one row.
+  imageUrl: text("image_url"),
+  targetUrl: text("target_url"),
+  startsAt: integer("starts_at", { mode: "timestamp_ms" }),
+  endsAt: integer("ends_at", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Push notifications composed in the panel. status "not_configured"
+// means the notification was stored but could not be delivered
+// (VAPID keys absent, or no push subscriptions registered) — a send
+// is never faked.
+export const pushNotifications = sqliteTable(
+  "push_notifications",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    title: text("title").notNull(),
+    body: text("body").notNull().default(""),
+    url: text("url"),
+    status: text("status", {
+      enum: ["draft", "sent", "not_configured"],
+    })
+      .notNull()
+      .default("draft"),
+    recipients: integer("recipients").notNull().default(0),
+    sentAt: integer("sent_at", { mode: "timestamp_ms" }),
+    createdBy: integer("created_by").references(() => adminUsers.id),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [index("push_notifications_status_idx").on(table.status)],
+);
+
+// Admin-controlled site settings as key/value pairs (site name, logo,
+// social links, GA4 id, maintenance mode, homepage layout, ...).
+export const adminSettings = sqliteTable("admin_settings", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull().default(""),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Editorial assignment of an RSS story to a team member.
+export const storyAssignments = sqliteTable(
+  "story_assignments",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    articleId: integer("article_id").notNull(),
+    assigneeId: integer("assignee_id")
+      .notNull()
+      .references(() => adminUsers.id),
+    assignedBy: integer("assigned_by").references(() => adminUsers.id),
+    status: text("status", {
+      enum: ["assigned", "in_progress", "done"],
+    })
+      .notNull()
+      .default("assigned"),
+    note: text("note"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    index("story_assignments_article_idx").on(table.articleId),
+    index("story_assignments_assignee_idx").on(table.assigneeId),
+  ],
+);
+
+// Internal editorial notes on an RSS story (never shown to readers).
+export const storyNotes = sqliteTable(
+  "story_notes",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    articleId: integer("article_id").notNull(),
+    authorId: integer("author_id").references(() => adminUsers.id),
+    body: text("body").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [index("story_notes_article_idx").on(table.articleId)],
+);
+
+// Password-reset codes: codeHash is the SHA-256 of the 6-digit code,
+// which is emailed once and never stored in plaintext. A row is good
+// for one use within 15 minutes.
+export const passwordResets = sqliteTable(
+  "password_resets",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => adminUsers.id),
+    codeHash: text("code_hash").notNull(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    used: integer("used").notNull().default(0),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [index("password_resets_user_idx").on(table.userId)],
 );

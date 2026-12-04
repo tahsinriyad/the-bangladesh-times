@@ -222,3 +222,51 @@ briefing keeps sending.)
    records (TXT `_vercel` + CNAME `thebangladeshtimes`) at ready.bd.
 6. ✅ Adapter step (§7) wired — live story data on Vercel (commit
    "Vercel adapter (§7)", 2026-12-04).
+
+## 9. Admin Panel
+
+Admin panel: **https://admin.thebangladeshtimes.asf.run** — same
+Vercel project (`the-bangladesh-times`, team MARTELLO-CUP), same
+bundle; host routing renders the admin app on that hostname and the
+public site everywhere else. Never serve it at a public `/admin`
+path. Full setup guide: **`ADMIN-SETUP.md`**; build spec:
+`ADMIN-PLAN.md`.
+
+**Subdomain + DNS (still needed):**
+
+1. Vercel → project `the-bangladesh-times` → **Settings → Domains →
+   Add** → `admin.thebangladeshtimes.asf.run`. (The Vercel connector
+   cannot add it from here — it returns "no reviewed permission
+   binding" — so this is a dashboard or browser-task step.)
+2. ready.bd (DNS for `asf.run`): **CNAME** host `admin` →
+   `cname.vercel-dns.com`, plus any TXT verification record Vercel
+   shows when the domain is added. Until both are done the subdomain
+   does not resolve.
+
+**First admin:** open the subdomain once it resolves and create the
+Super Admin (email, username, name, password — no default password
+exists). Save the TOTP secret and the 8 recovery codes shown once;
+never share the password, TOTP secret, or recovery codes in chat.
+Sign-in after that is password + TOTP, with a 60-minute inactivity
+auto-logout.
+
+**Environment variables the admin adds** (Production; see
+`ADMIN-SETUP.md` §3 for what breaks without each):
+
+| Variable | Purpose |
+| --- | --- |
+| `RESEND_API_KEY` | Already set for the briefing (§3) — the admin also needs it for forgot-password reset codes and contact replies. Without it, resets return `not_configured` and replies are stored only, never emailed. |
+| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` | Media upload. Without them uploads fail with an error naming the missing variables (adding media by URL still works). |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Push notifications. Without them a push is stored as `not_configured` and reported as such — never faked as sent. |
+
+GA4 is **not** an env var: the Measurement ID is saved in the admin
+itself (**Settings → Analytics**). Without it, Analytics shows the
+site's internal view counts only.
+
+**Honest limits:** RSS stories are read-only (the admin can only
+flag them hidden/featured/breaking/archived); traffic is internal
+counts until GA4 is connected; the Ads page is UI only with no live
+ad network and no ad tag is injected on the public site; push is
+stored-not-sent without VAPID. The admin tables come from migration
+`drizzle/0014_admin.sql`, applied by the normal deploy build
+command.

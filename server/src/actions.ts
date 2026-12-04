@@ -26,10 +26,11 @@ import {
   definePortalAction as defineAction,
   type PortalCtx as Ctx,
 } from "./portal-context.js";
-import { and, desc, eq, gte, inArray, like, lt, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, like, lt, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 
 import * as schema from "./schema.js";
+import { adminActions } from "./admin-actions.js";
 
 /* ---------------------------------- feeds --------------------------------- */
 
@@ -447,6 +448,109 @@ function toArticle(row: ArticleRow, bookmarkedIds: Set<number>): ArticleOut {
     views: row.views,
     bookmarked: bookmarkedIds.has(row.id),
   };
+}
+
+/* ------------------------- admin overrides (public) ------------------------ */
+
+// Original articles are served inside the public lists alongside RSS
+// rows, but the two id spaces collide (both auto-increment from 1),
+// so public original ids are offset by this much. The admin panel
+// uses the real ids; only the public listArticles/search surface
+// carries offset ids, and the story URL names the real id
+// (?story=original-<id>) so a reader link never depends on the offset.
+export const ORIGINAL_ID_OFFSET = 1_000_000_000;
+
+/** One published original article as a public list row. */
+function toOriginalPublic(
+  row: typeof schema.originalArticles.$inferSelect,
+): ArticleOut {
+  return {
+    id: row.id + ORIGINAL_ID_OFFSET,
+    url: `${SITE_ORIGIN}/?story=original-${row.id}`,
+    title: row.title,
+    description: row.summary,
+    source: "The Bangladesh Times",
+    section: row.section,
+    language: row.language,
+    author: row.authorName,
+    imageUrl: row.imageUrl,
+    topic: null,
+    publishedAt: (row.publishedAt ?? row.createdAt).toISOString(),
+    views: row.views,
+    // Bookmarks reference RSS rows only, so an original is never
+    // bookmarked in this shape.
+    bookmarked: false,
+  };
+}
+
+/** RSS article ids the admin panel hid or archived (article_overrides).
+ *  Also returns the featured ids, which sort first in their section. */
+async function loadPublicOverrides(ctx: Ctx): Promise<{
+  hiddenIds: Set<number>;
+  featuredIds: Set<number>;
+}> {
+  const db = ctx.db();
+  let rows: (typeof schema.articleOverrides.$inferSelect)[];
+  try {
+    rows = await db.select().from(schema.articleOverrides);
+  } catch (err) {
+    // The admin tables do not exist yet (migration 0014 not
+    // applied): no overrides, so nothing is hidden or featured.
+    if (err instanceof Error && /no such table/i.test(err.message)) {
+      return { hiddenIds: new Set(), featuredIds: new Set() };
+    }
+    throw err;
+  }
+  const hiddenIds = new Set<number>();
+  const featuredIds = new Set<number>();
+  for (const row of rows) {
+    if (row.hidden === 1 || row.archived === 1) hiddenIds.add(row.articleId);
+    if (row.featured === 1) featuredIds.add(row.articleId);
+  }
+  return { hiddenIds, featuredIds };
+}
+
+/** Published originals for the public lists: status published with
+ *  no future scheduled_at. The section filter applies when one is
+ *  given; source/topic filters exclude originals (they carry no
+ *  publisher source or topic). Returns [] when the admin tables do
+ *  not exist yet (migration 0014 not applied) so the public site
+ *  keeps serving RSS instead of failing. */
+/** Published originals for the public lists: status published with
+ *  no future scheduled_at. The section filter applies when one is
+ *  given; source/topic filters exclude originals (they carry no
+ *  publisher source or topic). Returns [] when the admin tables do
+ *  not exist yet (migration 0014 not applied) so the public site
+ *  keeps serving RSS instead of failing. */
+async function publishedOriginals(
+  ctx: Ctx,
+  section: string,
+): Promise<typeof schema.originalArticles.$inferSelect[]> {
+  const db = ctx.db();
+  const now = Date.now();
+  const scheduledOk = or(
+    sql`${schema.originalArticles.scheduledAt} IS NULL`,
+    sql`${schema.originalArticles.scheduledAt} <= ${now}`,
+  );
+  const conditions: SQL[] = [
+    eq(schema.originalArticles.status, "published"),
+  ];
+  if (scheduledOk) conditions.push(scheduledOk);
+  if (section !== "front") {
+    conditions.push(eq(schema.originalArticles.section, section));
+  }
+  try {
+    return await db
+      .select()
+      .from(schema.originalArticles)
+      .where(and(...conditions))
+      .orderBy(desc(schema.originalArticles.publishedAt));
+  } catch (err) {
+    if (err instanceof Error && /no such table/i.test(err.message)) {
+      return [];
+    }
+    throw err;
+  }
 }
 
 async function bookmarkedIdSet(ctx: Ctx): Promise<Set<number>> {
@@ -2386,6 +2490,7 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db();
       const bookmarkedIds = await bookmarkedIdSet(ctx);
+      const { hiddenIds, featuredIds } = await loadPublicOverrides(ctx);
       const conditions: SQL[] = [];
       if (args.section !== "front") {
         conditions.push(eq(schema.articles.section, args.section));
@@ -2396,15 +2501,53 @@ export const Actions = {
       if (args.topic) {
         conditions.push(eq(schema.articles.topic, args.topic));
       }
+      // Admin-hidden/archived RSS rows never reach readers.
+      if (hiddenIds.size > 0) {
+        conditions.push(
+          notInArray(schema.articles.id, [...hiddenIds]),
+        );
+      }
       const rows = await db
         .select()
         .from(schema.articles)
         .where(conditions.length > 0 ? and(...conditions) : undefined)
         .orderBy(desc(schema.articles.publishedAt))
         .limit(args.limit);
+      const rss = rows.map((row) => toArticle(row, bookmarkedIds));
+      // Published original articles, ordered in with the RSS rows by
+      // published_at. Originals have no publisher source or topic, so
+      // a source/topic filter leaves them out.
+      let originals: ArticleOut[] = [];
+      let origFeaturedIds = new Set<number>();
+      if (!args.source && !args.topic) {
+        const origRows = await publishedOriginals(ctx, args.section);
+        originals = origRows.map((row) => toOriginalPublic(row));
+        origFeaturedIds = new Set(
+          origRows.filter((r) => r.featured === 1).map((r) => r.id),
+        );
+      }
+      // Featured overrides (RSS) and featured originals sort first
+      // within their section; everything else follows newest-first.
+      const featuredOf = (a: ArticleOut): boolean => {
+        if (a.id >= ORIGINAL_ID_OFFSET) {
+          return origFeaturedIds.has(a.id - ORIGINAL_ID_OFFSET);
+        }
+        return featuredIds.has(a.id);
+      };
+      const merged = [...rss, ...originals].sort((a, b) => {
+        const fa = featuredOf(a) ? 0 : 1;
+        const fb = featuredOf(b) ? 0 : 1;
+        if (fa !== fb) return fa - fb;
+        if (a.publishedAt !== b.publishedAt) {
+          return a.publishedAt < b.publishedAt ? 1 : -1;
+        }
+        return b.id - a.id;
+      });
+      const articles = merged.slice(0, args.limit);
       // With a source/topic filter active, `total` is the filtered
       // set's size — reporting the whole cache count there overstated
-      // every filtered view. Unfiltered, it stays the edition size.
+      // every filtered view. Unfiltered, it stays the edition size:
+      // visible RSS rows plus published originals.
       let total: number;
       if (args.source || args.topic) {
         const countRows = await db
@@ -2413,10 +2556,19 @@ export const Actions = {
           .where(and(...conditions));
         total = countRows[0]?.n ?? 0;
       } else {
-        total = await articleCount(ctx);
+        const countRows = await db
+          .select({ n: sql<number>`count(*)` })
+          .from(schema.articles)
+          .where(
+            hiddenIds.size > 0
+              ? notInArray(schema.articles.id, [...hiddenIds])
+              : undefined,
+          );
+        const rssTotal = countRows[0]?.n ?? 0;
+        total = rssTotal + originals.length;
       }
       return {
-        articles: rows.map((row) => toArticle(row, bookmarkedIds)),
+        articles,
         lastUpdated: await lastUpdatedIso(ctx),
         total,
       };
@@ -3757,7 +3909,14 @@ export const Actions = {
       const commentRows = await db
         .select()
         .from(schema.storyComments)
-        .where(eq(schema.storyComments.articleId, args.articleId))
+        .where(
+          and(
+            eq(schema.storyComments.articleId, args.articleId),
+            // Moderation: only visible comments render publicly. Hidden
+            // comments stay in the DB for the admin panel to review.
+            eq(schema.storyComments.status, "visible"),
+          ),
+        )
         .orderBy(schema.storyComments.createdAt)
         .limit(500);
       const commentIds = commentRows.map((c) => c.id);
@@ -4089,4 +4248,10 @@ export const Actions = {
       return { ok: true, deleted: idList.length };
     },
   }),
+
+  // Admin panel actions (server/src/admin-actions.ts merges the four
+  // sector-A modules: auth, news, content, ops). getSiteSettings —
+  // the one new public action — comes through the same merge (ops
+  // module); the public App reads it on load for maintenance mode.
+  ...adminActions,
 };
