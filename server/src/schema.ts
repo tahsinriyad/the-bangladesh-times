@@ -287,6 +287,11 @@ export const adminUsers = sqliteTable(
     permissions: text("permissions"),
     totpSecret: text("totp_secret"),
     totpEnabled: integer("totp_enabled").notNull().default(0),
+    // The TOTP time-step of the last accepted code (see verifyTotpStep
+    // / adminVerifyTotp): a code for a step at or before this one is
+    // a replay and is rejected, so one 6-digit code can never mint
+    // two sessions inside its ±1-step window.
+    totpLastStep: integer("totp_last_step"),
     // Pending TOTP secret for a rotation / first setup (see
     // adminSetupTotp): the new secret lives here until the user
     // proves it with a live code (adminEnableTotp). The live secret
@@ -645,6 +650,35 @@ export const pushSubscriptions = sqliteTable(
   },
   (table) => [
     uniqueIndex("push_subscriptions_endpoint_unique").on(table.endpoint),
+  ],
+);
+
+// One row per push delivery attempt: which notification reached which
+// subscription, and whether it landed. A retry of a partial send
+// skips rows already marked sent (see adminSendPush), so a
+// subscriber never gets the same breaking-news push twice — and a
+// subscription never attempted stays unrecorded, so the retry
+// reaches exactly the ones it missed.
+export const pushDeliveries = sqliteTable(
+  "push_deliveries",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    notificationId: integer("notification_id")
+      .notNull()
+      .references(() => pushNotifications.id),
+    subscriptionId: integer("subscription_id")
+      .notNull()
+      .references(() => pushSubscriptions.id),
+    status: text("status", { enum: ["sent", "failed"] }).notNull(),
+    attemptedAt: integer("attempted_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("push_deliveries_notification_subscription_unique").on(
+      table.notificationId,
+      table.subscriptionId,
+    ),
   ],
 );
 

@@ -359,12 +359,32 @@ function flattenSettings(
   return out;
 }
 
+/** Every slot the public site actually renders (HouseAd in
+ *  client/src/App.tsx, plus the two admin pages' dropdowns).
+ *  Anything else is a typo that would silently never show. */
+const AD_SLOTS = new Set([
+  "homepage-top",
+  "homepage-middle",
+  "between-sections",
+  "story-top",
+  "story-middle",
+  "article-top",
+  "article-bottom",
+  "sidebar",
+  "footer",
+]);
+
 /** Parses a "YYYY-MM-DD" (or ISO) date the Ads page sends into a
- *  Date for the timestamp_ms columns; null/empty stays null. */
+ *  Date for the timestamp_ms columns; null/empty stays null. An
+ *  unparseable value throws instead of silently becoming "always
+ *  live" — a mistyped schedule must be fixed, not ignored. */
 function parseAdDate(value: string | null | undefined): Date | null {
   if (!value) return null;
   const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? null : d;
+  if (Number.isNaN(d.getTime())) {
+    throw new Error(`"${value}" is not a valid date — use YYYY-MM-DD.`);
+  }
+  return d;
 }
 
 /** One ad row in both namings: the Ads page reads placement/enabled/
@@ -2114,6 +2134,25 @@ export const opsAdminActions = {
       const { user: actor } = await requireAdmin(ctx, args.token, "ads.*");
       const db = ctx.db();
       const slot = args.placement ?? args.slot;
+      if (slot !== undefined && !AD_SLOTS.has(slot)) {
+        throw new Error(
+          `Unknown ad slot "${slot}". Valid slots: ${[...AD_SLOTS].join(", ")}.`,
+        );
+      }
+      // A schedule that ends before it starts can never go live —
+      // refuse it instead of saving an ad that looks enabled but
+      // never shows. Checked against the stored dates on update, so
+      // changing only one end still validates the pair.
+      const checkSchedule = (
+        startsAt: Date | null,
+        endsAt: Date | null,
+      ) => {
+        if (startsAt && endsAt && endsAt.getTime() < startsAt.getTime()) {
+          throw new Error(
+            "The ad's end date is before its start date — it could never go live.",
+          );
+        }
+      };
       const active =
         args.enabled !== undefined
           ? args.enabled
@@ -2168,6 +2207,10 @@ export const opsAdminActions = {
         if (args.targetUrl !== undefined) set.targetUrl = args.targetUrl || null;
         if (args.startsAt !== undefined) set.startsAt = parseAdDate(args.startsAt);
         if (args.endsAt !== undefined) set.endsAt = parseAdDate(args.endsAt);
+        checkSchedule(
+          args.startsAt !== undefined ? set.startsAt ?? null : row.startsAt,
+          args.endsAt !== undefined ? set.endsAt ?? null : row.endsAt,
+        );
         if (active !== undefined) set.active = active ? 1 : 0;
         await db
           .update(schema.ads)
@@ -2193,6 +2236,9 @@ export const opsAdminActions = {
         throw new Error("placement (slot) is required.");
       }
       const code = checkedCode(args.code, undefined) ?? "";
+      const startsAt = parseAdDate(args.startsAt);
+      const endsAt = parseAdDate(args.endsAt);
+      checkSchedule(startsAt, endsAt);
       const inserted = await db
         .insert(schema.ads)
         .values({
@@ -2201,8 +2247,8 @@ export const opsAdminActions = {
           code,
           imageUrl: args.imageUrl || null,
           targetUrl: args.targetUrl || null,
-          startsAt: parseAdDate(args.startsAt),
-          endsAt: parseAdDate(args.endsAt),
+          startsAt,
+          endsAt,
           active: active === undefined ? 1 : active ? 1 : 0,
         })
         .returning();
@@ -2373,6 +2419,11 @@ export const opsAdminActions = {
     async handler(ctx, args) {
       const { user: actor } = await requireAdmin(ctx, args.token, "newsletter.*");
       const db = ctx.db();
+      // The tap target opens in the reader's browser — a
+      // javascript: or data: URL must never be stored here.
+      if (args.url !== undefined && args.url !== null && args.url !== "" && !isSafeAdUrl(args.url)) {
+        throw new Error("Push link must be an https:// link or a site-relative path.");
+      }
       const toPush = (r: typeof schema.pushNotifications.$inferSelect) => ({
         id: r.id,
         title: r.title,
@@ -2508,29 +2559,81 @@ export const opsAdminActions = {
         title: row.title,
         body: row.body,
         url: row.url ?? undefined,
+        // One tray entry per notification: the old fixed tag meant
+        // a second push silently replaced the first unread one.
+        tag: `tbt-${row.id}`,
       });
       const keys = {
         publicKey: process.env.VAPID_PUBLIC_KEY as string,
         privateKey: process.env.VAPID_PRIVATE_KEY as string,
       };
+      // Deliveries already made for this notification (a previous
+      // partial send): never send twice to the same browser.
+      const alreadyDelivered = await db
+        .select({ subscriptionId: schema.pushDeliveries.subscriptionId })
+        .from(schema.pushDeliveries)
+        .where(
+          and(
+            eq(schema.pushDeliveries.notificationId, args.id),
+            eq(schema.pushDeliveries.status, "sent"),
+          ),
+        );
+      const deliveredIds = new Set(
+        alreadyDelivered.map((d) => d.subscriptionId),
+      );
+      const pending = subscriptions.filter((s) => !deliveredIds.has(s.id));
+      // Vercel caps this function at 60 s: send in concurrent
+      // batches of 5 and stop starting new batches after 45 s, so
+      // the function always finishes inside the limit. A
+      // subscription never attempted stays unrecorded, so a retry
+      // reaches exactly the ones this run missed.
+      const deadline = Date.now() + 45_000;
+      const recordDelivery = async (
+        subscriptionId: number,
+        status: "sent" | "failed",
+      ) => {
+        await db
+          .insert(schema.pushDeliveries)
+          .values({ notificationId: args.id, subscriptionId, status })
+          .onConflictDoUpdate({
+            target: [
+              schema.pushDeliveries.notificationId,
+              schema.pushDeliveries.subscriptionId,
+            ],
+            set: { status, attemptedAt: new Date() },
+          });
+      };
       let sentCount = 0;
       let failedCount = 0;
+      let attemptedCount = 0;
       const failures: string[] = [];
       const expiredIds: number[] = [];
-      for (const sub of subscriptions) {
-        const result = await sendWebPush(
-          sub as PushSubscription,
-          payload,
-          keys,
+      for (let i = 0; i < pending.length; i += 5) {
+        if (Date.now() >= deadline) break;
+        const batch = pending.slice(i, i + 5);
+        const results = await Promise.all(
+          batch.map((sub) =>
+            sendWebPush(sub as PushSubscription, payload, keys),
+          ),
         );
-        if (result.ok) {
-          sentCount += 1;
-        } else {
-          failedCount += 1;
-          if (result.error) failures.push(result.error);
-          if (result.expired) expiredIds.push(sub.id);
+        for (let j = 0; j < batch.length; j++) {
+          const sub = batch[j];
+          const result = results[j];
+          if (!sub || !result) continue;
+          attemptedCount += 1;
+          if (result.ok) {
+            sentCount += 1;
+            await recordDelivery(sub.id, "sent");
+          } else {
+            failedCount += 1;
+            if (result.error) failures.push(result.error);
+            if (result.expired) expiredIds.push(sub.id);
+            await recordDelivery(sub.id, "failed");
+          }
         }
       }
+      const notAttempted = pending.length - attemptedCount;
+      const totalDelivered = deliveredIds.size + sentCount;
       // Expired subscriptions are gone at the push service: drop them
       // so the next send does not keep trying dead endpoints.
       for (const id of expiredIds) {
@@ -2538,22 +2641,25 @@ export const opsAdminActions = {
           .delete(schema.pushSubscriptions)
           .where(eq(schema.pushSubscriptions.id, id));
       }
-      if (sentCount === 0) {
+      if (totalDelivered === 0) {
         // Nothing was delivered: leave the notification as a draft so
         // it can be retried, and report the failure honestly.
         const reason =
           `Push could not be delivered to any of the ${subscriptions.length} subscriber(s)` +
+          (notAttempted > 0
+            ? ` — ${notAttempted} not attempted before the send deadline; retry to reach them`
+            : "") +
           (failures[0] ? `: ${failures[0]}` : ".") +
           " The notification was kept as a draft — nothing was sent.";
         await writeAudit(ctx, actor.id, "admin_send_push", "push_notification", args.id, {
           status: "failed",
-          sentCount,
+          sentCount: totalDelivered,
           failedCount,
         });
         return {
           id: args.id,
           status: "failed" as const,
-          sentCount,
+          sentCount: totalDelivered,
           failedCount,
           totalCount: subscriptions.length,
           missingEnvVars,
@@ -2563,24 +2669,28 @@ export const opsAdminActions = {
       }
       await db
         .update(schema.pushNotifications)
-        .set({ status: "sent", recipients: sentCount, sentAt: new Date() })
+        .set({ status: "sent", recipients: totalDelivered, sentAt: new Date() })
         .where(eq(schema.pushNotifications.id, args.id));
       await writeAudit(ctx, actor.id, "admin_send_push", "push_notification", args.id, {
         status: "sent",
-        sentCount,
+        sentCount: totalDelivered,
         failedCount,
       });
       return {
         id: args.id,
         status: "sent" as const,
-        sentCount,
+        sentCount: totalDelivered,
         failedCount,
         totalCount: subscriptions.length,
         missingEnvVars,
         reason:
-          failedCount > 0
-            ? `Sent to ${sentCount} of ${subscriptions.length} subscriber(s); ${failedCount} delivery(ies) failed.`
-            : `Sent to ${sentCount} subscriber(s).`,
+          failedCount > 0 || notAttempted > 0 || deliveredIds.size > 0
+            ? `Sent to ${totalDelivered} of ${subscriptions.length} subscriber(s)` +
+              (deliveredIds.size > 0 ? ` (${deliveredIds.size} from an earlier send)` : "") +
+              (failedCount > 0 ? `; ${failedCount} delivery(ies) failed` : "") +
+              (notAttempted > 0 ? `; ${notAttempted} not attempted before the send deadline — retry to reach them` : "") +
+              "."
+            : `Sent to ${totalDelivered} subscriber(s).`,
         sent: true,
       };
     },
@@ -3227,7 +3337,14 @@ export const opsAdminActions = {
       // (F-75.4): password hashes, TOTP secrets, recovery codes,
       // token hashes, push keys, API keys. The check runs before any
       // row is imported.
+      // push_subscriptions is exempt: its p256dh is public-key
+      // material — the browser sends it in the clear, and it is
+      // useless without the VAPID private key, which backups never
+      // contain. Without the exemption every pre-H22 backup holding
+      // push rows was refused in full, although the restore loop
+      // below is written to import them.
       for (const table of RESTORABLE_TABLES as readonly string[]) {
+        if (table === "push_subscriptions") continue;
         for (const row of backup.tables[table] ?? []) {
           for (const key of Object.keys(row)) {
             if (SECRET_KEY_RE.test(key)) {

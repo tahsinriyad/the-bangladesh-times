@@ -268,6 +268,15 @@ export default function BackupPage({ token: tokenProp }: { token?: string }) {
         file. Backups never include password hashes, TOTP secrets,
         recovery codes, session token hashes or push subscription keys.
       </p>
+      <div className="rounded-xl border border-[#b45309] bg-[#fff7e6] px-4 py-3 text-sm text-[#92400e] dark:border-[#7c4a12] dark:bg-[#2b1f0e] dark:text-[#f2c078]">
+        <strong>Handle a downloaded backup as private data:</strong> the
+        file is plain, unencrypted JSON and it contains readers&apos;
+        personal details — commenter names and email addresses,
+        newsletter subscriber emails and topics, and contact messages
+        with names, emails and message text. Keep it somewhere only you
+        can reach, and delete it when you no longer need it. Never send
+        it to anyone or upload it to a shared drive or chat.
+      </div>
 
       {error && (
         <div className="rounded-xl border border-[#dd080c] bg-[#fdecec] px-4 py-3 text-sm font-semibold text-[#dd080c] dark:bg-[#2e1416]">

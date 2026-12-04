@@ -45,6 +45,7 @@ import {
   totpUri,
   verifyPassword,
   verifyTotp,
+  verifyTotpStep,
   type AdminContext,
 } from "./admin-auth.js";
 import {
@@ -488,7 +489,8 @@ export const authAdminActions: Record<string, PortalActionDef> = {
       }
       let usedRecoveryCode = false;
       let usedTotpCode = false;
-      if (!verifyTotp(user.totpSecret, code)) {
+      const totpStep = verifyTotpStep(user.totpSecret, code);
+      if (totpStep === null) {
         // Not a valid TOTP code — try the recovery codes.
         const remaining = consumeRecoveryCode(
           parseRecoveryHashes(user.recoveryCodes),
@@ -509,7 +511,19 @@ export const authAdminActions: Record<string, PortalActionDef> = {
           .where(eq(schema.adminUsers.id, user.id));
         usedRecoveryCode = true;
       } else {
+        // Replay guard: a code from this step (or earlier) was
+        // already used to log in — one 6-digit code mints one
+        // session. The authenticator's next code works normally.
+        if (user.totpLastStep !== null && totpStep <= user.totpLastStep) {
+          await logLoginAttempt(ctx, user.id, email, false, "invalid_totp", ip, device);
+          return fail("invalid_code");
+        }
         usedTotpCode = true;
+        const db = ctx.db();
+        await db
+          .update(schema.adminUsers)
+          .set({ totpLastStep: totpStep, updatedAt: new Date() })
+          .where(eq(schema.adminUsers.id, user.id));
       }
       // First valid TOTP code for a never-enrolled account enrols it:
       // from here on the account is TOTP-enforced like any other.

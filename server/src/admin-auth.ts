@@ -453,24 +453,36 @@ function totpCodeAt(secret: string, counter: number): string {
   return String(code % 1_000_000).padStart(6, "0");
 }
 
+/** The TOTP time-step a code belongs to (null when it matches no
+ *  step in the window): the replay guard in adminVerifyTotp records
+ *  this step and rejects any later code from the same or an earlier
+ *  step, so one 6-digit code can never mint two sessions. */
+export function verifyTotpStep(
+  secret: string,
+  code: string,
+  window = 1,
+): number | null {
+  const clean = code.replace(/[\s-]/g, "");
+  if (!/^\d{6}$/.test(clean)) return null;
+  const step = Math.floor(Date.now() / 1000 / 30);
+  for (let offset = -window; offset <= window; offset++) {
+    try {
+      if (timingSafeEqual(Buffer.from(totpCodeAt(secret, step + offset)), Buffer.from(clean))) {
+        return step + offset;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 export function verifyTotp(
   secret: string,
   code: string,
   window = 1,
 ): boolean {
-  const clean = code.replace(/[\s-]/g, "");
-  if (!/^\d{6}$/.test(clean)) return false;
-  const step = Math.floor(Date.now() / 1000 / 30);
-  for (let offset = -window; offset <= window; offset++) {
-    try {
-      if (timingSafeEqual(Buffer.from(totpCodeAt(secret, step + offset)), Buffer.from(clean))) {
-        return true;
-      }
-    } catch {
-      return false;
-    }
-  }
-  return false;
+  return verifyTotpStep(secret, code, window) !== null;
 }
 
 /* ----------------------------- recovery codes ----------------------------- */

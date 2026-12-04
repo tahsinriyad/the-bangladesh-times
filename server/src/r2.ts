@@ -140,3 +140,81 @@ export function adminUploadKey(filename: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
   return `admin/${stamp}/${Date.now()}-${rand}-${safe || "file"}`;
 }
+
+/** The object key behind a stored R2 URL (the path after the host),
+ *  or null when the URL is not an R2 URL we recognise. */
+export function r2KeyFromUrl(url: string): string | null {
+  try {
+    const u = new URL(url);
+    if (!u.hostname.endsWith(".r2.cloudflarestorage.com")) return null;
+    const key = decodeURIComponent(u.pathname.replace(/^\/+/, ""));
+    return key || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * DELETEs one object from R2 with an S3 SigV4-signed request.
+ * A 404 (already gone) counts as deleted. Throws a plain Error
+ * with the R2 HTTP status on any other rejection.
+ */
+export async function deleteFromR2(
+  config: R2Config,
+  key: string,
+): Promise<void> {
+  const host = `${config.bucket}.${config.accountId}.r2.cloudflarestorage.com`;
+  const url = `https://${host}/${key}`;
+  const region = "auto";
+  const service = "s3";
+  const now = new Date();
+  const amzDate = now
+    .toISOString()
+    .replace(/[-:]/g, "")
+    .replace(/\.\d{3}Z$/, "Z");
+  const dateStamp = amzDate.slice(0, 8);
+  const payloadHash = sha256Hex("");
+  const signedHeaders = "host;x-amz-content-sha256;x-amz-date";
+  const canonicalRequest = [
+    "DELETE",
+    `/${encodeURIComponent(key).replace(/%2F/g, "/")}`,
+    "",
+    `host:${host}`,
+    `x-amz-content-sha256:${payloadHash}`,
+    `x-amz-date:${amzDate}`,
+    "",
+    signedHeaders,
+    payloadHash,
+  ].join("\n");
+  const scope = `${dateStamp}/${region}/${service}/aws4_request`;
+  const stringToSign = [
+    "AWS4-HMAC-SHA256",
+    amzDate,
+    scope,
+    sha256Hex(canonicalRequest),
+  ].join("\n");
+  const kDate = hmac(`AWS4${config.secretAccessKey}`, dateStamp);
+  const kRegion = hmac(kDate, region);
+  const kService = hmac(kRegion, service);
+  const kSigning = hmac(kService, "aws4_request");
+  const signature = hmac(kSigning, stringToSign).toString("hex");
+  const authorization =
+    `AWS4-HMAC-SHA256 Credential=${config.accessKeyId}/${scope}, ` +
+    `SignedHeaders=${signedHeaders}, Signature=${signature}`;
+
+  const res = await fetch(url, {
+    method: "DELETE",
+    headers: {
+      "x-amz-content-sha256": payloadHash,
+      "x-amz-date": amzDate,
+      authorization,
+    },
+  });
+  if (res.status === 404) return;
+  if (!res.ok) {
+    const detail = await res.text().catch(() => "");
+    throw new Error(
+      `R2 delete failed (HTTP ${res.status})${detail ? `: ${detail.slice(0, 300)}` : ""}.`,
+    );
+  }
+}

@@ -43,7 +43,7 @@ import {
   setSetting,
   slugify,
 } from "./admin-auth.js";
-import { adminUploadKey, getR2Config, uploadToR2 } from "./r2.js";
+import { adminUploadKey, deleteFromR2, getR2Config, r2KeyFromUrl, uploadToR2 } from "./r2.js";
 import * as schema from "./schema.js";
 
 /* --------------------------------- helpers -------------------------------- */
@@ -171,6 +171,60 @@ const tagShape = z.object({
   slug: z.string(),
   createdAt: z.string(),
 });
+
+// Media uploads accept images and video only — never scriptable
+// types (text/html, application/javascript, image/svg+xml, which
+// can carry script and would be served from a public URL). The
+// declared MIME type must also match the file's magic bytes, so a
+// script renamed to .png cannot slip through on a forged header.
+const ALLOWED_MEDIA_MIME = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+  "image/avif",
+  "video/mp4",
+  "video/webm",
+]);
+
+function mediaMagicOk(mimeType: string, body: Buffer): boolean {
+  const head = (n: number) => body.subarray(0, n);
+  const ascii = (off: number, len: number) =>
+    body.subarray(off, off + len).toString("latin1");
+  switch (mimeType) {
+    case "image/jpeg":
+      return head(3).equals(Buffer.from([0xff, 0xd8, 0xff]));
+    case "image/png":
+      return head(8).equals(
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      );
+    case "image/gif":
+      return ascii(0, 4) === "GIF8";
+    case "image/webp":
+      return ascii(0, 4) === "RIFF" && ascii(8, 4) === "WEBP";
+    case "image/avif":
+      return ascii(4, 4) === "ftyp" && ascii(8, 4) === "avif";
+    case "video/mp4":
+      return ascii(4, 4) === "ftyp";
+    case "video/webm":
+      return head(4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
+    default:
+      return false;
+  }
+}
+
+function assertSafeMediaUpload(mimeType: string, body: Buffer): void {
+  if (!ALLOWED_MEDIA_MIME.has(mimeType)) {
+    throw new Error(
+      `Uploads accept images (JPEG, PNG, WebP, GIF, AVIF) and video (MP4, WebM) only — "${mimeType}" is not allowed.`,
+    );
+  }
+  if (!mediaMagicOk(mimeType, body)) {
+    throw new Error(
+      `The file's contents do not match its declared type "${mimeType}" — it may be mislabelled.`,
+    );
+  }
+}
 
 export const contentAdminActions: Record<string, PortalActionDef> = {
   adminListCategories: definePortalAction({
@@ -1055,7 +1109,7 @@ export const contentAdminActions: Record<string, PortalActionDef> = {
 
   adminDeleteMedia: definePortalAction({
     description:
-      "Deletes a media catalogue row. The file itself is NOT removed from storage — no R2 delete step exists yet, so the object stays in the bucket.",
+      "Deletes a media catalogue row and the file itself from R2 storage, so a deleted image stops being reachable by its direct URL.",
     request: z.object({ ...tokenRequest, id: z.number().int().positive() }),
     response: z.object({
       ok: z.boolean(),
@@ -1071,6 +1125,21 @@ export const contentAdminActions: Record<string, PortalActionDef> = {
         .limit(1);
       const row = rows[0];
       if (!row) throw new Error("Media item not found.");
+      // Remove the stored object first: if R2 cannot be reached the
+      // row stays, so the delete can be retried instead of leaving
+      // an orphaned public file with no catalogue row pointing at it.
+      let storageNote = "The file was removed from storage as well.";
+      const key = r2KeyFromUrl(row.url);
+      const r2 = getR2Config();
+      if (key === null) {
+        storageNote =
+          "The catalogue row was deleted; the stored file's URL could not be recognised as an R2 object, so the file itself was left untouched.";
+      } else if ("missing" in r2) {
+        storageNote =
+          `The catalogue row was deleted, but R2 is not configured (missing: ${r2.missing.join(", ")}), so the file itself could not be removed from storage.`;
+      } else {
+        await deleteFromR2(r2.config, key);
+      }
       await db
         .delete(schema.mediaItems)
         .where(eq(schema.mediaItems.id, args.id));
@@ -1080,8 +1149,7 @@ export const contentAdminActions: Record<string, PortalActionDef> = {
       });
       return {
         ok: true,
-        storageNote:
-          "Only the catalogue row was deleted; the file itself remains in storage (no R2 delete step exists yet).",
+        storageNote,
       };
     },
   }),
@@ -1119,6 +1187,7 @@ export const contentAdminActions: Record<string, PortalActionDef> = {
         throw new Error(`Invalid MIME type: "${args.mimeType}".`);
       }
       const body = decodeBase64Upload(args.dataBase64);
+      assertSafeMediaUpload(args.mimeType, body);
       const r2 = getR2Config();
       if ("missing" in r2) {
         throw new Error(
@@ -1224,7 +1293,21 @@ export const contentAdminActions: Record<string, PortalActionDef> = {
           .where(eq(schema.originalArticles.id, args.articleId))
           .limit(1);
         const row = rows[0];
-        if (!row) throw new Error("Original article not found.");
+        if (!row) {
+          // Say WHY: an RSS story id is not a missing original — wire
+          // stories have no editable SEO at all.
+          const wire = await db
+            .select({ source: schema.articles.source })
+            .from(schema.articles)
+            .where(eq(schema.articles.id, args.articleId))
+            .limit(1);
+          if (wire[0]) {
+            throw new Error(
+              `This is a wire story from ${wire[0].source} — SEO titles and descriptions are only editable for the portal's own original articles.`,
+            );
+          }
+          throw new Error("Original article not found.");
+        }
         const single = toRow(row);
         return { ...single, rows: [single], seo: single };
       }
@@ -1794,8 +1877,11 @@ export const contentAdminActions: Record<string, PortalActionDef> = {
         .orderBy(desc(schema.originalArticles.views))
         .limit(5);
       // One row per article (last read): group its read_at by day.
+      // +21600 shifts UTC to Asia/Dhaka, matching the dashboard's
+      // Dhaka days (see viewsToday below) — a UTC day would put
+      // late-evening Dhaka reads on the wrong date.
       const since = new Date(Date.now() - args.days * 24 * 60 * 60 * 1000);
-      const dayExpr = sql<string>`date(${schema.readHistory.readAt} / 1000, 'unixepoch')`;
+      const dayExpr = sql<string>`date(${schema.readHistory.readAt} / 1000 + 21600, 'unixepoch')`;
       const dayRows = await db
         .select({ date: dayExpr, articles: sql<number>`count(*)` })
         .from(schema.readHistory)
