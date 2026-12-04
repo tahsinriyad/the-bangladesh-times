@@ -36,7 +36,7 @@ plan and Turso's free tier are enough. **Do not buy anything.**
   endpoints. `vercel.json` rewrites `/sitemap.xml` → `/api/sitemap`,
   `/robots.txt` → `/api/robots`, and `/actions` → `/api/actions` (the
   path the built client already calls).
-- **Scheduled jobs** (`vercel.json` → `crons`): the hourly feed
+- **Scheduled jobs** (`vercel.json` → `crons`): the 15-minute feed
   refresh and the daily briefing, mapped from `space.json` — see §5.
 - **Static front page.** Vercel serves the built site from
   `client/dist` (committed to the repository; `buildCommand` is empty
@@ -108,14 +108,14 @@ rewritten to the Postgres dialect, so it is not the prepared path.
 **Moving the existing stories (optional):** the Muse cache
 (`app.db`, ~3,000+ stories) can be copied once with Turso's CLI
 (`turso db shell` + `.import`) or by pointing `deploy/migrate.mjs`'s
-pattern at a dump; skipping it is fine — the hourly refresh rebuilds
+pattern at a dump; skipping it is fine — the 15-minute refresh rebuilds
 the cache from the feeds within a day.
 
 ## 5. Scheduled jobs
 
 | Job | Muse runtime (`space.json`) | Vercel |
 | --- | --- | --- |
-| Feed refresh | `refreshFeed`, every 1 hour | External scheduler → `GET /api/cron/refresh-feed` hourly (see below) |
+| Feed refresh | `refreshFeed`, every 15 minutes | External scheduler → `GET /api/cron/refresh-feed` every 15 minutes (see below) |
 | Morning Briefing | `sendMorningBriefing`, daily 07:00 Asia/Dhaka | `vercel.json` cron `0 1 * * *` → `GET /api/cron/morning-briefing` (01:00 UTC = 07:00 in Dhaka, UTC+6 year-round) |
 
 Both endpoints require the `CRON_SECRET` bearer header and simply hand
@@ -124,16 +124,22 @@ the job to `ACTIONS_ENDPOINT`, so the logic stays in the actions.
 **Free-plan reality (verified live during the deployment pass):**
 Vercel's Hobby plan rejects any cron that runs more than once a day —
 a deployment whose `vercel.json` contains `0 * * * *` fails with
-`cron_jobs_limits_reached`. So the hourly refresh is **not** declared
-in `vercel.json`; instead, on the free plan:
+`cron_jobs_limits_reached`. So the 15-minute refresh is **not**
+declared in `vercel.json`; instead, on the free plan:
 
 - Point a free external scheduler (e.g. cron-job.org) at
   `https://thebangladeshtimes.asf.run/api/cron/refresh-feed` every
-  hour, with the header `Authorization: Bearer <CRON_SECRET>`. The
-  endpoint is already deployed and secret-gated for exactly this.
+  15 minutes (schedule `*/15 * * * *`), with the header
+  `Authorization: Bearer <CRON_SECRET>`. The endpoint is already
+  deployed and secret-gated for exactly this. cron-job.org's free
+  plan allows a 1-minute minimum interval, so 15 minutes is fine —
+  but each execution times out after 30 seconds, so watch the job's
+  execution history: a run that takes longer is marked failed even if
+  the refresh itself finishes, and 25 consecutive failures
+  auto-disable the job.
 - If the project is ever upgraded to Pro (not required, not done
-  here), the native hourly cron is one addition to `vercel.json`:
-  `{ "path": "/api/cron/refresh-feed", "schedule": "0 * * * *" }`.
+  here), the native 15-minute cron is one addition to `vercel.json`:
+  `{ "path": "/api/cron/refresh-feed", "schedule": "*/15 * * * *" }`.
 
 The daily briefing cron is within Hobby limits as declared (its
 firing time can drift within the hour on Hobby; the action itself
