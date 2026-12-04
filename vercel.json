@@ -53,6 +53,83 @@
  "outputDirectory": "client/dist",
  "rewrites": [
   {
+   "destination": "/api/prerender?page=about",
+   "has": [
+    {
+     "key": "page",
+     "type": "query",
+     "value": "^(about)$"
+    }
+   ],
+   "source": "/"
+  },
+  {
+   "destination": "/api/prerender?page=faq",
+   "has": [
+    {
+     "key": "page",
+     "type": "query",
+     "value": "^(faq)$"
+    }
+   ],
+   "source": "/"
+  },
+  {
+   "destination": "/api/prerender?page=privacy",
+   "has": [
+    {
+     "key": "page",
+     "type": "query",
+     "value": "^(privacy)$"
+    }
+   ],
+   "source": "/"
+  },
+  {
+   "destination": "/api/prerender?page=contact",
+   "has": [
+    {
+     "key": "page",
+     "type": "query",
+     "value": "^(contact)$"
+    }
+   ],
+   "source": "/"
+  },
+  {
+   "destination": "/api/prerender?page=terms",
+   "has": [
+    {
+     "key": "page",
+     "type": "query",
+     "value": "^(terms)$"
+    }
+   ],
+   "source": "/"
+  },
+  {
+   "destination": "/api/prerender?page=disclaimer",
+   "has": [
+    {
+     "key": "page",
+     "type": "query",
+     "value": "^(disclaimer)$"
+    }
+   ],
+   "source": "/"
+  },
+  {
+   "destination": "/api/prerender?page=cookies",
+   "has": [
+    {
+     "key": "page",
+     "type": "query",
+     "value": "^(cookies)$"
+    }
+   ],
+   "source": "/"
+  },
+  {
    "source": "/",
    "destination": "/api/prerender"
   },
