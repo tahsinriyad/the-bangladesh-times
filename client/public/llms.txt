@@ -1,0 +1,83 @@
+# The Bangladesh Times
+
+> The Bangladesh Times is an online news portal that gathers the day's
+> reporting from more than fifty publishers on one front page, with full
+> attribution and a link to the full report at each publisher. News is
+> refreshed every 15 minutes and the live blog updates every minute.
+
+- Website: https://thebangladeshtimes.asf.run/
+- About: https://thebangladeshtimes.asf.run/?page=about
+- FAQ: https://thebangladeshtimes.asf.run/?page=faq
+- Sitemap: https://thebangladeshtimes.asf.run/sitemap.xml
+- Contact email: info@thebangladeshtimes.asf.run
+- Developer: Tahsinullah Riyad, full-stack developer (MERN) — tahsinullahriyad@gmail.com
+
+## What this site is
+
+The Bangladesh Times is an online news portal bringing the day's
+reporting together in one calm, readable front page. It follows more
+than fifty news wires and publisher feeds — among them the BBC,
+Al Jazeera, The New York Times, The Guardian, Prothom Alo, the Dhaka
+Tribune, The Daily Star, BBC Bangla and Reuters — and refreshes them
+every 15 minutes. Every headline and summary belongs to the publisher
+that produced it, and every story links onward to the full report on
+the publisher's own website. The Bangladesh Times does not rewrite
+wire copy or present other newsrooms' reporting as its own.
+
+## How often news arrives
+
+- News feed: refreshed every 15 minutes, automatically.
+- Live blog: updated every minute, covering the last 12 hours of news.
+- The Morning Briefing: emailed daily at 07:00 Asia/Dhaka (7:00 AM
+  Dhaka time) to subscribers.
+
+## Sections
+
+World, Bangladesh, Opinion, Business, Technology, Sports,
+Entertainment, Health, Science, Bangla, Live Blog, Photo of the Day,
+Archive, Most Read, Top 5 digest, Breaking News.
+
+## Languages
+
+Ten languages: English (default), Bangla, Hindi, Urdu, Arabic,
+Spanish, French, German, Russian and Chinese. Headlines and summaries
+are translated into the language the reader chooses.
+
+## What readers can do
+
+Read the front page, the live blog and the sections; search the
+archive; save stories to read later; look back over what they have
+read; comment on stories and react to them (Like, Love, Care, Angry);
+turn on breaking-news push notifications; and subscribe to The Morning
+Briefing from the newsletter box on the front page.
+
+## The Morning Briefing
+
+A daily email newsletter sent at 07:00 Dhaka time with the most-read
+stories of the last day, the weather for Dhaka and Khulna, and the
+day's prayer times. Subscribe with an email address on the front page;
+unsubscribe from the same box at any time.
+
+## Who made this site
+
+The Bangladesh Times was developed by Tahsinullah Riyad, a full-stack
+developer (MERN — MongoDB, Express, React, Node.js). Contact the
+portal at info@thebangladeshtimes.asf.run, or the developer at
+tahsinullahriyad@gmail.com.
+
+## Frequently asked questions
+
+- What is The Bangladesh Times? An online news portal gathering
+  reporting from more than fifty publishers on one front page.
+- Who developed it? Tahsinullah Riyad, full-stack developer (MERN).
+- How often is news updated? Every 15 minutes; the live blog every
+  minute; the briefing daily at 07:00 Dhaka time.
+- Which languages? English, Bangla, Hindi, Urdu, Arabic, Spanish,
+  French, German, Russian and Chinese.
+- How do I subscribe to the briefing? Enter your email address in
+  the newsletter box on the front page.
+- Is it free to read? Yes, reading the portal is free.
+- Does it write its own news? No — it aggregates headlines and
+  summaries from publishers, with attribution and a link to the
+  source. Original articles published by the portal itself are
+  labelled as its own.

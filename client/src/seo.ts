@@ -57,7 +57,7 @@ export function localUrl(params: UrlParams): string {
 export type SeoView = { title: string; description: string };
 
 const HOME_DESCRIPTION =
-  "Breaking news from Bangladesh and the world — politics, business, technology, sports, entertainment, health and science from more than fifty publishers, including the BBC, Al Jazeera, The New York Times, Prothom Alo and the Dhaka Tribune. Refreshed every hour, in ten languages.";
+  "Breaking news from Bangladesh and the world — politics, business, technology, sports, entertainment, health and science from more than fifty publishers, including the BBC, Al Jazeera, The New York Times, Prothom Alo and the Dhaka Tribune. Refreshed every 15 minutes, with a live blog updated every minute, in ten languages.";
 
 export const SEO_VIEWS: Record<string, SeoView> = {
   front: {
@@ -72,12 +72,12 @@ export const SEO_VIEWS: Record<string, SeoView> = {
   world: {
     title: "World News — International Headlines",
     description:
-      "World news and international headlines from the BBC, Al Jazeera, The New York Times, The Guardian and more — gathered by The Bangladesh Times and refreshed hourly.",
+      "World news and international headlines from the BBC, Al Jazeera, The New York Times, The Guardian and more — gathered by The Bangladesh Times and refreshed every 15 minutes.",
   },
   bangladesh: {
     title: "Bangladesh News — Latest Headlines from Dhaka & Beyond",
     description:
-      "The latest Bangladesh news: politics, society, business and sport from Prothom Alo, the Dhaka Tribune, The Daily Star and BBC Bangla, refreshed every hour.",
+      "The latest Bangladesh news: politics, society, business and sport from Prothom Alo, the Dhaka Tribune, The Daily Star and BBC Bangla, refreshed every 15 minutes.",
   },
   opinion: {
     title: "Opinion — Comment & Analysis",
@@ -97,7 +97,7 @@ export const SEO_VIEWS: Record<string, SeoView> = {
   sports: {
     title: "Sports News — Cricket, Football & More",
     description:
-      "Sports news from Bangladesh and the world — cricket, football and more, from the BBC, ESPN, The Guardian and the Dhaka Tribune, refreshed hourly.",
+      "Sports news from Bangladesh and the world — cricket, football and more, from the BBC, ESPN, The Guardian and the Dhaka Tribune, refreshed every 15 minutes.",
   },
   entertainment: {
     title: "Entertainment News — Film, Music & Culture",
@@ -107,12 +107,12 @@ export const SEO_VIEWS: Record<string, SeoView> = {
   health: {
     title: "Health News — Medicine & Wellbeing",
     description:
-      "Health news and medical reporting from the BBC and the world's wires, gathered by The Bangladesh Times and refreshed every hour.",
+      "Health news and medical reporting from the BBC and the world's wires, gathered by The Bangladesh Times and refreshed every 15 minutes.",
   },
   science: {
     title: "Science News — Space, Climate & Discovery",
     description:
-      "Science news: space, climate, the environment and new discoveries, from the BBC, The Guardian and ScienceDaily, refreshed hourly.",
+      "Science news: space, climate, the environment and new discoveries, from the BBC, The Guardian and ScienceDaily, refreshed every 15 minutes.",
   },
   bangla: {
     title: "বাংলা খবর — সর্বশেষ সংবাদ",
@@ -137,7 +137,12 @@ export const SEO_VIEWS: Record<string, SeoView> = {
   about: {
     title: "About The Bangladesh Times",
     description:
-      "What The Bangladesh Times is: an online news portal bringing the day's reporting from more than fifty publishers together in one calm, readable front page, in ten languages.",
+      "What The Bangladesh Times is: an online news portal bringing the day's reporting from more than fifty publishers together in one calm, readable front page, in ten languages. Developed by Tahsinullah Riyad. News refreshed every 15 minutes.",
+  },
+  faq: {
+    title: "FAQ — Frequently Asked Questions | The Bangladesh Times",
+    description:
+      "Frequently asked questions about The Bangladesh Times: what the portal is, who developed it (Tahsinullah Riyad), how often news is updated (every 15 minutes), which ten languages it reads in, and how to subscribe to The Morning Briefing.",
   },
   privacy: {
     title: "Privacy Policy",

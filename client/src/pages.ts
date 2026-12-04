@@ -13,6 +13,7 @@
 
 export type PageKey =
   | "about"
+  | "faq"
   | "privacy"
   | "contact"
   | "terms"
@@ -24,32 +25,91 @@ export type PageDoc = { updated: string; sections: PageSection[] };
 
 const en: Record<PageKey, PageDoc> = {
   about: {
-    updated: "Last updated: 4 December 2026",
+    updated: "Last updated: 5 December 2026",
     sections: [
       {
         heading: "What The Bangladesh Times is",
         paragraphs: [
-          "The Bangladesh Times is an online news portal that brings the day's reporting together in one calm, readable front page. It follows more than fifty news wires and publisher feeds — among them the BBC, Al Jazeera, The New York Times, The Guardian, Prothom Alo, the Dhaka Tribune, The Daily Star and BBC Bangla — and refreshes them every hour, so the edition you open in the morning is the morning's news.",
+          "The Bangladesh Times is an online news portal that brings the day's reporting together in one calm, readable front page. It follows more than fifty news wires and publisher feeds — among them the BBC, Al Jazeera, The New York Times, The Guardian, Prothom Alo, the Dhaka Tribune, The Daily Star, BBC Bangla and Reuters — and refreshes them every 15 minutes, while the live blog updates every minute, so the edition you open is always the latest news.",
           "Every headline and summary on this portal belongs to the publisher that produced it, and every story links onward to the full report on the publisher's own website. The Bangladesh Times does not rewrite wire copy or present other newsrooms' reporting as its own.",
         ],
       },
       {
         heading: "What you can do here",
         paragraphs: [
-          "Read the front page, the live blog and the sections — World, Bangladesh, Opinion, Business, Technology, Sports, Entertainment, Health, Science and Bangla — search the archive, save stories to read later, and look back over what you have read. The portal reads in ten languages: English by default, with Bangla and eight more a tap away, and story headlines and summaries are translated into the language you choose.",
+          "Read the front page, the live blog and the sections — World, Bangladesh, Opinion, Business, Technology, Sports, Entertainment, Health, Science and Bangla — search the archive, save stories to read later, and look back over what you have read. You can also comment on stories, react to them, share any story, and turn on breaking-news push notifications. The portal reads in ten languages: English by default, with Bangla, Hindi, Urdu, Arabic, Spanish, French, German, Russian and Chinese a tap away, and story headlines and summaries are translated into the language you choose.",
           "Each morning at 7:00 AM Dhaka time, subscribers receive The Morning Briefing by email: the most-read stories of the last day, the weather for Dhaka and Khulna, and the day's prayer times. The prayer strip on the front page shows Dhaka and Khulna prayer times in both Dhaka time and UTC, calculated with the Hanafi school used across Bangladesh.",
         ],
       },
       {
         heading: "How to reach us",
         paragraphs: [
-          "Corrections, tips and questions are welcome through the form on the Contact page. If a story summary misstates something, tell us which story it is and what should change, and we will look at it against the publisher's original.",
+          "Corrections, tips and questions are welcome through the form on the Contact page, or by email at info@thebangladeshtimes.asf.run. If a story summary misstates something, tell us which story it is and what should change, and we will look at it against the publisher's original.",
         ],
       },
       {
         heading: "Developed by",
         paragraphs: [
-          "The Bangladesh Times was developed by Tahsinullah Riyad, a full-stack developer (MERN). You can reach him at tahsinullahriyad@gmail.com.",
+          "The Bangladesh Times was developed by Tahsinullah Riyad, a full-stack developer (MERN — MongoDB, Express, React, Node.js). You can reach him at tahsinullahriyad@gmail.com.",
+        ],
+      },
+    ],
+  },
+  faq: {
+    updated: "Last updated: 5 December 2026",
+    sections: [
+      {
+        heading: "What is The Bangladesh Times?",
+        paragraphs: [
+          "The Bangladesh Times is an online news portal that gathers the day's reporting from more than fifty publishers — including the BBC, Al Jazeera, The New York Times, The Guardian, Prothom Alo, the Dhaka Tribune, The Daily Star, BBC Bangla and Reuters — on one front page. Every headline and summary belongs to the publisher that produced it, and every story links to the full report on the publisher's own website.",
+        ],
+      },
+      {
+        heading: "Who developed The Bangladesh Times?",
+        paragraphs: [
+          "The Bangladesh Times was developed by Tahsinullah Riyad, a full-stack developer (MERN — MongoDB, Express, React, Node.js). You can reach him at tahsinullahriyad@gmail.com, and the portal itself at info@thebangladeshtimes.asf.run.",
+        ],
+      },
+      {
+        heading: "How often is the news updated?",
+        paragraphs: [
+          "News is refreshed every 15 minutes, automatically — no approval is needed for each refresh. The live blog updates every minute. The Morning Briefing email is sent daily at 7:00 AM Dhaka time.",
+        ],
+      },
+      {
+        heading: "Which languages can I read it in?",
+        paragraphs: [
+          "Ten languages: English, Bangla, Hindi, Urdu, Arabic, Spanish, French, German, Russian and Chinese. Headlines and summaries are translated into the language you choose; in English mode, no Bangla is shown.",
+        ],
+      },
+      {
+        heading: "How do I subscribe to The Morning Briefing?",
+        paragraphs: [
+          "Enter your email address in the newsletter box on the front page. The Morning Briefing arrives daily at 7:00 AM Dhaka time with the most-read stories, Dhaka and Khulna weather, and the day's prayer times. You can unsubscribe from the same box at any time.",
+        ],
+      },
+      {
+        heading: "Is reading The Bangladesh Times free?",
+        paragraphs: [
+          "Yes. Reading the portal is free, and there is no reader account or password to read the news.",
+        ],
+      },
+      {
+        heading: "Does the portal write its own news?",
+        paragraphs: [
+          "Mostly it gathers headlines and summaries from publishers, with attribution and a link to the source. Articles written and published by the portal itself are labelled as its own original articles.",
+        ],
+      },
+      {
+        heading: "How do I contact the portal?",
+        paragraphs: [
+          "Write to info@thebangladeshtimes.asf.run, or use the form on the Contact page. For a correction, please name the story and say what is wrong.",
+        ],
+      },
+      {
+        heading: "Can I save or share a story?",
+        paragraphs: [
+          "Yes. Every story can be saved to read later and shared from the reader, and you can comment on stories and react to them.",
         ],
       },
     ],
@@ -75,7 +135,7 @@ const en: Record<PageKey, PageDoc> = {
       {
         heading: "What we do not do",
         paragraphs: [
-          "We do not sell, rent or trade reader information. This portal carries no advertising: no advertising network is loaded, no advertising cookies are set, and no space on any page is sold to advertisers. Story photographs are served from the publishers' own content networks; those networks receive the same request any image on the web receives.",
+          "We do not sell, rent or trade reader information. No third-party advertising network is loaded and no advertising cookies are set. Any advertisement shown on the portal is the portal's own house advertisement, placed by its own team; no space on any page is sold to outside advertisers. Story photographs are served from the publishers' own content networks; those networks receive the same request any image on the web receives.",
           "We do not build profiles of readers, and we do not combine information across services.",
         ],
       },
@@ -222,32 +282,91 @@ const en: Record<PageKey, PageDoc> = {
 
 const bn: Record<PageKey, PageDoc> = {
   about: {
-    updated: "সর্বশেষ হালনাগাদ: ৪ ডিসেম্বর ২০২৬",
+    updated: "সর্বশেষ হালনাগাদ: ৫ ডিসেম্বর ২০২৬",
     sections: [
       {
         heading: "দ্য বাংলাদেশ টাইমস কী",
         paragraphs: [
-          "দ্য বাংলাদেশ টাইমস একটি অনলাইন নিউজ পোর্টাল, যা দিনের খবরগুলোকে এক শান্ত, পড়তে-স্বস্তিকর প্রথম পাতায় সাজিয়ে দেয়। এটি পঞ্চাশের বেশি সংবাদ তার ও প্রকাশকের ফিড অনুসরণ করে — যার মধ্যে রয়েছে বিবিসি, আল জাজিরা, দ্য নিউ ইয়র্ক টাইমস, দ্য গার্ডিয়ান, প্রথম আলো, ঢাকা ট্রিবিউন, দ্য ডেইলি স্টার ও বিবিসি বাংলা — এবং প্রতি ঘণ্টায় সেগুলো হালনাগাদ করে, যাতে সকালে খোলা সংস্করণটাই হয় সকালের খবর।",
+          "দ্য বাংলাদেশ টাইমস একটি অনলাইন নিউজ পোর্টাল, যা দিনের খবরগুলোকে এক শান্ত, পড়তে-স্বস্তিকর প্রথম পাতায় সাজিয়ে দেয়। এটি পঞ্চাশের বেশি সংবাদ তার ও প্রকাশকের ফিড অনুসরণ করে — যার মধ্যে রয়েছে বিবিসি, আল জাজিরা, দ্য নিউ ইয়র্ক টাইমস, দ্য গার্ডিয়ান, প্রথম আলো, ঢাকা ট্রিবিউন, দ্য ডেইলি স্টার, বিবিসি বাংলা ও রয়টার্স — এবং প্রতি ১৫ মিনিটে সেগুলো হালনাগাদ করে, আর লাইভ ব্লগ প্রতি মিনিটে হালনাগাদ হয়, যাতে খোলা সংস্করণটাই সবসময় সর্বশেষ খবর হয়।",
           "এই পোর্টালের প্রতিটি শিরোনাম ও সারাংশ সেই প্রকাশকের, যিনি তা তৈরি করেছেন, এবং প্রতিটি খবরই প্রকাশকের নিজের ওয়েবসাইটে পুরো প্রতিবেদনের দিকে লিঙ্ক করে। দ্য বাংলাদেশ টাইমস অন্য সংবাদমাধ্যমের প্রতিবেদন নিজের বলে চালায় না বা পুনর্লিখন করে না।",
         ],
       },
       {
         heading: "এখানে যা যা করা যায়",
         paragraphs: [
-          "প্রথম পাতা, লাইভ ব্লগ ও বিভাগগুলো — বিশ্ব, বাংলাদেশ, মতামত, ব্যবসা, প্রযুক্তি, খেলা, বিনোদন, স্বাস্থ্য, বিজ্ঞান ও বাংলা — পড়া যায়, আর্কাইভে খোঁজা যায়, পড়ার জন্য খবর সংরক্ষণ করা যায় এবং পড়া খবরগুলো আবার দেখা যায়। পোর্টালটি দশটি ভাষায় পড়া যায়: ডিফল্ট ইংরেজি, পাশাপাশি বাংলা ও আরও আটটি ভাষা এক ছোঁয়ায়, আর খবরের শিরোনাম ও সারাংশ আপনার বেছে নেওয়া ভাষায় অনূদিত হয়।",
+          "প্রথম পাতা, লাইভ ব্লগ ও বিভাগগুলো — বিশ্ব, বাংলাদেশ, মতামত, ব্যবসা, প্রযুক্তি, খেলা, বিনোদন, স্বাস্থ্য, বিজ্ঞান ও বাংলা — পড়া যায়, আর্কাইভে খোঁজা যায়, পড়ার জন্য খবর সংরক্ষণ করা যায় এবং পড়া খবরগুলো আবার দেখা যায়। খবরে মন্তব্য করা যায়, প্রতিক্রিয়া জানানো যায়, যেকোনো খবর শেয়ার করা যায় এবং ব্রেকিং নিউজের পুশ নোটিফিকেশন চালু করা যায়। পোর্টালটি দশটি ভাষায় পড়া যায়: ডিফল্ট ইংরেজি, পাশাপাশি বাংলা, হিন্দি, উর্দু, আরবি, স্প্যানিশ, ফরাসি, জার্মান, রুশ ও চীনা এক ছোঁয়ায়, আর খবরের শিরোনাম ও সারাংশ আপনার বেছে নেওয়া ভাষায় অনূদিত হয়।",
           "প্রতিদিন সকাল ৭টায় (ঢাকা সময়) গ্রাহকরা ইমেইলে পান দ্য মর্নিং ব্রিফিং: গত দিনের সবচেয়ে বেশি পড়া খবর, ঢাকা ও খুলনার আবহাওয়া এবং দিনের নামাজের সময়। প্রথম পাতার নামাজের স্ট্রিপে ঢাকা ও খুলনার নামাজের সময় দেখানো হয় ঢাকা সময় ও UTC — দুইভাবেই, বাংলাদেশে প্রচলিত হানাফি মাযহাব অনুযায়ী হিসাব করে।",
         ],
       },
       {
         heading: "যোগাযোগ",
         paragraphs: [
-          "সংশোধনী, সংবাদ-সূত্র ও প্রশ্নের জন্য যোগাযোগ পেজের ফর্মটি ব্যবহার করুন। কোনো খবরের সারাংশে ভুল থাকলে কোন খবরটি ও কী বদলাতে হবে জানালে আমরা প্রকাশকের মূল প্রতিবেদনের সঙ্গে মিলিয়ে দেখব।",
+          "সংশোধনী, সংবাদ-সূত্র ও প্রশ্নের জন্য যোগাযোগ পেজের ফর্মটি ব্যবহার করুন, অথবা info@thebangladeshtimes.asf.run ঠিকানায় ইমেইল করুন। কোনো খবরের সারাংশে ভুল থাকলে কোন খবরটি ও কী বদলাতে হবে জানালে আমরা প্রকাশকের মূল প্রতিবেদনের সঙ্গে মিলিয়ে দেখব।",
         ],
       },
       {
         heading: "তৈরি করেছেন",
         paragraphs: [
-          "দ্য বাংলাদেশ টাইমস তৈরি করেছেন তাহসিনুল্লাহ রিয়াদ, একজন ফুল-স্ট্যাক ডেভেলপার (MERN)। তাঁর সঙ্গে যোগাযোগ করা যাবে tahsinullahriyad@gmail.com ঠিকানায়।",
+          "দ্য বাংলাদেশ টাইমস তৈরি করেছেন তাহসিনুল্লাহ রিয়াদ, একজন ফুল-স্ট্যাক ডেভেলপার (MERN — MongoDB, Express, React, Node.js)। তাঁর সঙ্গে যোগাযোগ করা যাবে tahsinullahriyad@gmail.com ঠিকানায়।",
+        ],
+      },
+    ],
+  },
+  faq: {
+    updated: "সর্বশেষ হালনাগাদ: ৫ ডিসেম্বর ২০২৬",
+    sections: [
+      {
+        heading: "দ্য বাংলাদেশ টাইমস কী?",
+        paragraphs: [
+          "দ্য বাংলাদেশ টাইমস একটি অনলাইন নিউজ পোর্টাল, যা পঞ্চাশের বেশি প্রকাশকের দিনের প্রতিবেদন — যার মধ্যে রয়েছে বিবিসি, আল জাজিরা, দ্য নিউ ইয়র্ক টাইমস, দ্য গার্ডিয়ান, প্রথম আলো, ঢাকা ট্রিবিউন, দ্য ডেইলি স্টার, বিবিসি বাংলা ও রয়টার্স — এক প্রথম পাতায় সাজিয়ে দেয়। প্রতিটি শিরোনাম ও সারাংশ সেই প্রকাশকের, যিনি তা তৈরি করেছেন, এবং প্রতিটি খবরই প্রকাশকের নিজের ওয়েবসাইটে পুরো প্রতিবেদনের দিকে লিঙ্ক করে।",
+        ],
+      },
+      {
+        heading: "দ্য বাংলাদেশ টাইমস কে তৈরি করেছেন?",
+        paragraphs: [
+          "দ্য বাংলাদেশ টাইমস তৈরি করেছেন তাহসিনুল্লাহ রিয়াদ, একজন ফুল-স্ট্যাক ডেভেলপার (MERN — MongoDB, Express, React, Node.js)। তাঁর সঙ্গে যোগাযোগ করা যাবে tahsinullahriyad@gmail.com ঠিকানায়, আর পোর্টালের সঙ্গে info@thebangladeshtimes.asf.run ঠিকানায়।",
+        ],
+      },
+      {
+        heading: "খবর কত ঘন ঘন হালনাগাদ হয়?",
+        paragraphs: [
+          "খবর প্রতি ১৫ মিনিটে স্বয়ংক্রিয়ভাবে হালনাগাদ হয়। লাইভ ব্লগ প্রতি মিনিটে হালনাগাদ হয়। দ্য মর্নিং ব্রিফিং ইমেইল প্রতিদিন সকাল ৭টায় (ঢাকা সময়) পাঠানো হয়।",
+        ],
+      },
+      {
+        heading: "কোন কোন ভাষায় পড়া যায়?",
+        paragraphs: [
+          "দশটি ভাষায়: ইংরেজি, বাংলা, হিন্দি, উর্দু, আরবি, স্প্যানিশ, ফরাসি, জার্মান, রুশ ও চীনা। শিরোনাম ও সারাংশ আপনার বেছে নেওয়া ভাষায় অনূদিত হয়; ইংরেজি মোডে কোনো বাংলা দেখানো হয় না।",
+        ],
+      },
+      {
+        heading: "দ্য মর্নিং ব্রিফিংয়ের গ্রাহক হব কীভাবে?",
+        paragraphs: [
+          "প্রথম পাতার নিউজলেটার বাক্সে আপনার ইমেইল ঠিকানা দিন। প্রতিদিন সকাল ৭টায় (ঢাকা সময়) ব্রিফিং আসবে — সবচেয়ে বেশি পড়া খবর, ঢাকা ও খুলনার আবহাওয়া এবং দিনের নামাজের সময়সহ। একই বাক্স থেকে যেকোনো সময় গ্রাহকত্ব বাতিল করা যায়।",
+        ],
+      },
+      {
+        heading: "দ্য বাংলাদেশ টাইমস পড়া কি বিনামূল্যে?",
+        paragraphs: [
+          "হ্যাঁ। পোর্টাল পড়া বিনামূল্যে, আর খবর পড়তে কোনো অ্যাকাউন্ট বা পাসওয়ার্ডের দরকার নেই।",
+        ],
+      },
+      {
+        heading: "পোর্টাল কি নিজে খবর লেখে?",
+        paragraphs: [
+          "বেশিরভাগ ক্ষেত্রে এটি প্রকাশকদের শিরোনাম ও সারাংশ সংগ্রহ করে, কৃতিত্বসহ ও উৎসের লিঙ্কসহ। পোর্টাল নিজে যেসব নিবন্ধ লেখে ও প্রকাশ করে, সেগুলো নিজের মৌলিক নিবন্ধ হিসেবে চিহ্নিত থাকে।",
+        ],
+      },
+      {
+        heading: "পোর্টালের সঙ্গে যোগাযোগ করব কীভাবে?",
+        paragraphs: [
+          "info@thebangladeshtimes.asf.run ঠিকানায় লিখুন, অথবা যোগাযোগ পেজের ফর্মটি ব্যবহার করুন। সংশোধনীর জন্য খবরটির নাম উল্লেখ করে কী ভুল আছে জানান।",
+        ],
+      },
+      {
+        heading: "খবর সংরক্ষণ বা শেয়ার করা যায় কি?",
+        paragraphs: [
+          "হ্যাঁ। প্রতিটি খবর পরে পড়ার জন্য সংরক্ষণ করা যায় ও রিডার থেকে শেয়ার করা যায়, আর খবরে মন্তব্য করা ও প্রতিক্রিয়া জানানো যায়।",
         ],
       },
     ],
@@ -273,7 +392,7 @@ const bn: Record<PageKey, PageDoc> = {
       {
         heading: "আমরা যা করি না",
         paragraphs: [
-          "আমরা পাঠকের তথ্য বিক্রি, ভাড়া বা হস্তান্তর করি না। আমরা খবরের পাতায় কোনো তৃতীয় পক্ষের বিজ্ঞাপন-ট্র্যাকার চালাই না — কোনো বিজ্ঞাপন নেটওয়ার্ক লোড হয় না, কোনো বিজ্ঞাপন কুকিও বসে না। খবরের ছবি প্রকাশকদের নিজেদের কনটেন্ট নেটওয়ার্ক থেকে আসে; ওয়েবের যেকোনো ছবির ক্ষেত্রে যেমন অনুরোধ যায়, সেগুলোও তেমনই পায়।",
+          "আমরা পাঠকের তথ্য বিক্রি, ভাড়া বা হস্তান্তর করি না। আমরা খবরের পাতায় কোনো তৃতীয় পক্ষের বিজ্ঞাপন নেটওয়ার্ক চালাই না — কোনো বিজ্ঞাপন নেটওয়ার্ক লোড হয় না, কোনো বিজ্ঞাপন কুকিও বসে না। পোর্টালে কোনো বিজ্ঞাপন দেখানো হলে তা পোর্টালের নিজের হাউস বিজ্ঞাপন, নিজের দলই তা বসায়; বাইরের বিজ্ঞাপনদাতার কাছে কোনো জায়গা বিক্রি করা হয় না। খবরের ছবি প্রকাশকদের নিজেদের কনটেন্ট নেটওয়ার্ক থেকে আসে; ওয়েবের যেকোনো ছবির ক্ষেত্রে যেমন অনুরোধ যায়, সেগুলোও তেমনই পায়।",
           "আমরা পাঠকদের প্রোফাইল তৈরি করি না এবং বিভিন্ন সেবার তথ্য একত্রও করি না।",
         ],
       },

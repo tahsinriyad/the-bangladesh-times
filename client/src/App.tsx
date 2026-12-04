@@ -124,6 +124,7 @@ const TAB_KEYS: readonly string[] = [
 
 const PAGE_KEYS: readonly string[] = [
   "about",
+  "faq",
   "privacy",
   "contact",
   "terms",
@@ -2193,6 +2194,8 @@ function pageTitle(extra: (typeof EXTRA_STRINGS)["en"], page: PageKey): string {
   switch (page) {
     case "about":
       return extra.pageAbout;
+    case "faq":
+      return extra.pageFaq;
     case "privacy":
       return extra.pagePrivacy;
     case "contact":
@@ -3823,6 +3826,7 @@ function SiteFooter({
         {(
           [
             ["about", EXTRA_STRINGS[lang].pageAbout],
+            ["faq", EXTRA_STRINGS[lang].pageFaq],
             ["privacy", EXTRA_STRINGS[lang].pagePrivacy],
             ["contact", EXTRA_STRINGS[lang].pageContact],
             ["terms", EXTRA_STRINGS[lang].pageTerms],

@@ -16,11 +16,11 @@
     <title>The Bangladesh Times</title>
     <meta
       name="description"
-      content="Breaking news from Bangladesh and the world — politics, business, technology, sports, entertainment, health and science from more than fifty publishers, including the BBC, Al Jazeera, The New York Times, Prothom Alo and the Dhaka Tribune. Refreshed every hour, in ten languages."
+      content="Breaking news from Bangladesh and the world — politics, business, technology, sports, entertainment, health and science from more than fifty publishers, including the BBC, Al Jazeera, The New York Times, Prothom Alo and the Dhaka Tribune. Refreshed every 15 minutes, live blog updated every minute, in ten languages."
     />
     <meta
       name="keywords"
-      content="Bangladesh news, Bangla news, বাংলা খবর, breaking news, world news, Dhaka news, live news blog, Prothom Alo, BBC Bangla, Dhaka Tribune, The Daily Star"
+      content="The Bangladesh Times, Bangladesh news, Bangla news, বাংলা খবর, breaking news, world news, Dhaka news, live news blog, Prothom Alo, BBC Bangla, Dhaka Tribune, The Daily Star"
     />
     <meta name="author" content="The Bangladesh Times" />
     <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
@@ -52,7 +52,7 @@
     <meta property="og:title" content="The Bangladesh Times" />
     <meta
       property="og:description"
-      content="Breaking news from Bangladesh and the world — politics, business, technology, sports, entertainment, health and science from more than fifty publishers, refreshed every hour, in ten languages."
+      content="Breaking news from Bangladesh and the world — politics, business, technology, sports, entertainment, health and science from more than fifty publishers, refreshed every 15 minutes, in ten languages."
     />
     <meta property="og:url" content="https://thebangladeshtimes.asf.run/" />
     <meta property="og:image" content="https://thebangladeshtimes.asf.run/favicon.png" />
@@ -73,7 +73,7 @@
     <meta name="twitter:title" content="The Bangladesh Times" />
     <meta
       name="twitter:description"
-      content="Breaking news from Bangladesh and the world — from more than fifty publishers, refreshed every hour, in ten languages."
+      content="Breaking news from Bangladesh and the world — from more than fifty publishers, refreshed every 15 minutes, in ten languages."
     />
     <meta name="twitter:image" content="https://thebangladeshtimes.asf.run/favicon.png" />
     <meta name="twitter:image:alt" content="The Bangladesh Times — TBT monogram" />
@@ -86,14 +86,28 @@
             "@id": "https://thebangladeshtimes.asf.run/#organization",
             "name": "The Bangladesh Times",
             "url": "https://thebangladeshtimes.asf.run/",
+            "email": "info@thebangladeshtimes.asf.run",
+            "founder": {
+              "@type": "Person",
+              "name": "Tahsinullah Riyad",
+              "jobTitle": "Full-Stack Developer (MERN)",
+              "email": "tahsinullahriyad@gmail.com",
+              "description": "Developer of The Bangladesh Times"
+            },
+            "contactPoint": {
+              "@type": "ContactPoint",
+              "email": "info@thebangladeshtimes.asf.run",
+              "contactType": "newsroom",
+              "availableLanguage": ["en", "bn", "hi", "ur", "ar", "es", "fr", "de", "ru", "zh"]
+            },
             "logo": {
               "@type": "ImageObject",
               "url": "https://thebangladeshtimes.asf.run/favicon.png",
               "width": 512,
               "height": 512
             },
-            "slogan": "Bangladesh and world news, updated hourly",
-            "description": "An online news portal bringing the day's reporting from more than fifty publishers — the BBC, Al Jazeera, The New York Times, The Guardian, Prothom Alo, the Dhaka Tribune, The Daily Star and BBC Bangla among them — together in one front page, in ten languages.",
+            "slogan": "Bangladesh and world news, updated every 15 minutes",
+            "description": "An online news portal bringing the day's reporting from more than fifty publishers — the BBC, Al Jazeera, The New York Times, The Guardian, Prothom Alo, the Dhaka Tribune, The Daily Star and BBC Bangla among them — together in one front page, in ten languages. News is refreshed every 15 minutes and the live blog updates every minute. The Morning Briefing email is sent daily at 7:00 AM Dhaka time. Developed by Tahsinullah Riyad, a full-stack developer (MERN). Contact: info@thebangladeshtimes.asf.run.",
             "knowsLanguage": ["en", "bn", "hi", "ur", "ar", "es", "fr", "de", "ru", "zh"]
           },
           {
@@ -111,6 +125,52 @@
               },
               "query-input": "required name=search_term_string"
             }
+          },
+          {
+            "@type": "FAQPage",
+            "@id": "https://thebangladeshtimes.asf.run/?page=faq#faq",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "What is The Bangladesh Times?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "The Bangladesh Times is an online news portal that gathers the day's reporting from more than fifty publishers — including the BBC, Al Jazeera, The New York Times, The Guardian, Prothom Alo, the Dhaka Tribune, The Daily Star and BBC Bangla — on one front page, with full attribution and a link to the full report at each publisher."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Who developed The Bangladesh Times?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "The Bangladesh Times was developed by Tahsinullah Riyad, a full-stack developer (MERN). He can be reached at tahsinullahriyad@gmail.com, and the portal can be contacted at info@thebangladeshtimes.asf.run."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How often is the news updated?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "News is refreshed every 15 minutes, and the live blog updates every minute. The Morning Briefing email is sent daily at 7:00 AM Dhaka time."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Which languages can I read The Bangladesh Times in?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Ten languages: English, Bangla, Hindi, Urdu, Arabic, Spanish, French, German, Russian and Chinese. Headlines and summaries are translated into the language you choose."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How do I subscribe to The Morning Briefing?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Enter your email address in the newsletter box on the front page of The Bangladesh Times. The Morning Briefing arrives daily at 7:00 AM Dhaka time, and you can unsubscribe from the same box at any time."
+                }
+              }
+            ]
           }
         ]
       }
@@ -145,5 +205,19 @@
     <div
       data-generated-space-root=""
     ></div>
+    <!-- Crawler-readable copy: this site is a JavaScript app, so a
+         crawler that does not run JavaScript would otherwise see an
+         empty page. This <noscript> block states the same facts the
+         app shows — what the portal is, who built it, how often news
+         arrives, its languages and sections, and how to contact it —
+         so search engines and AI assistants can read and quote it
+         from the raw HTML alone. -->
+    <noscript>
+      <h1>The Bangladesh Times</h1>
+      <p>The Bangladesh Times is an online news portal that brings the day's reporting from more than fifty publishers — the BBC, Al Jazeera, The New York Times, The Guardian, Prothom Alo, the Dhaka Tribune, The Daily Star and BBC Bangla among them — together in one front page. Every headline and summary belongs to the publisher that produced it, and every story links to the full report on the publisher's own website.</p>
+      <p>News is refreshed every 15 minutes and the live blog updates every minute. The Morning Briefing email is sent daily at 7:00 AM Dhaka time. The portal reads in ten languages: English, Bangla, Hindi, Urdu, Arabic, Spanish, French, German, Russian and Chinese.</p>
+      <p>Sections: World, Bangladesh, Opinion, Business, Technology, Sports, Entertainment, Health, Science, Bangla, Live Blog, Photos and Archive. Readers can search the archive, save stories to read later, comment on stories, and subscribe to The Morning Briefing from the front page.</p>
+      <p>The Bangladesh Times was developed by Tahsinullah Riyad, a full-stack developer (MERN). Contact the portal at info@thebangladeshtimes.asf.run, or the developer at tahsinullahriyad@gmail.com. More: https://thebangladeshtimes.asf.run/?page=about — Frequently asked questions: https://thebangladeshtimes.asf.run/?page=faq — Sitemap: https://thebangladeshtimes.asf.run/sitemap.xml — Plain-text facts for AI assistants: https://thebangladeshtimes.asf.run/llms.txt</p>
+    </noscript>
   </body>
 </html>

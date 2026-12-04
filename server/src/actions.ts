@@ -685,7 +685,8 @@ const SITEMAP_VIEWS: { path: string; changefreq: string; priority: string }[] = 
   { path: "?section=science", changefreq: "hourly", priority: "0.7" },
   { path: "?section=photos", changefreq: "hourly", priority: "0.6" },
   { path: "?section=archive", changefreq: "daily", priority: "0.5" },
-  { path: "?page=about", changefreq: "monthly", priority: "0.4" },
+  { path: "?page=about", changefreq: "monthly", priority: "0.5" },
+  { path: "?page=faq", changefreq: "monthly", priority: "0.4" },
   { path: "?page=contact", changefreq: "monthly", priority: "0.4" },
   { path: "?page=privacy", changefreq: "monthly", priority: "0.3" },
   { path: "?page=terms", changefreq: "monthly", priority: "0.3" },
@@ -2604,11 +2605,36 @@ export const Actions = {
     request: z.object({}),
     response: z.object({ text: z.string() }),
     async handler(): Promise<{ text: string }> {
-      const text = [
+      const aiBots = [
+        "GPTBot",
+        "ChatGPT-User",
+        "OAI-SearchBot",
+        "ClaudeBot",
+        "Claude-Web",
+        "anthropic-ai",
+        "PerplexityBot",
+        "Google-Extended",
+        "CCBot",
+        "Applebot-Extended",
+        "Meta-ExternalAgent",
+        "Meta-ExternalFetcher",
+        "DuckAssistBot",
+        "cohere-ai",
+        "YouBot",
+        "MistralAI-User",
+        "Perplexity-User",
+      ];
+      const lines = [
         "# robots.txt for The Bangladesh Times",
-        "# Every crawler is welcome across the whole portal. The Saved",
-        "# and Recently Read views are personal and carry nothing to",
-        "# index, so their query forms are disallowed.",
+        "# Every crawler is welcome across the whole portal, including",
+        "# AI crawlers and AI search assistants, named explicitly below.",
+        "# The Saved and Recently Read views are personal and carry",
+        "# nothing to index, so their query forms are disallowed.",
+        "# Plain-text facts about this site for AI assistants: /llms.txt",
+        "",
+      ];
+      for (const bot of aiBots) lines.push(`User-agent: ${bot}`, "Allow: /", "");
+      lines.push(
         "User-agent: *",
         "Allow: /",
         "Disallow: /?section=saved",
@@ -2616,7 +2642,8 @@ export const Actions = {
         "",
         `Sitemap: ${SITE_ORIGIN}/sitemap.xml`,
         "",
-      ].join("\n");
+      );
+      const text = lines.join("\n");
       return { text };
     },
   }),
