@@ -111,22 +111,27 @@ the cache from the feeds within a day.
 
 ## 5. Scheduled jobs
 
-| Job | Muse runtime (`space.json`) | Vercel (`vercel.json` crons) |
+| Job | Muse runtime (`space.json`) | Vercel |
 | --- | --- | --- |
-| Feed refresh | `refreshFeed`, every 1 hour | `0 * * * *` → `GET /api/cron/refresh-feed` |
-| Morning Briefing | `sendMorningBriefing`, daily 07:00 Asia/Dhaka | `0 1 * * *` → `GET /api/cron/morning-briefing` (01:00 UTC = 07:00 in Dhaka, UTC+6 year-round) |
+| Feed refresh | `refreshFeed`, every 1 hour | External scheduler → `GET /api/cron/refresh-feed` hourly (see below) |
+| Morning Briefing | `sendMorningBriefing`, daily 07:00 Asia/Dhaka | `vercel.json` cron `0 1 * * *` → `GET /api/cron/morning-briefing` (01:00 UTC = 07:00 in Dhaka, UTC+6 year-round) |
 
 Both endpoints require the `CRON_SECRET` bearer header and simply hand
 the job to `ACTIONS_ENDPOINT`, so the logic stays in the actions.
 
-**Free-plan caveat:** on Vercel's Hobby plan, Cron Jobs run **once a
-day at most** — the hourly schedule will not fire hourly there. Two
-no-cost ways to keep the hourly refresh on the free plan:
+**Free-plan reality (verified live during the deployment pass):**
+Vercel's Hobby plan rejects any cron that runs more than once a day —
+a deployment whose `vercel.json` contains `0 * * * *` fails with
+`cron_jobs_limits_reached`. So the hourly refresh is **not** declared
+in `vercel.json`; instead, on the free plan:
 
 - Point a free external scheduler (e.g. cron-job.org) at
   `https://thebangladeshtimes.asf.run/api/cron/refresh-feed` every
-  hour, with the header `Authorization: Bearer <CRON_SECRET>`; or
-- Upgrade the project to Pro later (not required, and not done here).
+  hour, with the header `Authorization: Bearer <CRON_SECRET>`. The
+  endpoint is already deployed and secret-gated for exactly this.
+- If the project is ever upgraded to Pro (not required, not done
+  here), the native hourly cron is one addition to `vercel.json`:
+  `{ "path": "/api/cron/refresh-feed", "schedule": "0 * * * *" }`.
 
 The daily briefing cron is within Hobby limits as declared (its
 firing time can drift within the hour on Hobby; the action itself
