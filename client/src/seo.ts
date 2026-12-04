@@ -332,13 +332,22 @@ export type SeoArticle = {
   imageUrl: string | null;
   topic: string | null;
   publishedAt: string;
+  // Real last-modified time of the stored copy (articles.updated_at /
+  // original_articles.updated_at), carried by the list API. Absent
+  // on older cached payloads — then dateModified is omitted, never
+  // copied from publishedAt.
+  updatedAt?: string | null;
 };
 
-/** NewsArticle structured data for one opened story. The story is the
- *  publisher's work: the block names the publisher as creator, points
- *  isBasedOn at the original report, and keeps this portal's own URL
- *  as the page it describes. */
+/** NewsArticle structured data for one opened story — the
+ *  client-side fallback; the prerender endpoint serves the same
+ *  block in raw HTML for crawlers. Author rule: the portal's own
+ *  originals are Tahsinullah Riyad's (Founder & Editor — confirmed
+ *  by him 2026-12-05); wire stories are the originating publisher's.
+ *  The site is free and open, so isAccessibleForFree is always true
+ *  and no paywall fields are ever emitted. */
 export function articleJsonLd(article: SeoArticle): Record<string, unknown> {
+  const isOriginal = article.source === SITE_NAME;
   const publisherOrg = {
     "@type": "Organization",
     name: article.source,
@@ -349,25 +358,47 @@ export function articleJsonLd(article: SeoArticle): Record<string, unknown> {
     headline: article.title,
     description: article.description,
     datePublished: article.publishedAt,
-    dateModified: article.publishedAt,
     inLanguage: article.language,
     articleSection: article.topic ?? article.section,
     mainEntityOfPage: siteUrl({ story: article.id }),
-    isBasedOn: article.url,
+    isAccessibleForFree: true,
+    // Author rule (see above) — never the wire journalist's byline
+    // presented as the portal's own, never the owner on wire stories.
+    author: isOriginal
+      ? {
+          "@type": "Person",
+          name: "Tahsinullah Riyad",
+          jobTitle: "Founder & Editor",
+        }
+      : publisherOrg,
     creator: publisherOrg,
     publisher: {
       "@type": "NewsMediaOrganization",
+      "@id": `${SITE_ORIGIN}/#organization`,
       name: SITE_NAME,
       url: `${SITE_ORIGIN}/`,
+      logo: {
+        "@type": "ImageObject",
+        url: `${SITE_ORIGIN}/favicon.png`,
+        width: 512,
+        height: 512,
+      },
     },
   };
-  if (article.author) {
-    data.author = { "@type": "Person", name: article.author };
-  } else {
-    data.author = publisherOrg;
-  }
+  // dateModified is the story's real updated value — never a copy
+  // of datePublished. Omit it entirely when no updated value is
+  // stored, rather than faking one.
+  if (article.updatedAt) data.dateModified = article.updatedAt;
+  // isBasedOn points at the original report — only wire stories
+  // have one; an original IS the portal's own reporting.
+  if (!isOriginal) data.isBasedOn = article.url;
   if (article.imageUrl) {
-    data.image = [article.imageUrl];
+    const image = /^https?:\/\//i.test(article.imageUrl)
+      ? article.imageUrl
+      : article.imageUrl.startsWith("/")
+        ? `${SITE_ORIGIN}${article.imageUrl}`
+        : article.imageUrl;
+    data.image = [image];
   }
   return data;
 }

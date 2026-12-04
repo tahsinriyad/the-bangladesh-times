@@ -480,6 +480,10 @@ const articleShape = z.object({
   imageUrl: z.string().nullable(),
   topic: z.string().nullable(),
   publishedAt: z.string(),
+  // Real last-modified time of our stored copy (articles.updated_at /
+  // original_articles.updated_at) — the client's NewsArticle JSON-LD
+  // uses this for dateModified, never a copy of publishedAt.
+  updatedAt: z.string(),
   views: z.number(),
   bookmarked: z.boolean(),
 });
@@ -506,6 +510,7 @@ function toArticle(row: ArticleRow, bookmarkedIds: Set<number>): ArticleOut {
     imageUrl: row.imageUrl,
     topic: row.topic,
     publishedAt: row.publishedAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
     views: row.views,
     bookmarked: bookmarkedIds.has(row.id),
   };
@@ -537,6 +542,7 @@ function toOriginalPublic(
     imageUrl: row.imageUrl,
     topic: null,
     publishedAt: (row.publishedAt ?? row.createdAt).toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
     views: row.views,
     // Bookmarks reference RSS rows only, so an original is never
     // bookmarked in this shape.
@@ -1165,6 +1171,7 @@ async function doRefresh(ctx: Ctx): Promise<{ added: number; failedFeeds: string
       topic: item.topic ? item.topic.slice(0, 120) : null,
       publishedAt: item.publishedAt,
       fetchedAt: now,
+      updatedAt: now,
     };
     return db
       .insert(schema.articles)
@@ -1179,6 +1186,11 @@ async function doRefresh(ctx: Ctx): Promise<{ added: number; failedFeeds: string
           topic: values.topic,
           publishedAt: values.publishedAt,
           fetchedAt: now,
+          // Bump updatedAt only when the stored copy actually
+          // changed — a refresh that re-stores identical content
+          // must not move dateModified. `IS NOT` is null-safe in
+          // SQLite, so NULL vs text compares correctly.
+          updatedAt: sql`case when ${schema.articles.title} is not excluded.title or ${schema.articles.description} is not excluded.description or ${schema.articles.author} is not excluded.author or ${schema.articles.imageUrl} is not excluded.image_url or ${schema.articles.topic} is not excluded.topic then ${now} else ${schema.articles.updatedAt} end`,
         },
       });
   });

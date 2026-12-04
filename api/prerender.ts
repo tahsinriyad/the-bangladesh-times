@@ -183,6 +183,14 @@ type Story = {
   author: string | null;
   imageUrl: string | null;
   publishedAt: string;
+  // Real last-modified time of our stored copy — articles.updated_at
+  // (backfilled from fetched_at) or original_articles.updated_at.
+  // Never a copy of publishedAt; null only when the row predates
+  // the column (the migration backfills it, so this is defensive).
+  updatedAt: string | null;
+  // True for the portal's own original articles, false for wire /
+  // aggregated stories — the author rule differs between the two.
+  isOriginal: boolean;
   portalUrl: string;
 };
 
@@ -214,6 +222,8 @@ async function loadStory(
         author: row.authorName,
         imageUrl: row.imageUrl,
         publishedAt: (row.publishedAt ?? row.createdAt).toISOString(),
+        updatedAt: row.updatedAt.toISOString(),
+        isOriginal: true,
         portalUrl: `${ORIGIN}/?story=original-${row.id}`,
       };
     }
@@ -244,6 +254,8 @@ async function loadStory(
       author: row.author,
       imageUrl: row.imageUrl,
       publishedAt: row.publishedAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+      isOriginal: false,
       portalUrl: `${ORIGIN}/?story=${row.id}`,
     };
   } catch {
@@ -302,6 +314,8 @@ async function loadHeadlines(
         author: row.author,
         imageUrl: row.imageUrl,
         publishedAt: row.publishedAt.toISOString(),
+        updatedAt: row.updatedAt.toISOString(),
+        isOriginal: false,
         portalUrl: `${ORIGIN}/?story=${row.id}`,
       }));
   } catch {
@@ -421,28 +435,63 @@ function setHreflangs(html: string, url: string): string {
   );
 }
 
-function storyJsonLd(story: Story): string {
+/** Absolute image URL for JSON-LD: feed images are absolute already;
+ *  an original's stored image may be a site-relative path, which
+ *  schema.org rejects — resolve it against the site origin. */
+function absoluteImageUrl(imageUrl: string | null): string | null {
+  if (!imageUrl) return null;
+  if (/^https?:\/\//i.test(imageUrl)) return imageUrl;
+  if (imageUrl.startsWith("/")) return `${ORIGIN}${imageUrl}`;
+  return imageUrl;
+}
+
+export function storyJsonLd(story: Story): string {
   const data: Record<string, unknown> = {
     "@context": "https://schema.org",
     "@type": "NewsArticle",
     headline: story.title,
     description: story.description,
     datePublished: story.publishedAt,
-    dateModified: story.publishedAt,
     inLanguage: story.language,
     articleSection: story.section,
     mainEntityOfPage: story.portalUrl,
-    isBasedOn: story.url,
-    author: story.author
-      ? { "@type": "Person", name: story.author }
+    // The site is free and open — the SWG/paywall integration was
+    // explicitly cancelled by the owner, so this is always true and
+    // no paywall fields are ever emitted.
+    isAccessibleForFree: true,
+    // Author rule: the portal's own originals are Tahsinullah
+    // Riyad's (Founder & Editor — confirmed by him 2026-12-05);
+    // wire/aggregated stories are the originating publisher's, never
+    // his and never the wire journalist's byline as the portal's own.
+    author: story.isOriginal
+      ? {
+          "@type": "Person",
+          name: "Tahsinullah Riyad",
+          jobTitle: "Founder & Editor",
+        }
       : { "@type": "Organization", name: story.source },
     publisher: {
       "@type": "NewsMediaOrganization",
+      "@id": `${ORIGIN}/#organization`,
       name: "The Bangladesh Times",
       url: `${ORIGIN}/`,
+      logo: {
+        "@type": "ImageObject",
+        url: `${ORIGIN}/favicon.png`,
+        width: 512,
+        height: 512,
+      },
     },
   };
-  if (story.imageUrl) data.image = [story.imageUrl];
+  // dateModified is the story's real updated value — never a copy
+  // of datePublished. Omit it entirely when no updated value is
+  // stored, rather than faking one.
+  if (story.updatedAt) data.dateModified = story.updatedAt;
+  // isBasedOn points at the original report — only wire stories
+  // have one; an original IS the portal's own reporting.
+  if (!story.isOriginal) data.isBasedOn = story.url;
+  const image = absoluteImageUrl(story.imageUrl);
+  if (image) data.image = [image];
   return `<script type="application/ld+json">\n${JSON.stringify(data)}\n    </script>\n  </head>`;
 }
 
@@ -496,6 +545,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   let ogType = "website";
   let image: string | null = null;
   let publishedAt: string | null = null;
+  let modifiedAt: string | null = null;
   let body = "";
   let jsonLd = "";
 
@@ -508,6 +558,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       ogType = "article";
       image = story.imageUrl;
       publishedAt = story.publishedAt;
+      modifiedAt = story.updatedAt;
       jsonLd = storyJsonLd(story);
       const related = await loadHeadlines(story.section, 5);
       const others = related.filter(
@@ -607,6 +658,9 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   );
   if (publishedAt) {
     shell = setMeta(shell, "property", "article:published_time", publishedAt);
+  }
+  if (modifiedAt) {
+    shell = setMeta(shell, "property", "article:modified_time", modifiedAt);
   }
   if (jsonLd) {
     shell = shell.replace("</head>", jsonLd);
