@@ -1,5 +1,8 @@
 // Typed RPC client. Types come straight from `server/src/actions.ts` — no
-// codegen. The `api` proxy POSTs `{action, args}` to `./actions` and
+// codegen. The `api` proxy POSTs `{action, args}` to `/actions` (absolute:
+// a relative `./actions` resolved against /news/<slug> or any other
+// non-root path, so every data call from a story or trust page got the
+// SPA shell back as HTML instead of JSON and the page showed empty).
 // returns the typed response, the same contract the Muse runtime's
 // action client used — only the transport is plain fetch now, so the
 // client bundle has no @hatch/space-sdk dependency and runs unchanged
@@ -38,7 +41,7 @@ export type ApiResponse<A, K extends keyof A> = A[K] extends (
   : never;
 
 async function callAction(action: string, args: unknown): Promise<unknown> {
-  const res = await fetch("./actions", {
+  const res = await fetch("/actions", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ action, args }),
