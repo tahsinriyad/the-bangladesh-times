@@ -1,32 +1,31 @@
 # Admin Panel — Build Spec (The Bangladesh Times)
 
-Live target: `admin.thebangladeshtimes.asf.run` (Vercel project
-`the-bangladesh-times`, team MARTELLO-CUP). The public site stays at
+Live target: a single unguessable path on the main domain
+`thebangladeshtimes.asf.run` (Vercel project
+`the-bangladesh-times`, team MARTELLO-CUP). The exact path is shared
+with the Super Admin privately, never written in this repo, never
+linked from the public site, and never listed in the sitemap or
+robots.txt. The public site stays at
 `thebangladeshtimes.asf.run` untouched.
 
-## Deployment / routing (BLOCKED steps — do not retry, parent handles)
+## Deployment / routing (subdomain approach dropped)
 
-- `addProjectDomain` via the Vercel connector returns
-  "no reviewed permission binding", so the subdomain could NOT be added
-  to the Vercel project from here. It must be added in Vercel
-  (project the-bangladesh-times → Settings → Domains →
-  `admin.thebangladeshtimes.asf.run`) or via a browser task.
-- DNS at ready.bd still needs: CNAME host `admin` →
-  `cname.vercel-dns.com` (the same target as the main domain), plus any
-  TXT verification record Vercel shows when the domain is added.
-- Until those two steps are done, the subdomain will not resolve.
-  Verify the admin UI locally instead (serve `client/dist` and request
-  with `Host: admin.thebangladeshtimes.asf.run`).
-- Do NOT serve the admin at the public `/admin` path.
+- The subdomain approach was dropped: Vercel verification for a
+  subdomain of `asf.run` kept failing, so no subdomain or DNS step
+  is needed any more. Nothing needs to be added in Vercel Domains
+  or at ready.bd for the panel.
+- Do NOT serve the panel at the public `/admin` path.
 
-## Host routing
+## Path routing
 
-- Same bundle, same Vercel project serves both hosts.
-- `client/src/main.tsx`: if `location.hostname` is
-  `admin.thebangladeshtimes.asf.run`, starts with `admin.`, or is
-  `localhost`/`127.0.0.1` with `?admin=1`, render `AdminApp`;
-  otherwise render the public `App`. Nothing else on the public site
-  changes.
+- Same bundle, same Vercel project serves everything.
+- `client/src/main.tsx`: if `location.pathname` is exactly the
+  secret path, render `AdminApp`; otherwise render the public
+  `App`. Locally, `localhost`/`127.0.0.1` with `?admin=1` renders
+  it for testing. Nothing else on the public site changes.
+- `vercel.json` serves the app shell for single-segment paths of
+  the same fixed length, so the secret path resolves to the bundle
+  without naming it anywhere in the config.
 
 ## Auth (server/src/admin-auth.ts, new file)
 

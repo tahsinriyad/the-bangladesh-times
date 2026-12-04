@@ -1,6 +1,10 @@
 # Admin Panel — Setup Guide (The Bangladesh Times)
 
-Live admin URL: **https://admin.thebangladeshtimes.asf.run**
+Live admin URL: a single unguessable path on the main domain
+`thebangladeshtimes.asf.run` — the exact path is shared with the
+Super Admin privately in chat, never written in this repo, never
+linked from the public site, and never listed in the sitemap or
+robots.txt.
 Vercel project: **the-bangladesh-times** (team **MARTELLO-CUP**) — the same
 project that serves the public site at
 `https://thebangladeshtimes.asf.run`. The public site is untouched by
@@ -12,38 +16,20 @@ Full build spec: `ADMIN-PLAN.md`. Deployment runbook:
 
 ---
 
-## 1. Before setup: subdomain + DNS (still needed)
+## 1. Before setup: no subdomain or DNS step
 
-The admin panel is served by host routing: the same bundle and the
-same Vercel project serve both hosts. `client/src/main.tsx` renders
-the admin app when the hostname is
-`admin.thebangladeshtimes.asf.run` (or starts with `admin.`), and the
-public site otherwise. Until the two steps below are done, the
-subdomain will not resolve — there is nothing to open yet.
+The admin panel is served by path routing: the same bundle and the
+same Vercel project serve everything. `client/src/main.tsx` renders
+the admin app only when the pathname is exactly the secret path,
+and the public site otherwise. No domain needs adding in Vercel
+and no DNS record is needed at ready.bd — the earlier subdomain
+approach was dropped after Vercel verification kept failing.
 
-> **Blocked step, do not retry from here:** adding the domain through
-> the Vercel connector returns "no reviewed permission binding", so it
-> must be added in the Vercel dashboard (or via a browser task).
-> The parent handles this.
-
-1. **Vercel:** project `the-bangladesh-times` → **Settings → Domains
-   → Add** → `admin.thebangladeshtimes.asf.run`.
-2. **ready.bd** (DNS for `asf.run`): add a **CNAME**, host `admin` →
-   `cname.vercel-dns.com` (the same target as the main domain).
-3. **Verification TXT:** when the domain is added, Vercel may show a
-   TXT verification record (the same `_vercel` host pattern as the
-   main domain in `DEPLOY-VERCEL.md` §6). Add exactly the value
-   Vercel shows — if it shows a different value from any earlier
-   record, use the one it shows.
-4. Wait for DNS to resolve (usually minutes, up to a few hours).
-   HTTPS is issued automatically by Vercel once the records resolve.
-   Do **not** change the domain's nameservers, and do not add
-   A/AAAA records for this subdomain — the CNAME handles it.
-
-Until DNS is live, verify the admin UI locally instead: serve
-`client/dist` and request it with the header
-`Host: admin.thebangladeshtimes.asf.run` (or open it on localhost
-with `?admin=1`).
+> The secret path is **not written anywhere in this repo**. Open
+> the exact URL the Super Admin was given privately in chat. If
+> that URL is lost, it is in `client/src/main.tsx` in the repo
+> checkout only — do not paste it into any public page, README,
+> or shared document.
 
 ---
 
@@ -53,7 +39,7 @@ There is **no default password anywhere**. The setup page appears
 only when no admin user exists yet (`admin_users` is empty); once
 the first admin is created, the setup route stops working.
 
-1. Open **https://admin.thebangladeshtimes.asf.run**.
+1. Open the **secret admin URL** (given privately in chat).
 2. The setup page asks for: **email, username, name, and password**.
    Choose a strong password — it is hashed with scrypt (random
    16-byte salt, stored as `salt:hash`) and is never written to code,
@@ -155,9 +141,8 @@ stories serve in their original language.
 
 ## 5. Checklist after setup
 
-1. ⬜ Subdomain added in Vercel + CNAME (+ any TXT Vercel shows)
-   added at ready.bd; `https://admin.thebangladeshtimes.asf.run`
-   loads.
+1. ⬜ Secret admin URL opens and shows the setup page (no
+   subdomain or DNS step needed any more).
 2. ⬜ Super Admin created; TOTP confirmed working; recovery codes
    saved offline.
 3. ⬜ `RESEND_API_KEY` set for Production — test **Forgot password**

@@ -21,23 +21,18 @@ if (!rootEl) {
 // either breaks layout silently.
 const queryClient = new QueryClient();
 
-// Host routing for the admin panel (ADMIN-PLAN.md): the same bundle
-// and the same Vercel project serve both hosts. The admin subdomain
-// (admin.thebangladeshtimes.asf.run, or any host starting with
-// "admin.") renders AdminApp; every other host renders the public App.
-// Locally, localhost / 127.0.0.1 with ?admin=1 renders the admin for
-// testing (the subdomain does not resolve until the Vercel domain +
-// ready.bd DNS steps are done). The admin is never served at the
-// public /admin path.
+// Routing for the management console (ADMIN-PLAN.md): the console
+// renders ONLY at one fixed path on the main domain — the exact
+// pathname checked below — and nowhere else. It is never served at
+// a public path, never linked from the public site, and never listed
+// in the sitemap or robots.txt. Locally, localhost / 127.0.0.1 with
+// ?admin=1 renders it for testing only.
 function isAdminHost(): boolean {
-  const host = window.location.hostname;
-  if (
-    host === "admin.thebangladeshtimes.asf.run" ||
-    host.startsWith("admin.")
-  ) {
+  if (window.location.pathname === "/p6TD6XqgW81KLEp5EUOPJA") {
     return true;
   }
-  if (host === "localhost" || host === "127.0.0.1") {
+  if (window.location.hostname === "localhost" ||
+      window.location.hostname === "127.0.0.1") {
     return new URLSearchParams(window.location.search).get("admin") === "1";
   }
   return false;

@@ -225,26 +225,20 @@ briefing keeps sending.)
 
 ## 9. Admin Panel
 
-Admin panel: **https://admin.thebangladeshtimes.asf.run** — same
-Vercel project (`the-bangladesh-times`, team MARTELLO-CUP), same
-bundle; host routing renders the admin app on that hostname and the
-public site everywhere else. Never serve it at a public `/admin`
-path. Full setup guide: **`ADMIN-SETUP.md`**; build spec:
+Admin panel: reached only at a single unguessable path on the main
+domain — same Vercel project (`the-bangladesh-times`, team
+MARTELLO-CUP), same bundle; path routing renders the admin app at
+that path and the public site everywhere else. The exact path is
+shared with the Super Admin privately and is never written in this
+repo, never linked from the public site, and never listed in the
+sitemap or robots.txt. Never serve it at a public `/admin` path.
+Full setup guide: **`ADMIN-SETUP.md`**; build spec:
 `ADMIN-PLAN.md`.
 
-**Subdomain + DNS (still needed):**
+No subdomain or DNS step is needed any more (the subdomain
+approach was dropped after Vercel verification kept failing).
 
-1. Vercel → project `the-bangladesh-times` → **Settings → Domains →
-   Add** → `admin.thebangladeshtimes.asf.run`. (The Vercel connector
-   cannot add it from here — it returns "no reviewed permission
-   binding" — so this is a dashboard or browser-task step.)
-2. ready.bd (DNS for `asf.run`): **CNAME** host `admin` →
-   `cname.vercel-dns.com`, plus any TXT verification record Vercel
-   shows when the domain is added. Until both are done the subdomain
-   does not resolve.
-
-**First admin:** open the subdomain once it resolves and create the
-Super Admin (email, username, name, password — no default password
+**First admin:** open the secret path and create the Super Admin (email, username, name, password — no default password
 exists). Save the TOTP secret and the 8 recovery codes shown once;
 never share the password, TOTP secret, or recovery codes in chat.
 Sign-in after that is password + TOTP, with a 60-minute inactivity
