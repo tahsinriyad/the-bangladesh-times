@@ -56,14 +56,33 @@ async function completeWithOpenAI<T>(
   // Groq (and OpenAI) reject response_format json_object unless the
   // prompt itself contains the word "json" — and the model never sees
   // the zod schema, so the shape must be spelled out too, or it
-  // guesses a different top-level key and the parse fails. Both call
-  // sites expect { items: [...] }, so state it here and cover both.
+  // guesses a different top-level key / field names (it echoed the
+  // prompt's "headline"/"summary" labels and the parse failed).
+  // Both call sites expect { items: [...] }, so derive the exact
+  // item keys from the schema and name them here.
+  let itemKeys: string[] | null = null;
+  try {
+    const shape = (
+      schema as unknown as { shape?: Record<string, unknown> }
+    ).shape;
+    const itemsField = shape?.items as
+      | { element?: { shape?: Record<string, unknown> } }
+      | undefined;
+    const elementShape = itemsField?.element?.shape;
+    if (elementShape) itemKeys = Object.keys(elementShape);
+  } catch {
+    itemKeys = null;
+  }
   const jsonPrompt =
     prompt +
     "\n\nReturn the result as a JSON object with a single top-level " +
-    'key "items" whose value is an array of objects matching the ' +
-    "requested fields, one entry per input item, keeping each item's " +
-    "id/index unchanged.";
+    'key "items" whose value is an array of objects' +
+    (itemKeys
+      ? `; each object must have exactly these keys: ${itemKeys
+          .map((k) => `"${k}"`)
+          .join(", ")}`
+      : " matching the requested fields") +
+    ", one entry per input item, keeping each item's id/index unchanged.";
 
   const callOnce = async (): Promise<T> => {
     const res = await fetch(`${baseUrl}/chat/completions`, {
