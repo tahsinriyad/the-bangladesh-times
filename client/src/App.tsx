@@ -2103,20 +2103,22 @@ function PhotoLightbox({
 // MERN), and email. No projects are listed, per the owner's instruction.
 // No photo, bio, phone or social links are invented.
 //
-// PHOTO: the developer's own photo, supplied 2026-12-05, cropped to a
-// square portrait (face centred, flowers background kept) and bundled as
-// client/src/assets/developer-photo.jpg. The card renders it in the same
-// round frame that used to hold the "TR" initials.
+// PHOTO: the developer's own photo, supplied 2026-12-05. The full
+// portrait framing is kept (head, shoulders and flowers background),
+// resized to 480x640 — NOT a tight square face crop, which the owner
+// said showed only his face. The card renders it in a larger rounded
+// portrait frame so the shoulders and background stay visible.
 const DEVELOPER_PHOTO_URL: string | null = developerPhoto;
 
-// Footer "Including stories from" — logos only, no source names and no
-// story titles. Each logo is the publisher's own mark. BBC uses the real
-// BBC blocks logo (black blocks, white BBC letters) from the BBC's own
-// site, as a wide tile; BBC Bangla is the same blocks plus বাংলা in BBC
-// red, as on bbc.com/bengali. The Daily Star mark is its official site
-// wordmark (SVG), also a wide tile. Names survive only as invisible alt
-// text / aria-labels for screen readers. If a logo ever fails to load,
-// its tile hides itself instead of showing a broken-image icon.
+// Footer "Including stories from" — each publisher's logo on top with
+// the channel's name in small text underneath (per the owner's
+// 2026-12-05 correction; this supersedes the earlier logos-only rule).
+// Each logo is the publisher's own mark. BBC uses the real BBC blocks
+// logo (black blocks, white BBC letters) from the BBC's own site, as a
+// wide tile; BBC Bangla is the same blocks plus বাংলা in BBC red, as
+// on bbc.com/bengali. The Daily Star mark is its official site wordmark
+// (SVG), also a wide tile. If a logo ever fails to load, its tile hides
+// itself instead of showing a broken-image icon.
 const FOOTER_SOURCES: {
   name: string;
   href: string;
@@ -2183,7 +2185,7 @@ function DeveloperCard({ onClose }: { onClose: () => void }) {
                 src={DEVELOPER_PHOTO_URL}
                 alt="Tahsinullah Riyad"
                 onError={() => setPhotoFailed(true)}
-                className="h-20 w-20 rounded-full bg-[var(--space-surface-alt)] object-cover ring-2 ring-[var(--accent-2)]"
+                className="h-44 w-36 rounded-2xl bg-[var(--space-surface-alt)] object-cover object-[50%_15%] ring-2 ring-[var(--accent-2)]"
               />
             ) : (
               <span
@@ -3885,7 +3887,9 @@ export function App() {
                 rel="noopener noreferrer"
                 aria-label={s.name}
                 title={s.name}
-                className="flex h-10 items-center justify-center rounded-lg bg-white px-2 shadow-sm ring-1 ring-black/10 transition-transform hover:scale-105"
+                className={`flex min-h-14 flex-col items-center justify-center rounded-lg bg-white px-1.5 py-1.5 shadow-sm ring-1 ring-black/10 transition-transform hover:scale-105 ${
+                  s.wide ? "w-[124px]" : "w-[76px]"
+                }`}
               >
                 <img
                   src={s.logo}
@@ -3896,8 +3900,11 @@ export function App() {
                     const tile = e.currentTarget.closest("a");
                     if (tile) (tile as HTMLElement).style.display = "none";
                   }}
-                  className={s.wide ? "h-6 w-auto" : "h-7 w-7 object-contain"}
+                  className={s.wide ? "h-5 w-auto max-w-full" : "h-7 w-7 object-contain"}
                 />
+                <span className="mt-1.5 text-center text-[10px] font-semibold leading-tight text-slate-700">
+                  {s.name}
+                </span>
               </a>
             ))}
           </div>
