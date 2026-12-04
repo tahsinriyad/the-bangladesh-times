@@ -29,7 +29,7 @@ import {
 import { and, desc, eq, gte, inArray, like, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 
-import * as schema from "./schema";
+import * as schema from "./schema.js";
 
 /* ---------------------------------- feeds --------------------------------- */
 
