@@ -4,7 +4,7 @@
 // The actions live in server/src/actions.ts as SDK-free definitions
 // (see server/src/portal-context.ts); this endpoint runs them against
 // the Vercel context from ./_ctx.ts (Turso/libSQL database,
-// OpenAI-compatible translations, Gmail API briefing) through the
+// OpenAI-compatible translations, Resend briefing) through the
 // shared dispatcher. The cron functions and this dispatcher share the
 // { action, args } JSON contract the client already uses.
 //

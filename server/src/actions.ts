@@ -18,8 +18,8 @@
 // source link — the portal never writes story text itself. Prayer times for Dhaka
 // and Khulna come from the Aladhan API (getPrayerTimes). The Morning
 // Briefing email (sendMorningBriefing) goes to newsletter subscribers
-// through the user's connected Gmail account via the privileged
-// sendBriefingEmail handler — the free sending route, no email provider.
+// from info@thebangladeshtimes.asf.run via Resend through the
+// privileged sendBriefingEmail handler.
 
 import { z } from "zod";
 import {
@@ -2922,7 +2922,7 @@ export const Actions = {
 
   sendMorningBriefing: defineAction({
     description:
-      "Emails The Morning Briefing — the day's most-read stories — to every newsletter subscriber through the connected Gmail account (free; no email provider). Runs on the daily 7:00 AM Asia/Dhaka schedule and can also be triggered from the signup box. A no-op when today's briefing already went out or when nobody is subscribed.",
+      "Emails The Morning Briefing — the day's most-read stories — to every newsletter subscriber from info@thebangladeshtimes.asf.run via Resend. Runs on the daily 7:00 AM Asia/Dhaka schedule and can also be triggered from the signup box. A no-op when today's briefing already went out or when nobody is subscribed.",
     request: z.object({}),
     response: z.object({
       status: z.enum(["sent", "already_sent", "no_subscribers"]),

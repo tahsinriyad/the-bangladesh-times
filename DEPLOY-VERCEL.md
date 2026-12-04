@@ -80,7 +80,7 @@ commit real values.
 | `CRON_SECRET` | **Yes** | Any long random string (`openssl rand -hex 32`). Vercel Cron sends it automatically; external schedulers send it as a Bearer header. The value set during the deployment pass is stored only in Vercel — it is not in this repository. |
 | `ACTIONS_ENDPOINT` | **Yes, for cron** | This deployment's own actions URL: `https://<production-domain>/api/actions` (the vercel.app URL first, the custom domain after DNS is live). |
 | `OPENAI_API_KEY` | For translations on Vercel | The Muse runtime translates with `ctx.inference`; the Vercel adapter uses an OpenAI-compatible API instead (see §7). |
-| `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN`, `GMAIL_SENDER` | For the briefing email on Vercel | Gmail API OAuth credentials for the sending account (see §7). Note (2026-12-04): the owner is opening a new sender email account — the briefing keeps sending from the current account until he provides the new address, and only then is the sender switched to it. Nothing is paused in the meantime. |
+| `RESEND_API_KEY` | For the briefing email on Vercel | Resend API key (sending access, restricted to thebangladeshtimes.asf.run). The briefing now sends from info@thebangladeshtimes.asf.run via Resend, not Gmail — the old `GMAIL_*` variables are no longer used by the briefing. |
 
 ## 4. Database — free Turso (libSQL)
 
@@ -185,11 +185,11 @@ the business logic in `server/src/actions.ts` did not change:
 1. `ctx.db` → `deploy/db.ts`'s `getDb()` (same Drizzle schema, Turso).
 2. `ctx.inference.complete(...)` → an OpenAI-compatible chat call
    using `OPENAI_API_KEY` (same prompts, same Zod response schemas).
-3. `sendBriefingEmail` → the Gmail API over plain HTTPS (`fetch`
-   against oauth2.googleapis.com + gmail.googleapis.com) using the
-   `GMAIL_*` variables, with subscribers in BCC exactly as now. (Not
-   the `googleapis` package: it bundles every Google API into the
-   function — ~36 MB — and crashes it at load time.)
+3. `sendBriefingEmail` → Resend over plain HTTPS (`fetch` against
+   api.resend.com/emails) using the `RESEND_API_KEY` variable, from
+   info@thebangladeshtimes.asf.run, with subscribers in BCC exactly
+   as now. (Switched 2026-12-05 from the Gmail API; the old `GMAIL_*`
+   variables are no longer used by the briefing.)
 4. Client transport: point `client/src/api.ts` at `/api/actions`
    (the rewrite already maps `/actions` there) and rebuild the bundle
    with Vite/esbuild in place of the Muse bundler, then commit the
@@ -202,7 +202,7 @@ no reader-facing feature is simulated in the meantime. (Step 7 is
 done now: `/api/actions` serves the real actions against Turso.
 Translations degrade gracefully without `OPENAI_API_KEY` — stories
 serve in their original language — and the Vercel-side briefing
-needs `GMAIL_*` before it can send; until then the Muse-side
+needs `RESEND_API_KEY` before it can send; until then the Muse-side
 briefing keeps sending.)
 
 ## 8. Deploy checklist

@@ -8,7 +8,7 @@
 //   ctx.inference         → an OpenAI-compatible chat API
 //                           (OPENAI_API_KEY / OPENAI_BASE_URL /
 //                           OPENAI_MODEL)
-//   sendBriefingEmail     → the Gmail API (GMAIL_* variables)
+//   sendBriefingEmail     → Resend (RESEND_API_KEY)
 //
 // Nothing here fakes a seam that is not configured:
 //   - no database  → getDb() throws its clear "No database
@@ -16,15 +16,12 @@
 //   - no API key   → inference throws TranslationUnavailableError,
 //     which callers already handle (stories serve in their original
 //     language; the refresh still succeeds);
-//   - no Gmail credentials → the briefing returns a clear
+//   - no Resend key → the briefing returns a clear
 //     not-configured result, and the action releases its claim so a
 //     later call can try again.
 //
-// The Gmail send uses plain HTTPS (fetch) against Google's token and
-// Gmail endpoints — deliberately NOT the `googleapis` package: that
-// package bundles every Google API into the serverless function
-// (~36 MB) and crashes the function at load time with a dynamic
-// require of child_process. No secret value is ever logged or returned.
+// The Resend send uses plain HTTPS (fetch) against Resend's email
+// endpoint. No secret value is ever logged or returned.
 
 import { z } from "zod";
 import { getDb } from "../deploy/db.js";
@@ -91,115 +88,57 @@ async function completeWithOpenAI<T>(
   }
 }
 
-/* ------------------------------- Gmail send ------------------------------- */
+/* ------------------------------- Resend send ------------------------------ */
 
-/** RFC 2047 encoded-word for a subject containing non-ASCII text
- *  (the briefing subject carries an em dash). Plain ASCII passes
- *  through untouched. */
-function encodeSubject(subject: string): string {
-  if (/^[\x20-\x7E]*$/.test(subject)) return subject;
-  return `=?UTF-8?B?${Buffer.from(subject, "utf8").toString("base64")}?=`;
-}
-
-async function sendBriefingEmailViaGmail(
+/** The Morning Briefing goes out from the paper's own address via
+ *  Resend (domain thebangladeshtimes.asf.run is verified there).
+ *  The API key lives in the RESEND_API_KEY env var — never in code.
+ *  Resend's `html` + `text` fields send a multipart/alternative mail:
+ *  HTML clients show the logo-headed version, plain-text clients get
+ *  the text body. The mail is addressed to the sender itself with
+ *  every subscriber in BCC so the list stays private. */
+async function sendBriefingEmailViaResend(
   args: SendBriefingEmailArgs,
 ): Promise<SendBriefingEmailResult> {
-  const clientId = process.env.GMAIL_CLIENT_ID;
-  const clientSecret = process.env.GMAIL_CLIENT_SECRET;
-  const refreshToken = process.env.GMAIL_REFRESH_TOKEN;
-  const sender = process.env.GMAIL_SENDER;
-  if (!clientId || !clientSecret || !refreshToken || !sender) {
+  const apiKey = process.env.RESEND_API_KEY;
+  if (!apiKey) {
     return {
       ok: false,
       sentCount: 0,
       error:
-        "Gmail API is not configured for this deployment — set " +
-        "GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, GMAIL_REFRESH_TOKEN and " +
-        "GMAIL_SENDER (see DEPLOY-VERCEL.md §3).",
+        "Resend is not configured for this deployment — set " +
+        "RESEND_API_KEY (see DEPLOY-VERCEL.md §3).",
     };
   }
-  // Exchange the stored refresh token for a short-lived access token.
-  const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+  const sender = "The Bangladesh Times <info@thebangladeshtimes.asf.run>";
+  const sendRes = await fetch("https://api.resend.com/emails", {
     method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      grant_type: "refresh_token",
-      client_id: clientId,
-      client_secret: clientSecret,
-      refresh_token: refreshToken,
-    }),
-    signal: AbortSignal.timeout(20_000),
-  });
-  if (!tokenRes.ok) {
-    return {
-      ok: false,
-      sentCount: 0,
-      error: `Gmail token refresh failed: HTTP ${tokenRes.status}`,
-    };
-  }
-  const tokenData = (await tokenRes.json()) as { access_token?: unknown };
-  if (typeof tokenData.access_token !== "string" || !tokenData.access_token) {
-    return {
-      ok: false,
-      sentCount: 0,
-      error: "Gmail token refresh returned no access token.",
-    };
-  }
-  // Multipart/alternative when an HTML twin is supplied: HTML
-  // clients show the logo-headed version, plain-text clients get
-  // the text body. Without it, the original single-part text mail.
-  const boundary = `tbt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-  const textPart = Buffer.from(args.body, "utf8").toString("base64");
-  const mime = args.htmlBody
-    ? [
-        `From: ${sender}`,
-        `To: ${sender}`,
-        `Bcc: ${args.recipients.join(", ")}`,
-        `Subject: ${encodeSubject(args.subject)}`,
-        "MIME-Version: 1.0",
-        `Content-Type: multipart/alternative; boundary="${boundary}"`,
-        "",
-        `--${boundary}`,
-        `Content-Type: text/plain; charset="utf-8"`,
-        "Content-Transfer-Encoding: base64",
-        "",
-        textPart,
-        `--${boundary}`,
-        `Content-Type: text/html; charset="utf-8"`,
-        "Content-Transfer-Encoding: base64",
-        "",
-        Buffer.from(args.htmlBody, "utf8").toString("base64"),
-        `--${boundary}--`,
-        "",
-      ].join("\r\n")
-    : [
-        `From: ${sender}`,
-        `To: ${sender}`,
-        `Bcc: ${args.recipients.join(", ")}`,
-        `Subject: ${encodeSubject(args.subject)}`,
-        `Content-Type: text/plain; charset="utf-8"`,
-        "Content-Transfer-Encoding: base64",
-        "",
-        textPart,
-      ].join("\r\n");
-  const raw = Buffer.from(mime, "utf8").toString("base64url");
-  const sendRes = await fetch(
-    "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
-    {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${tokenData.access_token}`,
-      },
-      body: JSON.stringify({ raw }),
-      signal: AbortSignal.timeout(30_000),
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${apiKey}`,
     },
-  );
+    body: JSON.stringify({
+      from: sender,
+      to: ["info@thebangladeshtimes.asf.run"],
+      bcc: args.recipients,
+      subject: args.subject,
+      text: args.body,
+      ...(args.htmlBody ? { html: args.htmlBody } : {}),
+    }),
+    signal: AbortSignal.timeout(30_000),
+  });
   if (!sendRes.ok) {
+    let detail = "";
+    try {
+      const data = (await sendRes.json()) as { message?: unknown };
+      if (typeof data.message === "string") detail = `: ${data.message}`;
+    } catch {
+      // Fall through with the bare status.
+    }
     return {
       ok: false,
       sentCount: 0,
-      error: `Gmail send failed: HTTP ${sendRes.status}`,
+      error: `Resend send failed: HTTP ${sendRes.status}${detail}`,
     };
   }
   return { ok: true, sentCount: args.recipients.length, error: null };
@@ -216,7 +155,7 @@ export function createVercelCtx(): PortalCtx {
     },
     executePrivileged: async (contract, args) => {
       if (contract === "sendBriefingEmail") {
-        return sendBriefingEmailViaGmail(args);
+        return sendBriefingEmailViaResend(args);
       }
       throw new Error(`Unknown privileged contract: ${contract}`);
     },

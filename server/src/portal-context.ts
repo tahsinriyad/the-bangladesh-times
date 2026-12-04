@@ -13,12 +13,12 @@
 //                   adapts the runtime Ctx (see that file).
 //   Vercel        → api/_ctx.ts builds the context from deploy/db.ts
 //                   (Turso/libSQL), an OpenAI-compatible API for
-//                   translations, and the Gmail API for the briefing.
+//                   translations, and Resend for the briefing.
 //
 // The business logic in actions.ts never sees which runtime it is on:
 // it only calls the four methods below. Nothing here fakes data —
 // when a seam is not configured (no database, no translation key,
-// no Gmail credentials) the Vercel context throws or returns a clear
+// no Resend key) the Vercel context throws or returns a clear
 // error, and the dispatcher turns it into an honest HTTP error.
 
 import { z } from "zod";
