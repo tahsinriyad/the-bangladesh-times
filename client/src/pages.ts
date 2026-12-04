@@ -76,7 +76,7 @@ const en: Record<PageKey, PageDoc> = {
       {
         heading: "What we do not do",
         paragraphs: [
-          "We do not sell, rent or trade reader information. In-page advertisements on this portal are served by Monetag (nap5k.com, zone 12422549): a small ad tag loads after the page has finished loading and may show in-page ads in the spaces set aside for advertising. Monetag may set advertising cookies under its own policy. Push notifications are separate, and only if you choose them — they are delivered through Monetag, as described in the Push notifications section below. Story photographs are served from the publishers' own content networks; those networks receive the same request any image on the web receives.",
+          "We do not sell, rent or trade reader information. In-page advertisements on this portal are served by Monetag (nap5k.com, zone 12422549): a small ad tag loads directly in the page head on every page and may show in-page ads in the spaces set aside for advertising. Monetag may set advertising cookies under its own policy. Push notifications are separate, and only if you choose them — they are delivered through Monetag, as described in the Push notifications section below. Story photographs are served from the publishers' own content networks; those networks receive the same request any image on the web receives.",
           "We do not build profiles of readers, and we do not combine information across services.",
         ],
       },

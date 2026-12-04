@@ -807,8 +807,8 @@ function AdSlot({
   className?: string;
 }) {
   const { t } = useUi();
-  // Once the Monetag In-Page Push tag (loaded after page load from
-  // index.html) has actually loaded, its own in-page ads fill the
+  // Once the Monetag In-Page Push tag (loaded directly in <head> in
+  // index.html, so it is on every page) has actually loaded, its own
   // page — so the empty dashed "Your ad here" boxes close up instead
   // of sitting empty on every page. If the tag never loads (blocked /
   // offline), the placeholders stay exactly as before.
