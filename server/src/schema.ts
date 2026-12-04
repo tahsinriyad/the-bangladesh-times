@@ -46,6 +46,15 @@ export const articles = sqliteTable("articles", {
   fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
+  // When our stored copy of the story was last changed (title,
+  // description, author, image or topic corrected by the publisher
+  // on a later refresh). This is the story's real dateModified for
+  // NewsArticle JSON-LD — never copied from publishedAt. Backfilled
+  // from fetched_at by migration 0021 for rows stored before this
+  // column existed.
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
 });
 
 export const bookmarks = sqliteTable("bookmarks", {
