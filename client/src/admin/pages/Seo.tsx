@@ -21,9 +21,26 @@ export interface SitemapStatus {
   urlCount?: number;
   ok?: boolean;
   error?: string | null;
+  publishedOriginals?: number;
+  originalsIncluded?: boolean;
+}
+
+interface SiteSeo {
+  seoTitle?: string | null;
+  seoDescription?: string | null;
+  ogImage?: string | null;
 }
 
 interface SeoApi {
+  adminGetSiteSeo: (args: {
+    token: string;
+  }) => Promise<SiteSeo>;
+  adminSaveSiteSeo: (args: {
+    token: string;
+    seoTitle?: string;
+    seoDescription?: string;
+    ogImage?: string;
+  }) => Promise<{ ok?: boolean }>;
   adminGetSeo: (args: {
     token: string;
     articleId?: number;
@@ -70,17 +87,23 @@ export default function Seo() {
   const [slug, setSlug] = useState("");
   const [seoTitle, setSeoTitle] = useState("");
   const [seoDescription, setSeoDescription] = useState("");
+  const [siteSeo, setSiteSeo] = useState<SiteSeo | null>(null);
+  const [siteTitle, setSiteTitle] = useState("");
+  const [siteDescription, setSiteDescription] = useState("");
+  const [siteOgImage, setSiteOgImage] = useState("");
+  const [savingSite, setSavingSite] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [seoRes, siteRes, listRes] = await Promise.all([
+      const [seoRes, siteRes, listRes, siteSeoRes] = await Promise.all([
         admin.adminGetSeo({ token: getToken() }).catch(() => null),
         admin.adminSitemapStatus({ token: getToken() }).catch(() => null),
         admin
           .adminListArticles({ token: getToken(), kind: "original" })
           .catch(() => ({ articles: [] })),
+        admin.adminGetSiteSeo({ token: getToken() }).catch(() => null),
       ]);
       const fromSeo = seoRes?.rows ?? (seoRes?.seo ? [seoRes.seo] : []);
       if (fromSeo.length > 0) {
@@ -97,6 +120,12 @@ export default function Seo() {
         );
       }
       setSitemap(siteRes);
+      if (siteSeoRes) {
+        setSiteSeo(siteSeoRes);
+        setSiteTitle(siteSeoRes.seoTitle ?? "");
+        setSiteDescription(siteSeoRes.seoDescription ?? "");
+        setSiteOgImage(siteSeoRes.ogImage ?? "");
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load SEO data.");
     } finally {
@@ -136,6 +165,28 @@ export default function Seo() {
     }
   }
 
+  async function saveSiteSeo(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setSavingSite(true);
+    try {
+      await admin.adminSaveSiteSeo({
+        token: getToken(),
+        seoTitle: siteTitle.trim() || undefined,
+        seoDescription: siteDescription.trim() || undefined,
+        ogImage: siteOgImage.trim() || undefined,
+      });
+      setNotice("Site SEO defaults saved.");
+      await load();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not save site SEO.",
+      );
+    } finally {
+      setSavingSite(false);
+    }
+  }
+
   const filtered = rows.filter((r) =>
     search.trim() === ""
       ? true
@@ -164,6 +215,64 @@ export default function Seo() {
           {notice}
         </p>
       )}
+
+      {/* Site-wide SEO defaults */}
+      <form
+        onSubmit={(e) => void saveSiteSeo(e)}
+        className="rounded border border-[#d8d5cc] bg-white p-4 dark:border-[#38352f] dark:bg-[#1a1a1a]"
+      >
+        <h2 className="text-sm font-bold">Site SEO (front page defaults)</h2>
+        <p className="mt-1 text-xs text-[#6b675e] dark:text-[#a09a8e]">
+          The meta title, description and Open Graph image used for the
+          front page. Leave a field empty to use the built-in default.
+          These are also served publicly for the reader site.
+        </p>
+        <div className="mt-3 space-y-2">
+          <label className={labelCls}>
+            Meta title ({siteTitle.length}/120)
+            <input
+              value={siteTitle}
+              onChange={(e) => setSiteTitle(e.target.value)}
+              maxLength={120}
+              className={`${inputCls} mt-1`}
+              placeholder="The Bangladesh Times"
+            />
+          </label>
+          <label className={labelCls}>
+            Meta description ({siteDescription.length}/320)
+            <textarea
+              value={siteDescription}
+              onChange={(e) => setSiteDescription(e.target.value)}
+              rows={2}
+              maxLength={320}
+              className={`${inputCls} mt-1`}
+              placeholder="Breaking news from Bangladesh and the world…"
+            />
+          </label>
+          <label className={labelCls}>
+            Open Graph image URL
+            <input
+              value={siteOgImage}
+              onChange={(e) => setSiteOgImage(e.target.value)}
+              className={`${inputCls} mt-1 font-mono`}
+              placeholder="https://thebangladeshtimes.asf.run/og-image.png"
+            />
+          </label>
+        </div>
+        <button
+          type="submit"
+          disabled={savingSite}
+          className="mt-3 rounded bg-[#095220] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+        >
+          {savingSite ? "Saving…" : "Save site SEO"}
+        </button>
+        {siteSeo && !siteSeo.seoTitle && !siteSeo.seoDescription && (
+          <p className="mt-2 text-xs text-[#6b675e] dark:text-[#a09a8e]">
+            No custom defaults saved yet — the built-in front-page
+            title and description apply.
+          </p>
+        )}
+      </form>
 
       {/* Sitemap status */}
       <div className="rounded border border-[#d8d5cc] bg-white p-4 dark:border-[#38352f] dark:bg-[#1a1a1a]">
@@ -200,6 +309,17 @@ export default function Seo() {
                 {sitemap.lastGeneratedAt
                   ? new Date(sitemap.lastGeneratedAt).toLocaleString()
                   : "—"}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs font-semibold text-[#6b675e] dark:text-[#a09a8e]">
+                Original articles in sitemap
+              </dt>
+              <dd className="font-semibold">
+                {sitemap.publishedOriginals ?? "—"}
+                {sitemap.originalsIncluded
+                  ? " (included)"
+                  : " (not included)"}
               </dd>
             </div>
           </dl>

@@ -32,9 +32,18 @@ interface AdminApi {
   }): Promise<{ notification?: PushNotification; ok?: boolean }>;
   adminSendPush(args: { token: string; id: number }): Promise<{
     sent: boolean;
-    status?: PushStatus;
+    status?: PushStatus | "failed";
+    sentCount?: number;
+    failedCount?: number;
+    totalCount?: number;
+    reason?: string;
     /** Exact env vars still needed when VAPID is not configured. */
     missingEnvVars?: string[];
+  }>;
+  adminGetPushStatus(args: { token: string }): Promise<{
+    vapidConfigured: boolean;
+    missingEnvVars: string[];
+    subscriberCount: number;
   }>;
 }
 
@@ -84,6 +93,8 @@ export default function PushPage({ token: tokenProp }: { token?: string }) {
   const [warning, setWarning] = useState<string | null>(null);
   const [missingVars, setMissingVars] = useState<string[] | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [subscriberCount, setSubscriberCount] = useState<number | null>(null);
+  const [vapidConfigured, setVapidConfigured] = useState<boolean | null>(null);
 
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
@@ -93,8 +104,16 @@ export default function PushPage({ token: tokenProp }: { token?: string }) {
     setLoading(true);
     setError(null);
     try {
-      const res = await adminApi.adminListPush({ token });
-      setItems(res.notifications ?? []);
+      const [listRes, statusRes] = await Promise.all([
+        adminApi.adminListPush({ token }),
+        adminApi.adminGetPushStatus({ token }),
+      ]);
+      setItems(listRes.notifications ?? []);
+      setSubscriberCount(statusRes.subscriberCount);
+      setVapidConfigured(statusRes.vapidConfigured);
+      setMissingVars(
+        statusRes.vapidConfigured ? null : statusRes.missingEnvVars,
+      );
     } catch (e) {
       setError(
         e instanceof Error ? e.message : "Failed to load notifications.",
@@ -143,12 +162,18 @@ export default function PushPage({ token: tokenProp }: { token?: string }) {
     try {
       const res = await adminApi.adminSendPush({ token, id: n.id });
       if (res.sent) {
-        setNotice(`“${n.title}” sent to subscribers.`);
+        setNotice(
+          `“${n.title}” sent to ${res.sentCount ?? 0} of ${res.totalCount ?? 0} subscriber(s)` +
+            (res.failedCount ? ` — ${res.failedCount} delivery(ies) failed.` : "."),
+        );
+      } else if (res.status === "failed") {
+        setError(res.reason ?? "Push delivery failed — nothing was sent.");
       } else {
-        // VAPID not configured: stored as not_configured, never faked.
+        // VAPID not configured (or no subscribers): stored as not_configured, never faked.
         setMissingVars(res.missingEnvVars ?? VAPID_VARS);
         setWarning(
-          "Push is NOT configured — this notification was stored as “not configured” and was NOT sent. " +
+          (res.reason ??
+            "Push is NOT configured — this notification was stored as “not configured” and was NOT sent. ") +
             "Set these environment variables on the server to enable sending:",
         );
       }
@@ -170,6 +195,17 @@ export default function PushPage({ token: tokenProp }: { token?: string }) {
         VAPID keys on the server; until they are set, notifications are
         stored only and never faked as sent.
       </p>
+      {subscriberCount !== null && (
+        <p className="text-sm font-semibold text-[var(--text)]">
+          Subscribed readers: {subscriberCount}
+          {" · "}
+          {vapidConfigured === null
+            ? "Checking VAPID…"
+            : vapidConfigured
+              ? "VAPID configured ✓"
+              : "VAPID not configured — pushes are stored, not sent"}
+        </p>
+      )}
 
       {error && (
         <div className="rounded-xl border border-[#dd080c] bg-[#fdecec] px-4 py-3 text-sm font-semibold text-[#dd080c] dark:bg-[#2e1416]">

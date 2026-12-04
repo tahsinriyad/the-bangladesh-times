@@ -56,6 +56,47 @@ type AdminUserRow = typeof schema.adminUsers.$inferSelect;
 
 /* --------------------------------- helpers -------------------------------- */
 
+// Forgot-password attempts are throttled separately from login
+// failures: a reset request tests no credential, so counting it
+// towards the login lockout would let anyone lock the real admin
+// out of login by spamming forgot-password with their email.
+// The throttle below counts only these rows (reason
+// "forgot_password", success 0) in the last 15 minutes.
+const FORGOT_WINDOW_MS = 15 * 60 * 1000;
+const MAX_FORGOT_PER_EMAIL = 5;
+const MAX_FORGOT_PER_IP = 10;
+
+async function countRecentForgotAttempts(
+  ctx: PortalCtx,
+  ip: string,
+  email: string,
+): Promise<{ byIp: number; byEmail: number }> {
+  const db = ctx.db();
+  const since = new Date(Date.now() - FORGOT_WINDOW_MS);
+  const base = and(
+    sql`${schema.adminLoginHistory.success} = 0`,
+    sql`${schema.adminLoginHistory.reason} = 'forgot_password'`,
+    sql`${schema.adminLoginHistory.createdAt} >= ${since.getTime()}`,
+  );
+  const countRows = async (extra: ReturnType<typeof sql>) => {
+    const rows = await db
+      .select({ n: sql<number>`count(*)` })
+      .from(schema.adminLoginHistory)
+      .where(and(base, extra));
+    return rows[0]?.n ?? 0;
+  };
+  const byIp = ip
+    ? await countRows(sql`${schema.adminLoginHistory.ip} = ${ip}`)
+    : 0;
+  const byEmail = await countRows(
+    sql`${schema.adminLoginHistory.email} = ${email}`,
+  );
+  return { byIp, byEmail };
+}
+
+const sleep = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 async function findUserByEmail(
   ctx: PortalCtx,
   email: string,
@@ -341,7 +382,9 @@ export const authAdminActions: Record<string, PortalActionDef> = {
       }
       if (user.suspended === 1) {
         await logLoginAttempt(ctx, user.id, email, false, "account_suspended", ip, device);
-        return fail("account_suspended");
+        // Generic error on purpose: "account_suspended" would tell
+        // anyone probing that this email belongs to an admin.
+        return fail("invalid_credentials");
       }
       if (!verifyPassword(args.password, user.passwordHash)) {
         await logLoginAttempt(ctx, user.id, email, false, "wrong_password", ip, device);
@@ -417,7 +460,10 @@ export const authAdminActions: Record<string, PortalActionDef> = {
       }
       if (user.suspended === 1) {
         await logLoginAttempt(ctx, user.id, email, false, "account_suspended", ip, device);
-        return fail("account_suspended");
+        // Generic error on purpose: "account_suspended" would tell
+        // anyone who already knows the password that the account
+        // exists and is suspended.
+        return fail("invalid_credentials");
       }
       if (user.totpEnabled !== 1 || !user.totpSecret) {
         return fail("totp_not_enabled");
@@ -615,19 +661,48 @@ export const authAdminActions: Record<string, PortalActionDef> = {
 
   adminForgotPassword: definePortalAction({
     description:
-      "Starts a password reset: creates a 6-digit code (hashed, 15-minute expiry, one use) and emails it via Resend through the sendBriefingEmail privileged contract. When Resend is not configured the response carries error \"not_configured\" and no code is kept. An unknown email returns ok with sent false, so the action never reveals whether an address has an account.",
-    request: z.object({ email: z.string().email() }),
+      "Starts a password reset for an existing, active admin only. The response is ALWAYS the same generic { ok: true, error: null } — whether the email belongs to an admin or not, whether the account is suspended, and whether the email actually went out — so the action can never reveal whether an address has an account. Unknown or suspended emails get no code, no email, and no row; a real send failure for a real admin is logged internally instead of being returned (the panel's Resend status page is where the admin sees the sender is not configured). A bot/robot challenge must be passed first, and requests are throttled per IP and per email (5 per email / 10 per IP in 15 minutes) and logged to admin_login_history.",
+    request: z.object({
+      email: z.string().email(),
+      ip: z.string().max(100).optional(),
+      ...botCheckRequest,
+    }),
     response: z.object({
       ok: z.boolean(),
-      sent: z.boolean(),
       error: z.string().nullable(),
     }),
     privileged: ["sendBriefingEmail"],
     async handler(ctx, args) {
       const email = args.email.toLowerCase().trim();
+      const ip = requestIp(ctx, args.ip);
+      const device = ctx.userAgent ?? "";
+      // Bot check + IP lockout before anything else. The gate's
+      // errors are the same for every email, so they leak nothing.
+      const gate = await enforceBotCheck(ctx, args, email, ip, device);
+      if (!gate.ok) {
+        return { ok: false, error: gate.error };
+      }
+      // Per-email / per-IP throttle for reset requests.
+      const attempts = await countRecentForgotAttempts(ctx, ip, email);
+      if (
+        attempts.byEmail >= MAX_FORGOT_PER_EMAIL ||
+        attempts.byIp >= MAX_FORGOT_PER_IP
+      ) {
+        await logLoginAttempt(ctx, null, email, false, "rate_limited", ip, device);
+        return { ok: false, error: "too_many_attempts" };
+      }
       const user = await findUserByEmail(ctx, email);
-      if (!user) {
-        return { ok: true, sent: false, error: null };
+      // One uniform log row for every request (admin-only history):
+      // it records that a reset was requested, never the outcome.
+      await logLoginAttempt(ctx, user?.id ?? null, email, false, "forgot_password", ip, device);
+      if (!user || user.suspended === 1) {
+        // No account, or a suspended one: no code, no row, no
+        // email — ever. Burn roughly the same work as the real
+        // path (a dummy hash + a short pause) so the timing does
+        // not give away whether the address exists either.
+        hashResetCode(generateResetCode());
+        await sleep(500);
+        return { ok: true, error: null };
       }
       const db = ctx.db();
       const code = generateResetCode();
@@ -673,33 +748,43 @@ export const authAdminActions: Record<string, PortalActionDef> = {
             .delete(schema.passwordResets)
             .where(eq(schema.passwordResets.id, resetRow.id));
         }
-        const message = result.error ?? "Email send failed";
-        return {
-          ok: false,
-          sent: false,
-          error: /not configured/i.test(message)
-            ? "not_configured"
-            : "send_failed",
-        };
+        // Logged internally only — the caller still gets the same
+        // generic response, so a missing Resend key (or any send
+        // failure) cannot be used to probe which emails are admins.
+        await logLoginAttempt(ctx, user.id, email, false, "forgot_password_send_failed", ip, device);
       }
-      return { ok: true, sent: true, error: null };
+      return { ok: true, error: null };
     },
   }),
 
   adminResetPassword: definePortalAction({
     description:
-      "Completes a password reset with the 6-digit code emailed by adminForgotPassword. The code must match the latest unused, unexpired code for the account; on success the password is set, the code is marked used, and every session for the account is revoked.",
+      "Completes a password reset with the 6-digit code emailed by adminForgotPassword. The code must match the latest unused, unexpired code for the account; on success the password is set, the code is marked used, and every session for the account is revoked. Every failure — unknown email, no code, wrong code, expired code — returns the same single error \"invalid_code\", so the action never reveals whether an address has an account or a code exists for it. A fresh bot/robot challenge must be passed first, and failed attempts are logged and count towards the IP lockout.",
     request: z.object({
       email: z.string().email(),
       code: z.string().regex(/^\d{6}$/),
       newPassword: z.string().min(8).max(128),
+      ip: z.string().max(100).optional(),
+      ...botCheckRequest,
     }),
     response: z.object({ ok: z.boolean(), error: z.string().nullable() }),
     async handler(ctx, args) {
       const email = args.email.toLowerCase().trim();
+      const ip = requestIp(ctx, args.ip);
+      const device = ctx.userAgent ?? "";
+      const gate = await enforceBotCheck(ctx, args, email, ip, device);
+      if (!gate.ok) {
+        return { ok: false, error: gate.error };
+      }
       const user = await findUserByEmail(ctx, email);
-      if (!user) {
+      // One generic error for every failure below — unknown email,
+      // no live code, and a wrong code are indistinguishable.
+      const fail = async () => {
+        await logLoginAttempt(ctx, user?.id ?? null, email, false, "password_reset_failed", ip, device);
         return { ok: false, error: "invalid_code" };
+      };
+      if (!user) {
+        return fail();
       }
       const db = ctx.db();
       const rows = await db
@@ -716,10 +801,10 @@ export const authAdminActions: Record<string, PortalActionDef> = {
         .limit(1);
       const resetRow = rows[0];
       if (!resetRow) {
-        return { ok: false, error: "invalid_or_expired_code" };
+        return fail();
       }
       if (resetRow.codeHash !== hashResetCode(args.code)) {
-        return { ok: false, error: "invalid_code" };
+        return fail();
       }
       await db
         .update(schema.passwordResets)

@@ -13,9 +13,10 @@
 //   name + maintenance mode.
 // - every mutating action writes one row to `admin_audit_logs`.
 // - nothing is ever faked: an unconfigured Resend / VAPID setup is
-//   reported as not_configured, never as a successful send; ad
-//   counters are internal bookkeeping only and no ad tag is ever
-//   injected on the public site.
+//   reported as not_configured, never as a successful send; house ads
+//   saved in the panel render live on the public site in their slot
+//   (listActiveAds), and their impression/click counters are updated
+//   by real renders and clicks there.
 //
 // NOTE — admin-auth.ts contract: `requireAdmin` returns
 // `{ user: AdminUserPublic, sessionId }` (see server/src/admin-auth.ts),
@@ -39,6 +40,8 @@ import {
   type PortalCtx,
 } from "./portal-context.js";
 import { auditLog, getAllSettings, getSiteMode, hashPassword, parseSiteMode, publicAdminUser, requireAdmin, setSetting, setSiteMode, type SiteMode } from "./admin-auth.js";
+import { parseHomepageSections } from "./admin-actions-content.js";
+import { sendWebPush, type PushSubscription } from "./webpush.js";
 import * as schema from "./schema.js";
 
 /* --------------------------------- helpers -------------------------------- */
@@ -145,6 +148,11 @@ const siteSettingsResponse = z.object({
   maintenanceMode: z.boolean(),
   maintenanceMessage: z.string().nullable(),
   siteMode: z.enum(["normal", "maintenance", "under_attack", "freeze"]),
+  // Site-wide SEO defaults (adminSaveSiteSeo in the content module);
+  // empty means the built-in front-page title/description apply.
+  seoTitle: z.string(),
+  seoDescription: z.string(),
+  seoOgImage: z.string(),
   // The same values under their stored flat keys, for readers that
   // use the key names (e.g. Maintenance readMaintenanceMode).
   site_name: z.string(),
@@ -161,6 +169,9 @@ const siteSettingsResponse = z.object({
   maintenance_mode: z.string(),
   maintenance_message: z.string(),
   site_mode: z.string(),
+  seo_default_title: z.string(),
+  seo_default_description: z.string(),
+  seo_og_image: z.string(),
 });
 
 type SiteSettingsOut = z.infer<typeof siteSettingsResponse>;
@@ -187,6 +198,9 @@ function structuredSettings(flat: Record<string, string>): SiteSettingsOut {
       flat["site_mode"] ??
         (flat["maintenance_mode"] === "1" ? "maintenance" : null),
     ),
+    seoTitle: pick("seo_default_title"),
+    seoDescription: pick("seo_default_description"),
+    seoOgImage: pick("seo_og_image"),
     site_name: pick("site_name"),
     logo_url: pick("logo_url"),
     favicon_url: pick("favicon_url"),
@@ -201,6 +215,9 @@ function structuredSettings(flat: Record<string, string>): SiteSettingsOut {
     maintenance_mode: pick("maintenance_mode"),
     maintenance_message: pick("maintenance_message"),
     site_mode: pick("site_mode"),
+    seo_default_title: pick("seo_default_title"),
+    seo_default_description: pick("seo_default_description"),
+    seo_og_image: pick("seo_og_image"),
   };
 }
 
@@ -1497,7 +1514,7 @@ export const opsAdminActions = {
 
   adminListAds: definePortalAction({
     description:
-      "Lists the house ads managed from the panel, with their internal impression/click counters. The ad code is stored only — no ad tag is ever injected on the public site.",
+      "Lists the house ads managed from the panel, with their internal impression/click counters. Enabled ads inside their schedule render live on the public site in their slot (listActiveAds) — this is the owner's own house ads only, no third-party network.",
     request: z.object({ ...tokenField }),
     response: z.object({
       ads: z.array(
@@ -1533,7 +1550,7 @@ export const opsAdminActions = {
 
   adminSaveAd: definePortalAction({
     description:
-      "Creates or updates a house ad (stored only; its code is never injected on the public site). The Ads page sends placement (the slot key), imageUrl, targetUrl, startsAt/endsAt and enabled; slot/code/active are the same fields under the storage names. Updating is partial — only the fields given change, so the enable/disable toggle (which sends no image or schedule) never wipes them.",
+      "Creates or updates a house ad. Saved + enabled ads inside their schedule render live on the public site in their slot (listActiveAds); disabling or deleting one removes it there. The Ads page sends placement (the slot key), imageUrl, targetUrl, startsAt/endsAt and enabled; slot/code/active are the same fields under the storage names. Updating is partial — only the fields given change, so the enable/disable toggle (which sends no image or schedule) never wipes them.",
     request: z.object({
       ...tokenField,
       id: z.number().int().positive().optional(),
@@ -1667,7 +1684,7 @@ export const opsAdminActions = {
 
   adminAdStats: definePortalAction({
     description:
-      "Internal ad counters only (impressions/clicks per ad and totals). These counters are bookkeeping kept in the panel; no ad tag is ever injected on the public site, so nothing on the public site increments them.",
+      "Ad counters (impressions/clicks per ad and totals). Impressions count real renders on the public site and clicks count real reader clicks there (recordAdImpression / recordAdClick).",
     request: z.object({
       ...tokenField,
       id: z.number().int().positive().optional(),
@@ -1860,18 +1877,20 @@ export const opsAdminActions = {
 
   adminSendPush: definePortalAction({
     description:
-      "Sends a stored push notification. When the VAPID keys are absent the notification is stored as not_configured and the response names the exact env vars still needed — the send is never faked. Note: no push-subscription storage exists in the schema yet, so even with the keys present there are no endpoints to deliver to; that case is also reported as not_configured, honestly.",
+      "Sends a stored push notification to every registered push subscription (push_subscriptions) using the VAPID keys. When the VAPID keys are absent the notification is stored as not_configured and the response names the exact env vars still needed; when no subscriptions exist it is also reported as not_configured, honestly. A send is only reported as sent when at least one push service accepted it — sentCount / failedCount are the real delivery counts, and expired (404/410) subscriptions are deleted.",
     request: z.object({
       ...tokenField,
       id: z.number().int().positive(),
     }),
     response: z.object({
       id: z.number(),
-      status: z.enum(["sent", "not_configured"]),
+      status: z.enum(["sent", "not_configured", "failed"]),
       sentCount: z.number(),
+      failedCount: z.number(),
+      totalCount: z.number(),
       missingEnvVars: z.array(z.string()),
       reason: z.string(),
-      // The Push page reads `sent` (false while nothing can deliver).
+      // The Push page reads `sent` (true only when >= 1 delivery landed).
       sent: z.boolean(),
     }),
     async handler(ctx, args) {
@@ -1887,28 +1906,146 @@ export const opsAdminActions = {
       const missingEnvVars: string[] = [];
       if (!envPresent("VAPID_PUBLIC_KEY")) missingEnvVars.push("VAPID_PUBLIC_KEY");
       if (!envPresent("VAPID_PRIVATE_KEY")) missingEnvVars.push("VAPID_PRIVATE_KEY");
-      // No push-subscription table exists, so delivery is impossible
-      // even when the keys are present — never report a send that did
-      // not happen.
-      const reason =
-        missingEnvVars.length > 0
-          ? `Push is not configured: set ${missingEnvVars.join(" and ")} (see DEPLOY-VERCEL.md §3). The notification was stored as not_configured.`
-          : "No push subscriptions are registered yet — there are no endpoints to deliver to. The notification was stored as not_configured.";
+      const failNotConfigured = async (
+        reason: string,
+        status: "not_configured",
+      ) => {
+        await db
+          .update(schema.pushNotifications)
+          .set({ status })
+          .where(eq(schema.pushNotifications.id, args.id));
+        await writeAudit(ctx, actor.id, "admin_send_push", "push_notification", args.id, {
+          status,
+          missingEnvVars,
+        });
+        return {
+          id: args.id,
+          status,
+          sentCount: 0,
+          failedCount: 0,
+          totalCount: 0,
+          missingEnvVars,
+          reason,
+          sent: false,
+        };
+      };
+      if (missingEnvVars.length > 0) {
+        return failNotConfigured(
+          `Push is not configured: set ${missingEnvVars.join(" and ")} (see DEPLOY-VERCEL.md §3). The notification was stored as not_configured.`,
+          "not_configured",
+        );
+      }
+      const subscriptions = await db.select().from(schema.pushSubscriptions);
+      if (subscriptions.length === 0) {
+        return failNotConfigured(
+          "No push subscriptions are registered yet — there are no endpoints to deliver to. The notification was stored as not_configured.",
+          "not_configured",
+        );
+      }
+      const payload = JSON.stringify({
+        title: row.title,
+        body: row.body,
+        url: row.url ?? undefined,
+      });
+      const keys = {
+        publicKey: process.env.VAPID_PUBLIC_KEY as string,
+        privateKey: process.env.VAPID_PRIVATE_KEY as string,
+      };
+      let sentCount = 0;
+      let failedCount = 0;
+      const failures: string[] = [];
+      const expiredIds: number[] = [];
+      for (const sub of subscriptions) {
+        const result = await sendWebPush(
+          sub as PushSubscription,
+          payload,
+          keys,
+        );
+        if (result.ok) {
+          sentCount += 1;
+        } else {
+          failedCount += 1;
+          if (result.error) failures.push(result.error);
+          if (result.expired) expiredIds.push(sub.id);
+        }
+      }
+      // Expired subscriptions are gone at the push service: drop them
+      // so the next send does not keep trying dead endpoints.
+      for (const id of expiredIds) {
+        await db
+          .delete(schema.pushSubscriptions)
+          .where(eq(schema.pushSubscriptions.id, id));
+      }
+      if (sentCount === 0) {
+        // Nothing was delivered: leave the notification as a draft so
+        // it can be retried, and report the failure honestly.
+        const reason =
+          `Push could not be delivered to any of the ${subscriptions.length} subscriber(s)` +
+          (failures[0] ? `: ${failures[0]}` : ".") +
+          " The notification was kept as a draft — nothing was sent.";
+        await writeAudit(ctx, actor.id, "admin_send_push", "push_notification", args.id, {
+          status: "failed",
+          sentCount,
+          failedCount,
+        });
+        return {
+          id: args.id,
+          status: "failed" as const,
+          sentCount,
+          failedCount,
+          totalCount: subscriptions.length,
+          missingEnvVars,
+          reason,
+          sent: false,
+        };
+      }
       await db
         .update(schema.pushNotifications)
-        .set({ status: "not_configured" })
+        .set({ status: "sent", recipients: sentCount, sentAt: new Date() })
         .where(eq(schema.pushNotifications.id, args.id));
       await writeAudit(ctx, actor.id, "admin_send_push", "push_notification", args.id, {
-        status: "not_configured",
-        missingEnvVars,
+        status: "sent",
+        sentCount,
+        failedCount,
       });
       return {
         id: args.id,
-        status: "not_configured" as const,
-        sentCount: 0,
+        status: "sent" as const,
+        sentCount,
+        failedCount,
+        totalCount: subscriptions.length,
         missingEnvVars,
-        reason,
-        sent: false,
+        reason:
+          failedCount > 0
+            ? `Sent to ${sentCount} of ${subscriptions.length} subscriber(s); ${failedCount} delivery(ies) failed.`
+            : `Sent to ${sentCount} subscriber(s).`,
+        sent: true,
+      };
+    },
+  }),
+
+  adminGetPushStatus: definePortalAction({
+    description:
+      "Reports the real push setup state for the Push page: whether the VAPID keys are present, which are missing, and how many reader subscriptions are registered. Nothing is faked.",
+    request: z.object({ ...tokenField }),
+    response: z.object({
+      vapidConfigured: z.boolean(),
+      missingEnvVars: z.array(z.string()),
+      subscriberCount: z.number(),
+    }),
+    async handler(ctx, args) {
+      await requireAdmin(ctx, args.token, "newsletter.*");
+      const missingEnvVars: string[] = [];
+      if (!envPresent("VAPID_PUBLIC_KEY")) missingEnvVars.push("VAPID_PUBLIC_KEY");
+      if (!envPresent("VAPID_PRIVATE_KEY")) missingEnvVars.push("VAPID_PRIVATE_KEY");
+      const db = ctx.db();
+      const countRows = await db
+        .select({ n: sql<number>`count(*)` })
+        .from(schema.pushSubscriptions);
+      return {
+        vapidConfigured: missingEnvVars.length === 0,
+        missingEnvVars,
+        subscriberCount: countRows[0]?.n ?? 0,
       };
     },
   }),
@@ -2197,6 +2334,9 @@ export const opsAdminActions = {
       tables["push_notifications"] = await db
         .select()
         .from(schema.pushNotifications);
+      tables["push_subscriptions"] = await db
+        .select()
+        .from(schema.pushSubscriptions);
       tables["admin_settings"] = await db.select().from(schema.adminSettings);
       tables["story_assignments"] = await db
         .select()
@@ -2662,13 +2802,35 @@ export const opsAdminActions = {
 
   getSiteSettings: definePortalAction({
     description:
-      "Public settings for the reader site: the site name and the active site mode (normal / maintenance / under_attack / freeze). No token required; nothing else is exposed.",
+      "Public settings for the reader site: the site name, the active site mode (normal / maintenance / under_attack / freeze), the site-wide SEO defaults (empty means the built-in front-page title/description apply), and the admin-set logo, social links and homepage config (featured/breaking story ids, section order, hero count) — so a change saved in Admin → Settings / Homepage actually shows on the public site. No token required; nothing else is exposed.",
     request: z.object({}),
     response: z.object({
       siteName: z.string(),
       maintenanceMode: z.boolean(),
       maintenanceMessage: z.string().nullable(),
       siteMode: z.enum(["normal", "maintenance", "under_attack", "freeze"]),
+      seoTitle: z.string(),
+      seoDescription: z.string(),
+      seoOgImage: z.string(),
+      logoUrl: z.string().nullable(),
+      socialLinks: z.object({
+        facebook: z.string().nullable(),
+        x: z.string().nullable(),
+        youtube: z.string().nullable(),
+        instagram: z.string().nullable(),
+      }),
+      homepage: z.object({
+        featuredArticleId: z.number().nullable(),
+        breakingArticleId: z.number().nullable(),
+        heroCount: z.number(),
+        sections: z.array(
+          z.object({
+            key: z.string(),
+            title: z.string(),
+            enabled: z.boolean(),
+          }),
+        ),
+      }),
     }),
     async handler(ctx) {
       const settings = await getAllSettings(ctx);
@@ -2676,11 +2838,37 @@ export const opsAdminActions = {
         settings["site_mode"] ??
           (settings["maintenance_mode"] === "1" ? "maintenance" : null),
       );
+      const toId = (raw: string | undefined): number | null => {
+        if (!raw) return null;
+        const n = Number(raw);
+        return Number.isInteger(n) && n > 0 ? n : null;
+      };
+      const heroRaw = settings["homepage.hero_count"];
+      const heroCount = heroRaw ? Number(heroRaw) : 5;
       return {
         siteName: settings["site_name"] ?? "The Bangladesh Times",
         maintenanceMode: mode === "maintenance",
         maintenanceMessage: settings["maintenance_message"] ?? null,
         siteMode: mode,
+        seoTitle: settings["seo_default_title"] ?? "",
+        seoDescription: settings["seo_default_description"] ?? "",
+        seoOgImage: settings["seo_og_image"] ?? "",
+        logoUrl: settings["logo_url"] || null,
+        socialLinks: {
+          facebook: settings["social_facebook"] || null,
+          x: settings["social_twitter"] || null,
+          youtube: settings["social_youtube"] || null,
+          instagram: settings["social_instagram"] || null,
+        },
+        homepage: {
+          featuredArticleId: toId(settings["homepage.featured_article_id"]),
+          breakingArticleId: toId(settings["homepage.breaking_article_id"]),
+          heroCount:
+            Number.isFinite(heroCount) && heroCount > 0 ? heroCount : 5,
+          sections: parseHomepageSections(
+            settings["homepage.sections"] ?? null,
+          ),
+        },
       };
     },
   }),
@@ -2714,6 +2902,10 @@ const SETTING_KEYS = [
   "maintenance_mode",
   "maintenance_message",
   "site_mode",
+  "seo_default_title",
+  "seo_default_description",
+  "seo_og_image",
+  "resend_confirmed_at",
 ] as const;
 
 const originalArticleRowSchema = z.object({

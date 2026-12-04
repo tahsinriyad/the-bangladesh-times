@@ -50,9 +50,9 @@ import * as schema from "./schema.js";
 
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 
-// The sitemap (getSitemap in actions.ts) lists these static views plus
-// every cached RSS story; published original articles are NOT in it
-// yet — adminSitemapStatus reports that honestly (see its note).
+// The sitemap (getSitemap in actions.ts, and api/sitemap.ts on Vercel)
+// lists these static views plus every cached RSS story plus every
+// published original article (as ?story=original-<id> URLs).
 const SITEMAP_STATIC_VIEWS = 20;
 const SITE_ORIGIN = "https://thebangladeshtimes.asf.run";
 
@@ -96,8 +96,9 @@ function parseMenuItems(stored: string): { label: string; url: string }[] {
 // Homepage sections are stored as JSON under homepage.sections: an
 // array of { key, title, enabled } objects (the Homepage page's
 // shape). Older string arrays degrade to enabled sections titled by
-// their key.
-function parseHomepageSections(
+// their key. Exported so the public getSiteSettings action (ops
+// module) can read the same config the Homepage page writes.
+export function parseHomepageSections(
   stored: string | null,
 ): { key: string; title: string; enabled: boolean }[] {
   if (!stored) return [];
@@ -1319,9 +1320,98 @@ export const contentAdminActions: Record<string, PortalActionDef> = {
     },
   }),
 
+  adminGetSiteSeo: definePortalAction({
+    description:
+      "Reads the site-wide SEO defaults (front-page meta title, meta description and Open Graph image) stored in admin settings. These are the defaults the public site serves for the front page; per-story SEO lives in adminGetSeo/adminSaveSeo.",
+    request: z.object({ ...tokenRequest }),
+    response: z.object({
+      seoTitle: z.string().nullable(),
+      seoDescription: z.string().nullable(),
+      ogImage: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      await requireAdmin(ctx, args.token, "seo.*");
+      return {
+        seoTitle: await getSetting(ctx, "seo_default_title"),
+        seoDescription: await getSetting(ctx, "seo_default_description"),
+        ogImage: await getSetting(ctx, "seo_og_image"),
+      };
+    },
+  }),
+
+  adminSaveSiteSeo: definePortalAction({
+    description:
+      "Saves the site-wide SEO defaults (front-page meta title up to 120 chars, meta description up to 320 chars, Open Graph image URL). Empty values clear the field and the built-in front-page defaults apply again.",
+    request: z.object({
+      ...tokenRequest,
+      seoTitle: z.string().max(120).optional(),
+      seoDescription: z.string().max(320).optional(),
+      ogImage: z.string().max(500).optional(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      seoTitle: z.string().nullable(),
+      seoDescription: z.string().nullable(),
+      ogImage: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const admin = await requireAdmin(ctx, args.token, "seo.*");
+      const seoTitle =
+        args.seoTitle !== undefined ? args.seoTitle.trim() || null : undefined;
+      const seoDescription =
+        args.seoDescription !== undefined
+          ? args.seoDescription.trim() || null
+          : undefined;
+      let ogImage: string | null | undefined;
+      if (args.ogImage !== undefined) {
+        const raw = args.ogImage.trim();
+        if (raw && !/^https?:\/\//i.test(raw)) {
+          throw new Error("Open Graph image must be a full http(s) URL.");
+        }
+        ogImage = raw || null;
+      }
+      if (seoTitle !== undefined) {
+        if (seoTitle === null) {
+          await setSetting(ctx, "seo_default_title", "");
+        } else {
+          await setSetting(ctx, "seo_default_title", seoTitle);
+        }
+      }
+      if (seoDescription !== undefined) {
+        if (seoDescription === null) {
+          await setSetting(ctx, "seo_default_description", "");
+        } else {
+          await setSetting(ctx, "seo_default_description", seoDescription);
+        }
+      }
+      if (ogImage !== undefined) {
+        if (ogImage === null) {
+          await setSetting(ctx, "seo_og_image", "");
+        } else {
+          await setSetting(ctx, "seo_og_image", ogImage);
+        }
+      }
+      await auditLog(ctx, admin.user.id, "seo.site.save", null, null, {
+        seoTitle: seoTitle ?? undefined,
+        seoDescription: seoDescription ?? undefined,
+        ogImage: ogImage ?? undefined,
+      });
+      return {
+        ok: true,
+        seoTitle: await getSetting(ctx, "seo_default_title").then(
+          (v) => v || null,
+        ),
+        seoDescription: await getSetting(ctx, "seo_default_description").then(
+          (v) => v || null,
+        ),
+        ogImage: await getSetting(ctx, "seo_og_image").then((v) => v || null),
+      };
+    },
+  }),
+
   adminSitemapStatus: definePortalAction({
     description:
-      "Reports what the generated sitemap actually contains: the static views plus every cached RSS story, the last feed fetch, and whether published original articles are included (they are not yet — getSitemap reads the RSS cache only).",
+      "Reports what the generated sitemap actually contains: the static views plus every cached RSS story plus every published original article (as ?story=original-<id> URLs), the last feed fetch, and the counts for each.",
     request: z.object({ ...tokenRequest }),
     response: z.object({
       sitemapUrl: z.string(),
@@ -1361,12 +1451,12 @@ export const contentAdminActions: Record<string, PortalActionDef> = {
         staticViews: SITEMAP_STATIC_VIEWS,
         rssArticles,
         publishedOriginals,
-        totalUrls: SITEMAP_STATIC_VIEWS + rssArticles,
+        totalUrls: SITEMAP_STATIC_VIEWS + rssArticles + publishedOriginals,
         lastFetchedAt,
-        originalsIncluded: false,
-        note: "Published original articles are not included in the generated sitemap yet (getSitemap reads the RSS cache only).",
+        originalsIncluded: true,
+        note: "Published original articles are included in the generated sitemap as ?story=original-<id> URLs, alongside the RSS stories.",
         url: `${SITE_ORIGIN}/sitemap.xml`,
-        urlCount: SITEMAP_STATIC_VIEWS + rssArticles,
+        urlCount: SITEMAP_STATIC_VIEWS + rssArticles + publishedOriginals,
         lastGeneratedAt: lastFetchedAt,
         ok: true,
       };

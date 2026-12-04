@@ -25,6 +25,7 @@ export default async function handler(_req: VercelReq, res: VercelRes) {
     database,
     cronSecret: process.env.CRON_SECRET ? "set" : "not_set",
     actionsEndpoint: process.env.ACTIONS_ENDPOINT ? "set" : "not_set",
+    resendApiKey: process.env.RESEND_API_KEY ? "set" : "not_set",
     time: new Date().toISOString(),
   });
 }

@@ -201,16 +201,22 @@ export interface AdminActions {
     token: string;
     code: string;
   }) => Promise<{ ok: boolean; error: string | null }>;
-  adminForgotPassword: (args: { email: string }) => Promise<{
+  adminForgotPassword: (args: {
+    email: string;
+    botChallengeToken: string;
+    botChallengeAnswer: string;
+  }) => Promise<{
     ok: boolean;
-    /** False for an unknown email — never reveals account existence. */
-    sent: boolean;
+    /** Generic by design: the server returns the same { ok, error }
+     *  for every email, so this never reveals account existence. */
     error: string | null;
   }>;
   adminResetPassword: (args: {
     email: string;
     code: string;
     newPassword: string;
+    botChallengeToken: string;
+    botChallengeAnswer: string;
   }) => Promise<{ ok: boolean; error: string | null }>;
   adminDashboard: (args: { token: string }) => Promise<DashboardData>;
   adminListArticles: (args: {

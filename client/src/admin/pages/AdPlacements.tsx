@@ -4,10 +4,10 @@
 // ad (or empty), its schedule and its status, with enable/disable per
 // slot, plus per-ad internal view/click counters.
 //
-// IMPORTANT — no ad network tag is live on the public site. Enabling a
-// slot here only records the placement in the admin database; nothing is
-// shown to readers until an ad network is explicitly approved. This page
-// says so on screen, and it never injects any ad code anywhere.
+// IMPORTANT — house ads saved here render LIVE on the public site in
+// their slot while enabled and inside their schedule (listActiveAds).
+// No third-party ad network is involved: only the owner's own house
+// ads, added in the panel, are ever shown to readers.
 //
 // Actions are the spec's exact names from ADMIN-PLAN.md
 // (server/src/admin-actions.ts, worker A). The request/response shapes
@@ -350,7 +350,7 @@ export default function AdPlacementsPage({
             />
             <textarea
               className={`${inputCls} min-h-[72px] font-mono text-xs`}
-              placeholder="Ad code / tag (stored only — never rendered on the public site)"
+              placeholder="Ad code / tag (renders on the public site when this ad is enabled)"
               value={editCode}
               onChange={(e) => setEditCode(e.target.value)}
             />
@@ -436,13 +436,12 @@ export default function AdPlacementsPage({
         className="rounded-xl border-2 border-[#dd080c] bg-[#fdecec] px-4 py-3 text-sm text-[#8f0609] dark:bg-[#2e1416] dark:text-[#fda4a7]"
       >
         <p className="font-bold">
-          No ad network tag is live on the public site.
+          House ads from this panel render live on the public site.
         </p>
         <p className="mt-1">
-          Enabling a slot only records the placement here in the admin panel
-          — nothing is shown to readers until an ad network is explicitly
-          approved. No ad code from this page is ever rendered on the public
-          site.
+          An ad assigned to a slot shows to readers in that slot while it
+          is enabled and inside its schedule. No third-party ad network
+          is involved — only the house ads added here.
         </p>
       </div>
 

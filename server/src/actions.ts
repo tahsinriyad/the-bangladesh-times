@@ -26,12 +26,12 @@ import {
   definePortalAction as defineAction,
   type PortalCtx as Ctx,
 } from "./portal-context.js";
-import { and, desc, eq, gte, inArray, like, lt, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, like, lt, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 
 import * as schema from "./schema.js";
 import { adminActions } from "./admin-actions.js";
-import { getSiteMode, type SiteMode } from "./admin-auth.js";
+import { getSetting, getSiteMode, type SiteMode } from "./admin-auth.js";
 import {
   issueBotChallenge,
   verifyBotChallenge,
@@ -533,10 +533,15 @@ function toOriginalPublic(
 }
 
 /** RSS article ids the admin panel hid or archived (article_overrides).
- *  Also returns the featured ids, which sort first in their section. */
+ *  Also returns the featured ids, which sort first in their section,
+ *  and the breaking ids, which lead the breaking banner. Every public
+ *  list must use this — a story the admin hid must not resurface in
+ *  search, Top 5, Trending, Photos, the Archive, the Live Blog, the
+ *  sitemap, or a direct ?story= link. */
 async function loadPublicOverrides(ctx: Ctx): Promise<{
   hiddenIds: Set<number>;
   featuredIds: Set<number>;
+  breakingIds: Set<number>;
 }> {
   const db = ctx.db();
   let rows: (typeof schema.articleOverrides.$inferSelect)[];
@@ -546,17 +551,31 @@ async function loadPublicOverrides(ctx: Ctx): Promise<{
     // The admin tables do not exist yet (migration 0014 not
     // applied): no overrides, so nothing is hidden or featured.
     if (err instanceof Error && /no such table/i.test(err.message)) {
-      return { hiddenIds: new Set(), featuredIds: new Set() };
+      return {
+        hiddenIds: new Set(),
+        featuredIds: new Set(),
+        breakingIds: new Set(),
+      };
     }
     throw err;
   }
   const hiddenIds = new Set<number>();
   const featuredIds = new Set<number>();
+  const breakingIds = new Set<number>();
   for (const row of rows) {
     if (row.hidden === 1 || row.archived === 1) hiddenIds.add(row.articleId);
     if (row.featured === 1) featuredIds.add(row.articleId);
+    if (row.breaking === 1) breakingIds.add(row.articleId);
   }
-  return { hiddenIds, featuredIds };
+  return { hiddenIds, featuredIds, breakingIds };
+}
+
+/** SQL condition excluding admin-hidden/archived RSS rows, or
+ *  undefined when nothing is hidden (so the query stays unchanged). */
+function hiddenExclusion(hiddenIds: Set<number>): SQL | undefined {
+  return hiddenIds.size > 0
+    ? notInArray(schema.articles.id, [...hiddenIds])
+    : undefined;
 }
 
 /** Published originals for the public lists: status published with
@@ -2450,6 +2469,10 @@ export const Actions = {
         .limit(1);
       const row = rows[0];
       if (!row) return { article: null };
+      // A story the admin hid or archived must not open from a direct
+      // ?story= link either — it is gone for readers, not just lists.
+      const { hiddenIds } = await loadPublicOverrides(ctx);
+      if (hiddenIds.has(row.id)) return { article: null };
       const bookmarkedIds = await bookmarkedIdSet(ctx);
       return { article: toArticle(row, bookmarkedIds) };
     },
@@ -2457,7 +2480,7 @@ export const Actions = {
 
   getSitemap: defineAction({
     description:
-      "Generates the portal's XML sitemap on demand from the live story cache: the front page, the live blog, every section and the trust pages — each with hreflang alternates for the ten languages — plus every live story as ?story= URLs carrying Google News sitemap data (publisher, language, publication date, headline). Because it is built from the cache at request time, new stories enter the sitemap as they arrive.",
+      "Generates the portal's XML sitemap on demand from the live story cache: the front page, the live blog, every section and the trust pages — each with hreflang alternates for the ten languages — plus every live story as ?story= URLs carrying Google News sitemap data (publisher, language, publication date, headline), plus every published original article as ?story=original-<id> URLs. Because it is built from the cache at request time, new stories enter the sitemap as they arrive.",
     request: z.object({}),
     response: z.object({
       xml: z.string(),
@@ -2474,6 +2497,10 @@ export const Actions = {
         .from(schema.articles)
         .orderBy(desc(schema.articles.publishedAt));
 
+      // Admin-hidden/archived stories leave the sitemap too.
+      const { hiddenIds } = await loadPublicOverrides(ctx);
+      const liveRows = rows.filter((r) => !hiddenIds.has(r.id));
+
       const out: string[] = [];
       out.push('<?xml version="1.0" encoding="UTF-8"?>');
       out.push(
@@ -2488,7 +2515,7 @@ export const Actions = {
         out.push(`    <priority>${view.priority}</priority>`);
         out.push("  </url>");
       }
-      for (const row of rows) {
+      for (const row of liveRows) {
         const path = `?story=${row.id}`;
         const published = row.publishedAt.toISOString();
         out.push("  <url>");
@@ -2521,11 +2548,51 @@ export const Actions = {
         }
         out.push("  </url>");
       }
+      // Published original articles: our own stories, as
+      // ?story=original-<id> URLs with their SEO title when set. A
+      // scheduled original only enters once its scheduled time passes.
+      // Wrapped so a missing admin table can never break the sitemap.
+      let originalCount = 0;
+      try {
+        const now = new Date();
+        const originals = await db
+          .select()
+          .from(schema.originalArticles)
+          .where(eq(schema.originalArticles.status, "published"))
+          .orderBy(desc(schema.originalArticles.publishedAt));
+        for (const orig of originals) {
+          if (orig.scheduledAt && orig.scheduledAt > now) continue;
+          originalCount += 1;
+          const path = `?story=original-${orig.id}`;
+          const published = (orig.publishedAt ?? orig.createdAt).toISOString();
+          const title = orig.seoTitle ?? orig.title;
+          out.push("  <url>");
+          out.push(`    <loc>${xmlEscape(localizedUrl(path, "en"))}</loc>`);
+          out.push(hreflangLinks(path));
+          out.push(`    <lastmod>${published}</lastmod>`);
+          out.push("    <changefreq>weekly</changefreq>");
+          out.push("    <priority>0.7</priority>");
+          if (orig.imageUrl) {
+            out.push("    <image:image>");
+            out.push(
+              `      <image:loc>${xmlEscape(orig.imageUrl)}</image:loc>`,
+            );
+            out.push(
+              `      <image:caption>${xmlEscape(title)}</image:caption>`,
+            );
+            out.push("    </image:image>");
+          }
+          out.push("  </url>");
+        }
+      } catch {
+        // Admin tables not applied yet: the sitemap still lists the
+        // RSS stories above.
+      }
       out.push("</urlset>");
       return {
         xml: out.join("\n"),
-        urlCount: SITEMAP_VIEWS.length + rows.length,
-        articleCount: rows.length,
+        urlCount: SITEMAP_VIEWS.length + liveRows.length + originalCount,
+        articleCount: liveRows.length,
         generatedAt: new Date().toISOString(),
       };
     },
@@ -2678,6 +2745,11 @@ export const Actions = {
       if (args.topic) {
         conditions.push(eq(schema.articles.topic, args.topic));
       }
+      // Admin-hidden/archived RSS rows never reach readers — search
+      // included, not just the front-page list.
+      const { hiddenIds } = await loadPublicOverrides(ctx);
+      const hidden = hiddenExclusion(hiddenIds);
+      if (hidden) conditions.push(hidden);
       const rows = await db
         .select()
         .from(schema.articles)
@@ -2778,6 +2850,7 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db();
       const bookmarkedIds = await bookmarkedIdSet(ctx);
+      const { hiddenIds } = await loadPublicOverrides(ctx);
       const rows = await db
         .select({ article: schema.articles })
         .from(schema.readHistory)
@@ -2787,10 +2860,11 @@ export const Actions = {
         )
         .orderBy(desc(schema.readHistory.readAt))
         .limit(args.limit);
+      const visible = rows.filter((r) => !hiddenIds.has(r.article.id));
       return {
-        articles: rows.map((r) => toArticle(r.article, bookmarkedIds)),
+        articles: visible.map((r) => toArticle(r.article, bookmarkedIds)),
         lastUpdated: await lastUpdatedIso(ctx),
-        total: rows.length,
+        total: visible.length,
       };
     },
   }),
@@ -2818,10 +2892,16 @@ export const Actions = {
       const db = ctx.db();
       const bookmarkedIds = await bookmarkedIdSet(ctx);
       const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      const { hiddenIds } = await loadPublicOverrides(ctx);
+      const hidden = hiddenExclusion(hiddenIds);
       const rows = await db
         .select()
         .from(schema.articles)
-        .where(gte(schema.articles.publishedAt, since))
+        .where(
+          hidden
+            ? and(gte(schema.articles.publishedAt, since), hidden)
+            : gte(schema.articles.publishedAt, since),
+        )
         .orderBy(desc(schema.articles.views), desc(schema.articles.publishedAt))
         .limit(args.limit);
       return {
@@ -2843,10 +2923,16 @@ export const Actions = {
       const db = ctx.db();
       const bookmarkedIds = await bookmarkedIdSet(ctx);
       const since = new Date(Date.now() - 48 * 60 * 60 * 1000);
+      const { hiddenIds } = await loadPublicOverrides(ctx);
+      const hidden = hiddenExclusion(hiddenIds);
       const rows = await db
         .select()
         .from(schema.articles)
-        .where(gte(schema.articles.publishedAt, since))
+        .where(
+          hidden
+            ? and(gte(schema.articles.publishedAt, since), hidden)
+            : gte(schema.articles.publishedAt, since),
+        )
         .orderBy(desc(schema.articles.views), desc(schema.articles.publishedAt))
         .limit(args.limit);
       return {
@@ -2934,6 +3020,8 @@ export const Actions = {
       const db = ctx.db();
       const bookmarkedIds = await bookmarkedIdSet(ctx);
       const since = new Date(Date.now() - 48 * 60 * 60 * 1000);
+      const { hiddenIds } = await loadPublicOverrides(ctx);
+      const hidden = hiddenExclusion(hiddenIds);
       const rows = await db
         .select()
         .from(schema.articles)
@@ -2941,6 +3029,7 @@ export const Actions = {
           and(
             gte(schema.articles.publishedAt, since),
             sql`${schema.articles.imageUrl} IS NOT NULL`,
+            ...(hidden ? [hidden] : []),
           ),
         )
         .orderBy(desc(schema.articles.views), desc(schema.articles.publishedAt))
@@ -2985,9 +3074,12 @@ export const Actions = {
         throw new Error("That date could not be read.");
       }
       const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+      const { hiddenIds } = await loadPublicOverrides(ctx);
+      const hidden = hiddenExclusion(hiddenIds);
       const dayWindow = and(
         gte(schema.articles.publishedAt, start),
         lt(schema.articles.publishedAt, end),
+        ...(hidden ? [hidden] : []),
       );
       const rows = await db
         .select()
@@ -3021,14 +3113,19 @@ export const Actions = {
       const db = ctx.db();
       const bookmarkedIds = await bookmarkedIdSet(ctx);
       const since = new Date(Date.now() - 12 * 60 * 60 * 1000);
+      const { hiddenIds } = await loadPublicOverrides(ctx);
+      const hidden = hiddenExclusion(hiddenIds);
+      const windowCond = hidden
+        ? and(gte(schema.articles.publishedAt, since), hidden)
+        : gte(schema.articles.publishedAt, since);
       const countRows = await db
         .select({ n: sql<number>`count(*)` })
         .from(schema.articles)
-        .where(gte(schema.articles.publishedAt, since));
+        .where(windowCond);
       const rows = await db
         .select()
         .from(schema.articles)
-        .where(gte(schema.articles.publishedAt, since))
+        .where(windowCond)
         .orderBy(desc(schema.articles.publishedAt))
         .limit(args.limit);
       return {
@@ -3061,7 +3158,12 @@ export const Actions = {
       const db = ctx.db();
       // Base conditions shared by both dimensions: the section (front =
       // the whole edition) and, for search, the query's text match.
+      // Admin-hidden stories are excluded here too, so the filter
+      // counts match what the reader actually sees.
       const baseConditions: SQL[] = [];
+      const { hiddenIds } = await loadPublicOverrides(ctx);
+      const hidden = hiddenExclusion(hiddenIds);
+      if (hidden) baseConditions.push(hidden);
       if (args.section !== "front") {
         baseConditions.push(eq(schema.articles.section, args.section));
       }
@@ -3575,7 +3677,10 @@ export const Actions = {
       updated: z.boolean(),
       topics: z.array(z.string()),
     }),
-    async handler(ctx, args) {
+    async handler(
+      ctx,
+      args,
+    ): Promise<{ ok: true; updated: boolean; topics: string[] }> {
       await requireWritableSite(ctx);
       const db = ctx.db();
       const email = args.email.toLowerCase();
@@ -3620,6 +3725,254 @@ export const Actions = {
         .delete(schema.newsletterSubscribers)
         .where(eq(schema.newsletterSubscribers.email, email));
       return { ok: true, removed: true };
+    },
+  }),
+
+  /* ------------------------- push subscriptions ------------------------- */
+  //
+  // Browser push notifications (Web Push / VAPID). A reader who taps
+  // "Allow notifications" registers their browser's push subscription
+  // (endpoint + p256dh/auth keys) in push_subscriptions; the admin
+  // Push page then delivers to those endpoints with the VAPID keys
+  // (server/src/webpush.ts). The public key is public by design — it
+  // is what the browser needs to create the subscription — so
+  // getPushVapidKey returns it; when the keys are not set it honestly
+  // reports configured: false and the subscribe button stays hidden.
+  // Subscriptions are stored per endpoint (upsert), carry no name or
+  // email, and are deleted when the push service answers 404/410.
+
+  getPushVapidKey: defineAction({
+    description:
+      "Returns the VAPID public key the browser needs to subscribe to push notifications, or configured: false when the keys are not set on the server.",
+    request: z.object({}),
+    response: z.object({
+      configured: z.boolean(),
+      publicKey: z.string().nullable(),
+    }),
+    async handler() {
+      const publicKey = process.env.VAPID_PUBLIC_KEY ?? "";
+      if (!publicKey) return { configured: false, publicKey: null };
+      return { configured: true, publicKey };
+    },
+  }),
+
+  savePushSubscription: defineAction({
+    description:
+      "Saves (or refreshes) one browser's push subscription so the admin can send it breaking-news pushes. Same endpoint twice updates the stored keys instead of duplicating the row.",
+    request: z.object({
+      endpoint: z.string().trim().min(1).max(2000).url(),
+      p256dh: z
+        .string()
+        .trim()
+        .min(1)
+        .max(200)
+        .regex(/^[A-Za-z0-9_-]+$/, "p256dh must be base64url."),
+      auth: z
+        .string()
+        .trim()
+        .min(1)
+        .max(100)
+        .regex(/^[A-Za-z0-9_-]+$/, "auth must be base64url."),
+    }),
+    response: z.object({ ok: z.literal(true), subscribed: z.boolean() }),
+    async handler(
+      ctx,
+      args,
+    ): Promise<{ ok: true; subscribed: boolean }> {
+      await requireWritableSite(ctx);
+      const db = ctx.db();
+      const existing = await db
+        .select({ id: schema.pushSubscriptions.id })
+        .from(schema.pushSubscriptions)
+        .where(eq(schema.pushSubscriptions.endpoint, args.endpoint))
+        .limit(1);
+      if (existing[0]) {
+        await db
+          .update(schema.pushSubscriptions)
+          .set({
+            p256dh: args.p256dh,
+            auth: args.auth,
+            userAgent: ctx.userAgent ?? null,
+            lastSeenAt: new Date(),
+          })
+          .where(eq(schema.pushSubscriptions.id, existing[0].id));
+      } else {
+        await db.insert(schema.pushSubscriptions).values({
+          endpoint: args.endpoint,
+          p256dh: args.p256dh,
+          auth: args.auth,
+          userAgent: ctx.userAgent ?? null,
+        });
+      }
+      return { ok: true, subscribed: true };
+    },
+  }),
+
+  removePushSubscription: defineAction({
+    description:
+      "Removes one browser's push subscription (reader turned notifications off).",
+    request: z.object({
+      endpoint: z.string().trim().min(1).max(2000).url(),
+    }),
+    response: z.object({ ok: z.literal(true), removed: z.boolean() }),
+    async handler(ctx, args): Promise<{ ok: true; removed: boolean }> {
+      const db = ctx.db();
+      const existing = await db
+        .select({ id: schema.pushSubscriptions.id })
+        .from(schema.pushSubscriptions)
+        .where(eq(schema.pushSubscriptions.endpoint, args.endpoint))
+        .limit(1);
+      if (!existing[0]) return { ok: true, removed: false };
+      await db
+        .delete(schema.pushSubscriptions)
+        .where(eq(schema.pushSubscriptions.id, existing[0].id));
+      return { ok: true, removed: true };
+    },
+  }),
+
+  /* ------------------------- house ads (public) ------------------------- */
+  //
+  // The admin panel's Ads page saves house ads (Admin → Ads) into the
+  // ads table — and until now that was where they stopped: no public
+  // action ever read them, so an ad the owner added never appeared on
+  // the site. These three actions close that loop. Only the owner's
+  // own house ads are ever served: no third-party ad network, no
+  // Monetag, no tracking beyond the ad's own impression/click
+  // counters. An ad renders only while it is enabled and inside its
+  // schedule (startsAt/endsAt); disabling or deleting it in the panel
+  // removes it from the public site on the next fetch.
+  //
+  // Slots (both namings the panel uses): homepage-top, homepage-middle
+  // / between-sections, article-top / story-top, article-bottom /
+  // story-middle, sidebar, footer. Unknown slot values are served
+  // back unchanged — the client renders only slots it knows.
+
+  listActiveAds: defineAction({
+    description:
+      "Lists the house ads that are live right now for the public site: enabled, and inside their start/end schedule. No token needed — only what readers may see is returned (no internal counters).",
+    request: z.object({}),
+    response: z.object({
+      ads: z.array(
+        z.object({
+          id: z.number(),
+          name: z.string(),
+          slot: z.string(),
+          code: z.string(),
+          imageUrl: z.string().nullable(),
+          targetUrl: z.string().nullable(),
+        }),
+      ),
+    }),
+    async handler(ctx) {
+      const db = ctx.db();
+      let rows: (typeof schema.ads.$inferSelect)[];
+      try {
+        rows = await db.select().from(schema.ads).orderBy(asc(schema.ads.id));
+      } catch (err) {
+        if (err instanceof Error && /no such table/i.test(err.message)) {
+          return { ads: [] };
+        }
+        throw err;
+      }
+      const now = Date.now();
+      const live = rows.filter((r) => {
+        if (r.active !== 1) return false;
+        if (r.startsAt && r.startsAt.getTime() > now) return false;
+        if (r.endsAt && r.endsAt.getTime() < now) return false;
+        return true;
+      });
+      return {
+        ads: live.map((r) => ({
+          id: r.id,
+          name: r.name,
+          slot: r.slot,
+          code: r.code ?? "",
+          imageUrl: r.imageUrl ?? null,
+          targetUrl: r.targetUrl ?? null,
+        })),
+      };
+    },
+  }),
+
+  recordAdImpression: defineAction({
+    description:
+      "Counts one real render of a live house ad (the public site calls it once per ad per visit). Increments only — it never reads or returns any ad data.",
+    request: z.object({ adId: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db();
+      await db
+        .update(schema.ads)
+        .set({ impressions: sql`${schema.ads.impressions} + 1` })
+        .where(eq(schema.ads.id, args.adId));
+      return { ok: true };
+    },
+  }),
+
+  recordAdClick: defineAction({
+    description:
+      "Counts one reader click on a live house ad. Increments only — it never reads or returns any ad data.",
+    request: z.object({ adId: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db();
+      await db
+        .update(schema.ads)
+        .set({ clicks: sql`${schema.ads.clicks} + 1` })
+        .where(eq(schema.ads.id, args.adId));
+      return { ok: true };
+    },
+  }),
+
+  listBreaking: defineAction({
+    description:
+      "Lists the stories the admin marked as breaking (article_overrides breaking flag), newest first, plus the homepage's chosen breaking story first when one is set (homepage.breaking_article_id). The breaking banner reads this first and falls back to the freshest wires when nothing is flagged — so a breaking flag set in the panel actually leads the banner.",
+    request: z.object({
+      limit: z.number().int().positive().max(10).default(10),
+    }),
+    response: listResponse,
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const bookmarkedIds = await bookmarkedIdSet(ctx);
+      const { hiddenIds, breakingIds } = await loadPublicOverrides(ctx);
+      // The homepage's chosen breaking story, if one is set.
+      let pinnedId: number | null = null;
+      try {
+        const raw = await getSetting(ctx, "homepage.breaking_article_id");
+        const n = raw ? Number(raw) : NaN;
+        if (Number.isInteger(n) && n > 0) pinnedId = n;
+      } catch {
+        pinnedId = null;
+      }
+      const ids = new Set<number>(breakingIds);
+      if (pinnedId !== null) ids.add(pinnedId);
+      const wanted = [...ids].filter((id) => !hiddenIds.has(id));
+      if (wanted.length === 0) {
+        return { articles: [], lastUpdated: await lastUpdatedIso(ctx), total: 0 };
+      }
+      const rows = await db
+        .select()
+        .from(schema.articles)
+        .where(inArray(schema.articles.id, wanted))
+        .orderBy(desc(schema.articles.publishedAt));
+      const byId = new Map(rows.map((r) => [r.id, r]));
+      const ordered = wanted
+        .map((id) => byId.get(id))
+        .filter((r): r is NonNullable<typeof r> => r !== undefined);
+      // Pinned story first, then the rest newest first.
+      ordered.sort((a, b) => {
+        if (pinnedId !== null) {
+          if (a.id === pinnedId) return -1;
+          if (b.id === pinnedId) return 1;
+        }
+        return b.publishedAt.getTime() - a.publishedAt.getTime();
+      });
+      const slice = ordered.slice(0, args.limit);
+      return {
+        articles: slice.map((row) => toArticle(row, bookmarkedIds)),
+        lastUpdated: await lastUpdatedIso(ctx),
+        total: slice.length,
+      };
     },
   }),
 
@@ -3816,11 +4169,13 @@ export const Actions = {
         .from(schema.bookmarks)
         .innerJoin(schema.articles, eq(schema.bookmarks.articleId, schema.articles.id))
         .orderBy(desc(schema.bookmarks.createdAt));
-      const ids = new Set(rows.map((r) => r.article.id));
+      const { hiddenIds } = await loadPublicOverrides(ctx);
+      const visible = rows.filter((r) => !hiddenIds.has(r.article.id));
+      const ids = new Set(visible.map((r) => r.article.id));
       return {
-        articles: rows.map((r) => toArticle(r.article, ids)),
+        articles: visible.map((r) => toArticle(r.article, ids)),
         lastUpdated: await lastUpdatedIso(ctx),
-        total: rows.length,
+        total: visible.length,
       };
     },
   }),

@@ -1,8 +1,9 @@
 // Admin — Ads (worker D).
 // Create / edit / disable ads with placement, schedule and performance
-// counters. UI ONLY: no ad tag is ever placed on the public site — this
-// page says so. Actions are the spec's exact names from ADMIN-PLAN.md
-// (server/src/admin-actions.ts, worker A).
+// counters. Saved + enabled ads inside their schedule render LIVE on
+// the public site in their slot (listActiveAds) — house ads only, no
+// third-party network. Actions are the spec's exact names from
+// ADMIN-PLAN.md (server/src/admin-actions.ts, worker A).
 
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../../api";
@@ -257,10 +258,10 @@ export default function AdsPage({ token: tokenProp }: { token?: string }) {
       <p className="text-sm text-[var(--dim)]">
         Manage ad slots, schedules and internal performance counters.
       </p>
-      <div className="rounded-xl border border-[#dd080c] bg-[#fdecec] px-4 py-3 text-sm font-semibold text-[#dd080c] dark:bg-[#2e1416]">
-        Ads are managed here only. NO ad tag is ever placed on the public
-        site from this panel — impressions and clicks below are internal
-        counters only.
+      <div className="rounded-xl border border-[#095220] bg-[#e6f2ea] px-4 py-3 text-sm font-semibold text-[#095220] dark:bg-[#14301f] dark:text-[#2f9e5f]">
+        Ads saved here go live on the public site in their slot while
+        they are enabled and inside their schedule — disabling or
+        deleting one removes it from the site at once.
       </div>
 
       {error && (

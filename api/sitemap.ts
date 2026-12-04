@@ -9,7 +9,7 @@
 
 import { getDb } from "../deploy/db.js";
 import * as schema from "../server/src/schema.js";
-import { desc } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { siteOrigin, type VercelReq, type VercelRes } from "./_lib.js";
 
 const VIEWS: { path: string; changefreq: string; priority: string }[] = [
@@ -74,6 +74,7 @@ export default async function handler(_req: VercelReq, res: VercelRes) {
     ].join("\n");
 
   let rows: (typeof schema.articles.$inferSelect)[] = [];
+  let originals: (typeof schema.originalArticles.$inferSelect)[] = [];
   let lastmod = new Date().toISOString();
   try {
     const db = getDb();
@@ -81,6 +82,11 @@ export default async function handler(_req: VercelReq, res: VercelRes) {
       .select()
       .from(schema.articles)
       .orderBy(desc(schema.articles.publishedAt));
+    originals = await db
+      .select()
+      .from(schema.originalArticles)
+      .where(eq(schema.originalArticles.status, "published"))
+      .orderBy(desc(schema.originalArticles.publishedAt));
     const state = await db.select().from(schema.feedState);
     const last = state[0]?.lastFetchedAt;
     if (last) lastmod = last.toISOString();
@@ -88,6 +94,7 @@ export default async function handler(_req: VercelReq, res: VercelRes) {
     // Database not configured yet: the sitemap still lists every view,
     // so the deployment is crawlable from the first minute.
     rows = [];
+    originals = [];
   }
 
   const out: string[] = [];
@@ -127,6 +134,29 @@ export default async function handler(_req: VercelReq, res: VercelRes) {
       out.push("    <image:image>");
       out.push(`      <image:loc>${xmlEscape(row.imageUrl)}</image:loc>`);
       out.push(`      <image:caption>${xmlEscape(row.title)}</image:caption>`);
+      out.push("    </image:image>");
+    }
+    out.push("  </url>");
+  }
+  // Published original articles: our own stories, as
+  // ?story=original-<id> URLs. A scheduled original only enters once
+  // its scheduled time passes.
+  const now = new Date();
+  for (const orig of originals) {
+    if (orig.scheduledAt && orig.scheduledAt > now) continue;
+    const path = `?story=original-${orig.id}`;
+    const published = (orig.publishedAt ?? orig.createdAt).toISOString();
+    const title = orig.seoTitle ?? orig.title;
+    out.push("  <url>");
+    out.push(`    <loc>${xmlEscape(localizedUrl(path, "en"))}</loc>`);
+    out.push(hreflangLinks(path));
+    out.push(`    <lastmod>${published}</lastmod>`);
+    out.push("    <changefreq>weekly</changefreq>");
+    out.push("    <priority>0.7</priority>");
+    if (orig.imageUrl) {
+      out.push("    <image:image>");
+      out.push(`      <image:loc>${xmlEscape(orig.imageUrl)}</image:loc>`);
+      out.push(`      <image:caption>${xmlEscape(title)}</image:caption>`);
       out.push("    </image:image>");
     }
     out.push("  </url>");

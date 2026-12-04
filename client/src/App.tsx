@@ -3461,6 +3461,161 @@ function PhotoLightbox({
 
 /* ------------------------- site footer (shared) ------------------------- */
 
+/* ------------------------- push notifications ------------------------- */
+// Reader opt-in for browser push notifications (Web Push / VAPID).
+// Renders nothing at all when push is not supported by this browser
+// or the VAPID keys are not set on the server — the admin Push page
+// reports that state instead of this button faking anything. The
+// subscription (endpoint + keys, no name or email) is stored by
+// savePushSubscription so the admin can send breaking-news pushes.
+
+function urlBase64ToUint8Array(base64: string): Uint8Array {
+  const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+  const raw = atob(padded.replace(/-/g, "+").replace(/_/g, "/"));
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+type PushUiState = "loading" | "off" | "on" | "denied" | "unsupported";
+
+function PushSubscribeButton() {
+  const { lang } = useUi();
+  const [state, setState] = useState<PushUiState>("loading");
+  const [busy, setBusy] = useState(false);
+  const [vapidKey, setVapidKey] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      if (
+        !("serviceWorker" in navigator) ||
+        !("PushManager" in window) ||
+        !("Notification" in window)
+      ) {
+        if (!cancelled) setState("unsupported");
+        return;
+      }
+      if (Notification.permission === "denied") {
+        if (!cancelled) setState("denied");
+        return;
+      }
+      try {
+        const key = await api.getPushVapidKey({});
+        if (cancelled) return;
+        if (!key.configured || !key.publicKey) {
+          setState("unsupported");
+          return;
+        }
+        setVapidKey(key.publicKey);
+        const reg = await navigator.serviceWorker.getRegistration();
+        const existing = await reg?.pushManager.getSubscription();
+        if (!cancelled) setState(existing ? "on" : "off");
+      } catch {
+        if (!cancelled) setState("unsupported");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function enable() {
+    if (!vapidKey) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") {
+        setState(permission === "denied" ? "denied" : "off");
+        return;
+      }
+      const reg = await navigator.serviceWorker.register("/sw.js");
+      const sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(vapidKey),
+      });
+      const json = sub.toJSON();
+      if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
+        throw new Error("The browser did not return a subscription.");
+      }
+      await api.savePushSubscription({
+        endpoint: json.endpoint,
+        p256dh: json.keys.p256dh,
+        auth: json.keys.auth,
+      });
+      setState("on");
+    } catch {
+      setError(
+        lang === "bn"
+          ? "নোটিফিকেশন চালু করা যায়নি — ব্রাউজার সেটিংস থেকে অনুমতি দিন।"
+          : "Could not turn notifications on — allow them in your browser settings.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function disable() {
+    setBusy(true);
+    setError(null);
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = await reg?.pushManager.getSubscription();
+      if (sub) {
+        await api.removePushSubscription({ endpoint: sub.endpoint });
+        await sub.unsubscribe();
+      }
+      setState("off");
+    } catch {
+      setError(
+        lang === "bn"
+          ? "নোটিফিকেশন বন্ধ করা যায়নি।"
+          : "Could not turn notifications off.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (state === "loading" || state === "unsupported") return null;
+  if (state === "denied") {
+    return (
+      <p className="mt-4 text-center text-xs text-[var(--dim)]">
+        {lang === "bn"
+          ? "ব্রাউজারে নোটিফিকেশন বন্ধ আছে — চালু করতে ব্রাউজার সেটিংস দেখুন।"
+          : "Notifications are blocked in your browser — check your browser settings to allow them."}
+      </p>
+    );
+  }
+  return (
+    <div className="mt-4 text-center">
+      <button
+        type="button"
+        onClick={() => void (state === "on" ? disable() : enable())}
+        disabled={busy}
+        className="rounded-full border border-[var(--border)] px-4 py-1.5 text-sm font-semibold text-[var(--text)] transition-colors hover:text-[var(--accent-2)] disabled:opacity-50"
+      >
+        {busy
+          ? lang === "bn"
+            ? "অপেক্ষা করুন…"
+            : "Please wait…"
+          : state === "on"
+            ? lang === "bn"
+              ? "🔔 নোটিফিকেশন চালু আছে — বন্ধ করুন"
+              : "🔔 Notifications on — turn off"
+            : lang === "bn"
+              ? "🔔 ব্রেকিং নিউজের নোটিফিকেশন চালু করুন"
+              : "🔔 Turn on breaking-news notifications"}
+      </button>
+      {error && (
+        <p className="mt-2 text-xs text-[#dd080c]">{error}</p>
+      )}
+    </div>
+  );
+}
+
 // The page footer, shared by the homepage and the story reader. The
 // reader is a fixed full-screen overlay, so the footer underneath the
 // page is hidden while a story is open — the reader renders this same
@@ -3554,6 +3709,7 @@ function SiteFooter({
         </span>
 
       </nav>
+      <PushSubscribeButton />
       <p className="mt-4 text-center text-[11px] font-bold uppercase tracking-[0.18em] text-[var(--dim)]">
         {extra.footerFrom}
       </p>

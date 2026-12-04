@@ -251,7 +251,7 @@ auto-logout.
 | --- | --- |
 | `RESEND_API_KEY` | Already set for the briefing (§3) — the admin also needs it for forgot-password reset codes and contact replies. Without it, resets return `not_configured` and replies are stored only, never emailed. |
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` | Media upload. Without them uploads fail with an error naming the missing variables (adding media by URL still works). |
-| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Push notifications. Without them a push is stored as `not_configured` and reported as such — never faked as sent. |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Push notifications. Without them a push is stored as `not_configured` and reported as such — never faked as sent. With them set, pushes deliver to readers who allowed notifications (subscriptions in `push_subscriptions`, migration `drizzle/0016_add_push_subscriptions.sql`); the Push page reports the real sent/failed counts. |
 
 GA4 is **not** an env var: the Measurement ID is saved in the admin
 itself (**Settings → Analytics**). Without it, Analytics shows the
@@ -261,6 +261,8 @@ site's internal view counts only.
 flag them hidden/featured/breaking/archived); traffic is internal
 counts until GA4 is connected; the Ads page is UI only with no live
 ad network and no ad tag is injected on the public site; push is
-stored-not-sent without VAPID. The admin tables come from migration
-`drizzle/0014_admin.sql`, applied by the normal deploy build
+stored-not-sent without VAPID, and delivers to registered
+subscriptions once the keys are set. The admin tables come from migration
+`drizzle/0014_admin.sql`, plus `drizzle/0016_add_push_subscriptions.sql`
+for push subscriptions, applied by the normal deploy build
 command.

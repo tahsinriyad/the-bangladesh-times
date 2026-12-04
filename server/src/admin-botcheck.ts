@@ -200,8 +200,12 @@ export async function countRecentFailedLogins(
         sql`${schema.adminLoginHistory.createdAt} >= ${since.getTime()}`,
         // Parenthesised: without the parens SQL's AND-beats-OR
         // precedence would make the reason test global and count
-        // every IP's failures against this one.
-        sql`(${schema.adminLoginHistory.reason} IS NULL OR ${schema.adminLoginHistory.reason} != 'rate_limited')`,
+        // every IP's failures against this one. Forgot-password
+        // requests are excluded: they test no credential, and
+        // counting them here would let anyone lock the real admin
+        // out of login by spamming forgot-password with their
+        // email (forgot requests have their own throttle).
+        sql`(${schema.adminLoginHistory.reason} IS NULL OR (${schema.adminLoginHistory.reason} != 'rate_limited' AND ${schema.adminLoginHistory.reason} NOT LIKE 'forgot_password%'))`,
       ),
     );
   return rows[0]?.n ?? 0;
@@ -226,8 +230,9 @@ export async function lockoutRetryAfterSeconds(
         sql`${schema.adminLoginHistory.ip} = ${ip}`,
         sql`${schema.adminLoginHistory.success} = 0`,
         sql`${schema.adminLoginHistory.createdAt} >= ${since.getTime()}`,
-        // Parenthesised — see countRecentFailedLogins.
-        sql`(${schema.adminLoginHistory.reason} IS NULL OR ${schema.adminLoginHistory.reason} != 'rate_limited')`,
+        // Parenthesised — see countRecentFailedLogins. Forgot-password
+        // requests are excluded here too (own throttle, see above).
+        sql`(${schema.adminLoginHistory.reason} IS NULL OR (${schema.adminLoginHistory.reason} != 'rate_limited' AND ${schema.adminLoginHistory.reason} NOT LIKE 'forgot_password%'))`,
       ),
     )
     .orderBy(schema.adminLoginHistory.createdAt)

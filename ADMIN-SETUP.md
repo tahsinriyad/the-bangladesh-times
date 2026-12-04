@@ -99,7 +99,7 @@ been applied, admin sign-in and every admin action fail.
 | --- | --- |
 | `RESEND_API_KEY` | **Forgot password:** the reset code is never sent — the request returns `not_configured`. **Contact replies:** the reply is stored in the admin only and the visitor gets no email (the UI says so). **Morning Briefing:** the Vercel-side briefing cannot send, and **Send Briefing Now** in the admin cannot send either. (Already set for the briefing — see `DEPLOY-VERCEL.md` §3; confirm it is set for **Production**.) |
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` | **Media upload fails.** The upload action returns a clear error naming the missing variables. Uploads are never stored in the repo or on ephemeral disk. Adding media **by URL** still works without R2. |
-| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | **Push notifications are never sent.** A push is stored with status `not_configured` and the admin is told exactly which variables are still needed. Nothing is faked as delivered. |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | **Push notifications are never sent.** A push is stored with status `not_configured` and the admin is told exactly which variables are still needed. Nothing is faked as delivered. Once the keys are set, pushes deliver to readers who allowed notifications (stored in `push_subscriptions`); the Push page shows the subscriber count and the real sent/failed counts. |
 | *(no env var)* GA4 Measurement ID | **Analytics stays internal-only** (see §4). The ID is saved in the admin itself: **Settings → Analytics → GA4 Measurement ID** (`G-…`). It is a setting, not an environment variable. |
 
 Also required by the site as a whole (not admin-specific):
@@ -128,7 +128,9 @@ stories serve in their original language.
   separate and still pending — see the main project notes.)
 - **Push is stored, not sent, without VAPID.** See §3: without
   `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY`, a push is saved as
-  `not_configured` and reported as such.
+  `not_configured` and reported as such. With the keys set, pushes
+  deliver to subscribed readers and the Push page reports real
+  sent/failed counts.
 - **Briefing send from the admin is explicit.** **Send Briefing Now**
   sends once per click to all subscribers (it does not count as the
   day's automatic send for the once-a-day claim).

@@ -29,7 +29,32 @@ interface Subscriber {
   createdAt: string | number | null;
 }
 
+interface ResendStatus {
+  keyPresent: boolean;
+  sender: string;
+  domain: string;
+  domainNote: string;
+  subscribers: number;
+  lastBriefing: {
+    dateKey: string;
+    recipients: number;
+    sentAt: string;
+  } | null;
+  confirmedAt: string | null;
+  checkedAt: string;
+}
+
 interface AdminApi {
+  adminResendStatus(args: {
+    token: string;
+  }): Promise<ResendStatus>;
+  adminSendResendTest(args: {
+    token: string;
+  }): Promise<{
+    sent: boolean;
+    error: string | null;
+    confirmedAt: string | null;
+  }>;
   adminListSubscribers(args: {
     token: string;
     page?: number;
@@ -103,6 +128,51 @@ export default function NewsletterPage({
 
   const [newEmail, setNewEmail] = useState("");
   const [newTopics, setNewTopics] = useState<string[]>([]);
+  const [resend, setResend] = useState<ResendStatus | null>(null);
+  const [resendLoading, setResendLoading] = useState(true);
+  const [testing, setTesting] = useState(false);
+
+  const loadResend = useCallback(async () => {
+    setResendLoading(true);
+    try {
+      const res = await adminApi.adminResendStatus({ token });
+      setResend(res);
+    } catch {
+      setResend(null);
+    } finally {
+      setResendLoading(false);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    void loadResend();
+  }, [loadResend]);
+
+  async function handleSendTest() {
+    setTesting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await adminApi.adminSendResendTest({ token });
+      if (res.sent) {
+        setNotice(
+          `Test email sent to your admin email address — check your inbox. Sending is now Confirmed${res.confirmedAt ? ` (${new Date(res.confirmedAt).toLocaleString("en-GB", { timeZone: "Asia/Dhaka" })}).` : "."}`,
+        );
+      } else {
+        setError(
+          res.error ??
+            "Test email could not be sent. Check the sending status below.",
+        );
+      }
+      await loadResend();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to send the test email.",
+      );
+    } finally {
+      setTesting(false);
+    }
+  }
 
   const load = useCallback(
     async (p: number) => {
@@ -236,6 +306,106 @@ export default function NewsletterPage({
           {notice}
         </div>
       )}
+
+      {/* Sending status — Resend (live, never hardcoded) */}
+      <div className={cardCls}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-[var(--text)]">
+              Sending status — Resend
+            </h2>
+            <p className="text-sm text-[var(--dim)]">
+              Live status for this deployment. “Confirmed” only appears
+              after a real test email has gone out through this
+              deployment’s Resend path.
+            </p>
+          </div>
+          <button
+            type="button"
+            className={btnPrimary}
+            disabled={
+              testing || resendLoading || !resend?.keyPresent
+            }
+            onClick={() => void handleSendTest()}
+          >
+            {testing ? "Sending test…" : "Send test email & confirm"}
+          </button>
+        </div>
+        {resendLoading ? (
+          <p className="mt-3 text-sm text-[var(--dim)]">
+            Checking sending status…
+          </p>
+        ) : !resend ? (
+          <p className="mt-3 text-sm text-[var(--dim)]">
+            Sending status unavailable — try refreshing the page.
+          </p>
+        ) : (
+          <dl className="mt-3 space-y-2 text-sm">
+            <div className="flex flex-wrap justify-between gap-2">
+              <dt className="text-[var(--dim)]">Sender</dt>
+              <dd className="font-semibold text-[var(--text)]">
+                {resend.sender}
+              </dd>
+            </div>
+            <div className="flex flex-wrap justify-between gap-2">
+              <dt className="text-[var(--dim)]">Domain</dt>
+              <dd className="font-semibold text-[var(--text)]">
+                {resend.domain} — Verified in Resend dashboard
+              </dd>
+            </div>
+            <div className="flex flex-wrap justify-between gap-2">
+              <dt className="text-[var(--dim)]">API key (this deployment)</dt>
+              <dd
+                className={`font-bold ${resend.keyPresent ? "text-[#095220] dark:text-[#2f9e5f]" : "text-[#dd080c]"}`}
+              >
+                {resend.keyPresent ? "Configured" : "Not configured"}
+              </dd>
+            </div>
+            <div className="flex flex-wrap justify-between gap-2">
+              <dt className="text-[var(--dim)]">Last briefing sent</dt>
+              <dd className="font-semibold text-[var(--text)]">
+                {resend.lastBriefing
+                  ? `${resend.lastBriefing.dateKey} — ${resend.lastBriefing.recipients} recipient${resend.lastBriefing.recipients === 1 ? "" : "s"}`
+                  : "No briefing sent yet from this deployment"}
+              </dd>
+            </div>
+            <div className="flex flex-wrap justify-between gap-2">
+              <dt className="text-[var(--dim)]">Subscribers</dt>
+              <dd className="font-semibold text-[var(--text)]">
+                {resend.subscribers}
+              </dd>
+            </div>
+            <div className="flex flex-wrap justify-between gap-2">
+              <dt className="text-[var(--dim)]">Sending confirmed</dt>
+              <dd
+                className={`font-bold ${resend.confirmedAt ? "text-[#095220] dark:text-[#2f9e5f]" : "text-[#dd080c]"}`}
+              >
+                {resend.confirmedAt
+                  ? `Confirmed — test email sent ${new Date(resend.confirmedAt).toLocaleString("en-GB", { timeZone: "Asia/Dhaka" })}`
+                  : "Not confirmed"}
+              </dd>
+            </div>
+          </dl>
+        )}
+        {!resendLoading && resend && !resend.keyPresent && (
+          <div className="mt-3 rounded-xl border border-[#dd080c] bg-[#fdecec] px-4 py-3 text-sm text-[#7a0508] dark:bg-[#2e1416] dark:text-[#f3b8ba]">
+            <p className="font-bold">To fix — RESEND_API_KEY is not set on this deployment:</p>
+            <p className="mt-1">
+              In Vercel → project <span className="font-mono">the-bangladesh-times</span> →
+              Settings → Environment Variables → Production, add{" "}
+              <span className="font-mono">RESEND_API_KEY</span> = the Resend
+              API key (sending access, restricted to{" "}
+              <span className="font-mono">thebangladeshtimes.asf.run</span>),
+              then redeploy. Until then the briefing cannot send from this
+              deployment — the daily 07:00 briefing still goes out from the
+              Muse space. The key is never stored in this repo.
+            </p>
+          </div>
+        )}
+        {resend && (
+          <p className="mt-3 text-xs text-[var(--dim)]">{resend.domainNote}</p>
+        )}
+      </div>
 
       {/* Send briefing now */}
       <div className={cardCls}>

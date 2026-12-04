@@ -46,6 +46,7 @@ import * as authModule from "./admin-actions-auth.js";
 import * as newsModule from "./admin-actions-news.js";
 import * as contentModule from "./admin-actions-content.js";
 import * as opsModule from "./admin-actions-ops.js";
+import * as emailModule from "./admin-actions-email.js";
 
 function isActionDef(value: unknown): value is PortalActionDef {
   if (typeof value !== "object" || value === null) return false;
@@ -89,6 +90,7 @@ const MODULES: { name: string; exports: Record<string, unknown> }[] = [
   { name: "news", exports: newsModule as Record<string, unknown> },
   { name: "content", exports: contentModule as Record<string, unknown> },
   { name: "ops", exports: opsModule as Record<string, unknown> },
+  { name: "email", exports: emailModule as Record<string, unknown> },
 ];
 
 export const adminActionSources: Record<string, string> = {};

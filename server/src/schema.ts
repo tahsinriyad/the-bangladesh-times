@@ -599,6 +599,32 @@ export const pushNotifications = sqliteTable(
   (table) => [index("push_notifications_status_idx").on(table.status)],
 );
 
+// Push subscriptions registered by readers who allow browser
+// notifications. One row per browser endpoint; the endpoint is the
+// push service URL (FCM / Mozilla / Apple) and p256dh/auth are the
+// subscription keys needed to encrypt a message for it (RFC 8291).
+// Rows are deleted when a push service answers 404/410 (expired or
+// unsubscribed). No name, email or other personal data is stored.
+export const pushSubscriptions = sqliteTable(
+  "push_subscriptions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    endpoint: text("endpoint").notNull(),
+    p256dh: text("p256dh").notNull(),
+    auth: text("auth").notNull(),
+    userAgent: text("user_agent"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("push_subscriptions_endpoint_unique").on(table.endpoint),
+  ],
+);
+
 // Admin-controlled site settings as key/value pairs (site name, logo,
 // social links, GA4 id, maintenance mode, homepage layout, ...).
 export const adminSettings = sqliteTable("admin_settings", {
