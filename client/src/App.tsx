@@ -2092,8 +2092,8 @@ function PhotoLightbox({
 // credit in the footer is tapped.
 //
 // Contents are only verified facts: name, role (Full-Stack Developer,
-// MERN), email, and links to his other live projects. No photo, bio,
-// phone or social links are invented.
+// MERN), and email. No projects are listed, per the owner's instruction.
+// No photo, bio, phone or social links are invented.
 //
 // PHOTO: no photo of the developer has been supplied yet, so the card
 // shows a clean "TR" initials avatar. To swap in his real photo once
@@ -2101,12 +2101,6 @@ function PhotoLightbox({
 // (e.g. an asset in client/src/assets/) — the card will render the
 // photo in the same round frame, with no other change needed.
 const DEVELOPER_PHOTO_URL: string | null = null;
-
-const DEVELOPER_PROJECTS: { label: string; url: string }[] = [
-  { label: "Rainya Tugun Eco Resort", url: "https://rainyatugun.vercel.app/" },
-  { label: "ZS Vibez", url: "https://zsvibez-mu.vercel.app/" },
-  { label: "SECRET SERVER", url: "https://riyad.nav.bd/" },
-];
 
 function DeveloperCard({ onClose }: { onClose: () => void }) {
   useEffect(() => {
@@ -2177,25 +2171,6 @@ function DeveloperCard({ onClose }: { onClose: () => void }) {
             >
               tahsinullahriyad@gmail.com
             </a>
-          </div>
-          <div className="mt-5 border-t border-[var(--border)] pt-4">
-            <p className="text-center text-[11px] font-bold uppercase tracking-[0.18em] text-[var(--dim)]">
-              Other projects
-            </p>
-            <ul className="mt-2 space-y-1.5 text-center">
-              {DEVELOPER_PROJECTS.map((p) => (
-                <li key={p.url}>
-                  <a
-                    href={p.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-sm font-semibold text-[var(--accent-2)] hover:underline"
-                  >
-                    {p.label}
-                  </a>
-                </li>
-              ))}
-            </ul>
           </div>
         </div>
       </div>
