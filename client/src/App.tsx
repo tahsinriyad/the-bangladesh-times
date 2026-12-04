@@ -500,6 +500,10 @@ const COMMENT_TEXT = {
     love: "Love",
     care: "Care",
     angry: "Angry",
+    viewBreakdown: "See who reacted how",
+    totalReactions: "{count} reactions",
+    noReactions: "No reactions yet.",
+    reactionsAnonymous: "Reactions are anonymous — only counts are shown.",
     commentsTitle: "Comments",
     noComments: "No comments yet — be the first to share your thoughts.",
     newest: "Newest",
@@ -525,6 +529,10 @@ const COMMENT_TEXT = {
     love: "লাভ",
     care: "কেয়ার",
     angry: "অ্যাংরি",
+    viewBreakdown: "কে কী রিঅ্যাক্ট দিয়েছে দেখুন",
+    totalReactions: "{count}টি রিঅ্যাকশন",
+    noReactions: "এখনো কোনো রিঅ্যাকশন নেই।",
+    reactionsAnonymous: "রিঅ্যাকশন বেনামে দেওয়া হয় — শুধু সংখ্যা দেখানো হয়।",
     commentsTitle: "মন্তব্য",
     noComments: "এখনো কোনো মন্তব্য নেই — প্রথম মন্তব্যটি আপনিই করুন।",
     newest: "নতুন আগে",
@@ -618,36 +626,87 @@ function ReactionRow({
   myReaction,
   onReact,
   small,
+  strings,
 }: {
   counts: ReactionCounts;
   myReaction: ReactionKind | null;
   onReact: (kind: ReactionKind) => void;
   small?: boolean;
+  strings: CommentStrings;
 }) {
+  // Reaction breakdown viewer: tapping the total opens a small panel
+  // with the real per-type counts from the database (never invented).
+  // Reactions are anonymous — no names are stored for them, so the
+  // panel shows counts only, never who reacted.
+  const [breakdownOpen, setBreakdownOpen] = useState(false);
+  const total = REACTION_META.reduce((sum, { kind }) => sum + counts[kind], 0);
   return (
-    <div className="flex flex-wrap items-center gap-1.5" role="group">
-      {REACTION_META.map(({ kind, emoji }) => {
-        const active = myReaction === kind;
-        return (
-          <button
-            key={kind}
-            type="button"
-            aria-pressed={active}
-            aria-label={`${kind} (${counts[kind]})`}
-            onClick={() => onReact(kind)}
-            className={`inline-flex min-h-8 items-center gap-1 border px-2 text-xs font-semibold transition-all active:scale-95 ${
-              small ? "py-0.5" : "py-1.5"
-            } ${
-              active
-                ? "border-[var(--accent)] bg-[var(--accent)] text-white"
-                : "border-[var(--border)] text-[var(--text)] hover:border-[var(--accent)]"
-            }`}
-          >
-            <span aria-hidden="true">{emoji}</span>
-            <span>{counts[kind]}</span>
-          </button>
-        );
-      })}
+    <div>
+      <div className="flex flex-wrap items-center gap-1.5" role="group">
+        {REACTION_META.map(({ kind, emoji }) => {
+          const active = myReaction === kind;
+          return (
+            <button
+              key={kind}
+              type="button"
+              aria-pressed={active}
+              aria-label={`${kind} (${counts[kind]})`}
+              onClick={() => onReact(kind)}
+              className={`inline-flex min-h-8 items-center gap-1 border px-2 text-xs font-semibold transition-all active:scale-95 ${
+                small ? "py-0.5" : "py-1.5"
+              } ${
+                active
+                  ? "border-[var(--accent)] bg-[var(--accent)] text-white"
+                  : "border-[var(--border)] text-[var(--text)] hover:border-[var(--accent)]"
+              }`}
+            >
+              <span aria-hidden="true">{emoji}</span>
+              <span>{counts[kind]}</span>
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          aria-expanded={breakdownOpen}
+          onClick={() => setBreakdownOpen((v) => !v)}
+          className="inline-flex min-h-8 items-center gap-1 border border-[var(--border)] px-2 py-1.5 text-xs font-semibold text-[var(--text)] hover:border-[var(--accent)]"
+        >
+          {fill(strings.totalReactions, { count: total })}
+          <span aria-hidden="true">{breakdownOpen ? "▴" : "▾"}</span>
+        </button>
+      </div>
+      {breakdownOpen ? (
+        <div className="mt-2 border border-[var(--border)] bg-[var(--surface)] p-3">
+          <p className="text-xs font-bold uppercase tracking-wider text-[var(--text)]">
+            {strings.viewBreakdown}
+          </p>
+          {total === 0 ? (
+            <p className="mt-2 text-sm text-[var(--dim)]">{strings.noReactions}</p>
+          ) : (
+            <ul className="mt-2 space-y-1">
+              {REACTION_META.map(({ kind, emoji }) => (
+                <li
+                  key={kind}
+                  className="flex items-center justify-between text-sm text-[var(--text)]"
+                >
+                  <span>
+                    <span aria-hidden="true">{emoji} </span>
+                    {strings[kind]}
+                  </span>
+                  <span className="font-bold">{counts[kind]}</span>
+                </li>
+              ))}
+              <li className="flex items-center justify-between border-t border-[var(--border)] pt-1 text-sm font-bold text-[var(--text)]">
+                <span>{fill(strings.totalReactions, { count: total })}</span>
+                <span>{total}</span>
+              </li>
+            </ul>
+          )}
+          <p className="mt-2 text-[11px] text-[var(--dim)]">
+            {strings.reactionsAnonymous}
+          </p>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -855,6 +914,7 @@ function CommentNode({
               counts={comment.reactions}
               myReaction={comment.myReaction}
               small
+              strings={strings}
               onReact={(kind) => react.mutate(kind)}
             />
             <button
@@ -989,6 +1049,7 @@ function CommentsSection({ articleId }: { articleId: number }) {
           <ReactionRow
             counts={data.storyReactions}
             myReaction={data.myStoryReaction}
+            strings={strings}
             onReact={(kind) => storyReact.mutate(kind)}
           />
         ) : (
@@ -1769,7 +1830,7 @@ function InfoPage({
 }
 
 function NewsletterSignup() {
-  const { t } = useUi();
+  const { t, lang } = useUi();
   const queryClient = useQueryClient();
   const [email, setEmail] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
@@ -1779,6 +1840,43 @@ function NewsletterSignup() {
   // stays visible for exactly that address, next to the form.
   const [alreadyEmail, setAlreadyEmail] = useState<string | null>(null);
   const [sendNotice, setSendNotice] = useState<string | null>(null);
+  // The reader's briefing topics: the site's real sections. Empty
+  // means every topic — the original behaviour.
+  const [topics, setTopics] = useState<string[]>([]);
+  const [topicsNotice, setTopicsNotice] = useState<string | null>(null);
+  const topicLabel =
+    lang === "bn" ? "কোন বিষয়ের খবর চান?" : "Which topics do you want?";
+  const topicHint =
+    lang === "bn"
+      ? "টিক দিন — শুধু সেই বিষয়ের খবরই আপনার ব্রিফিংয়ে যাবে। কিছু না বাছলে সব বিষয় যাবে।"
+      : "Tick the topics you want in your briefing. Leave all blank for every topic.";
+  const topicSave = lang === "bn" ? "বিষয় সংরক্ষণ করুন" : "Save topics";
+  const topicSaving = lang === "bn" ? "সংরক্ষণ হচ্ছে…" : "Saving…";
+  const topicSaved =
+    lang === "bn"
+      ? "আপনার বিষয়গুলো সংরক্ষণ করা হয়েছে।"
+      : "Your topics are saved.";
+  const activeEmail = subscribedEmail ?? alreadyEmail;
+
+  const toggleTopic = (topic: string) =>
+    setTopics((prev) =>
+      prev.includes(topic)
+        ? prev.filter((x) => x !== topic)
+        : [...prev, topic],
+    );
+
+  const saveTopics = useMutation({
+    mutationFn: async () => {
+      if (!activeEmail) throw new Error("no email");
+      return api.updateNewsletterTopics({ email: activeEmail, topics });
+    },
+    onSuccess: (data) => {
+      setTopics(data.topics);
+      setTopicsNotice(topicSaved);
+    },
+    // A save that does not go through shows no message.
+    onError: () => undefined,
+  });
 
   const status = useQuery({
     queryKey: ["newsletter-status"],
@@ -1808,14 +1906,21 @@ function NewsletterSignup() {
   });
 
   const subscribe = useMutation({
-    mutationFn: async (value: string) => api.subscribeNewsletter({ email: value }),
+    mutationFn: async (value: string) =>
+      api.subscribeNewsletter({ email: value, topics }),
     onSuccess: (data, value) => {
       if (data.alreadySubscribed) {
         // Already on the list from an earlier session: keep the form,
         // show the "already on list" note, and keep an Unsubscribe
-        // control visible for this address.
+        // control visible for this address. Load their stored topics
+        // so the picker shows what they already chose.
         setAlreadyEmail(value.trim().toLowerCase());
         setNotice(t.nlAlreadyOnList);
+        setTopics(data.topics);
+        api
+          .getNewsletterPreferences({ email: value })
+          .then((prefs) => setTopics(prefs.topics))
+          .catch(() => undefined);
       } else {
         setAlreadyEmail(null);
         setSubscribedEmail(value.trim().toLowerCase());
@@ -1884,6 +1989,72 @@ function NewsletterSignup() {
             : t.nlNoneSent}
         </p>
       ) : null}
+      <div className="mt-4">
+        <p className="text-xs font-bold uppercase tracking-[0.14em] text-[var(--dim)]">
+          {topicLabel}
+        </p>
+        <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
+          {topicHint}
+        </p>
+        <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label={topicLabel}>
+          {(
+            [
+              "world",
+              "bangladesh",
+              "opinion",
+              "business",
+              "technology",
+              "sports",
+              "entertainment",
+              "health",
+              "science",
+              "bangla",
+            ] as const
+          ).map((topic) => {
+            const selected = topics.includes(topic);
+            return (
+              <button
+                key={topic}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => {
+                  toggleTopic(topic);
+                  setTopicsNotice(null);
+                }}
+                className={
+                  selected
+                    ? "min-h-9 rounded-full bg-[var(--text)] px-3 text-sm font-semibold text-[var(--bg)]"
+                    : "min-h-9 rounded-full border border-[var(--border)] px-3 text-sm font-semibold text-[var(--text)]"
+                }
+              >
+                {t.sections[topic]}
+              </button>
+            );
+          })}
+        </div>
+        {topics.length === 0 ? (
+          <p className="mt-2 text-xs font-semibold uppercase tracking-[0.14em] text-[var(--dim)]">
+            {t.allTopics}
+          </p>
+        ) : null}
+        {activeEmail ? (
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => saveTopics.mutate()}
+              disabled={saveTopics.isPending}
+              className="min-h-9 border border-[var(--text)] px-3 text-sm font-semibold disabled:opacity-50"
+            >
+              {saveTopics.isPending ? topicSaving : topicSave}
+            </button>
+            {topicsNotice ? (
+              <p className="text-sm font-semibold text-[var(--text)]" role="status">
+                {topicsNotice}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
       {subscribedEmail ? (
         <div className="mt-4">
           {notice ? (
