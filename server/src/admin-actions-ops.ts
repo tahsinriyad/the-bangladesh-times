@@ -1435,8 +1435,9 @@ export const opsAdminActions = {
         { topics: string[] | null; emails: string[] }
       >();
       for (const row of subscriberRows) {
-        const picked = parseTopics(row.topics).filter((t) =>
-          allowedTopics.has(t),
+        const picked = parseTopics(row.topics).filter(
+          (t): t is (typeof BRIEFING_TOPICS)[number] =>
+            (allowedTopics as Set<string>).has(t),
         );
         const key = picked.length === 0 ? "" : [...picked].sort().join(",");
         const group = groups.get(key) ?? {
