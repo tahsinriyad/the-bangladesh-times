@@ -2745,6 +2745,7 @@ function Reader({
   onOpen,
   onToggle,
   onRelated,
+  footer,
 }: {
   article: Article;
   more: Article[];
@@ -2752,6 +2753,7 @@ function Reader({
   onOpen: (a: Article) => void;
   onToggle: (a: Article) => void;
   onRelated: (items: Article[]) => void;
+  footer: React.ReactNode;
 }) {
   const { t, lang, text, ready } = useUi();
   const shown = text(article);
@@ -3030,6 +3032,9 @@ function Reader({
           </section>
         ) : null}
       </div>
+      {/* The page footer lives underneath this fixed overlay, so the
+          reader renders the same footer at the bottom of its scroll. */}
+      {footer}
     </div>
   );
 }
@@ -3159,6 +3164,164 @@ function PhotoLightbox({
         </div>
       </div>
     </div>
+  );
+}
+
+
+/* ------------------------- site footer (shared) ------------------------- */
+
+// The page footer, shared by the homepage and the story reader. The
+// reader is a fixed full-screen overlay, so the footer underneath the
+// page is hidden while a story is open — the reader renders this same
+// footer at the bottom of its own scroll area instead, so every footer
+// link, the source logos and the developer credit are reachable from
+// inside a story too.
+function SiteFooter({
+  onOpenPage,
+  onOpenSeo,
+  onOpenDeveloper,
+  page,
+  seoOpen,
+  lastUpdated,
+  total,
+  showEditionCount,
+}: {
+  onOpenPage: (key: PageKey) => void;
+  onOpenSeo: () => void;
+  onOpenDeveloper: () => void;
+  page: PageKey | null;
+  seoOpen: boolean;
+  lastUpdated: string | null;
+  total: number;
+  showEditionCount: boolean;
+}) {
+  const { t, lang } = useUi();
+  const extra = EXTRA_STRINGS[lang];
+  return (
+  <footer className="border-t-2 border-[var(--text)]">
+    <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+      <p>
+        <span className="sr-only">The Bangladesh Times</span>
+        <img
+          src={wordmarkColor}
+          alt=""
+          onError={(e) => {
+            e.currentTarget.style.display = "none";
+          }}
+          className="brand-panel mx-auto block h-auto w-full max-w-xs"
+        />
+      </p>
+      <p className="mx-auto mt-3 max-w-2xl text-center text-sm leading-relaxed text-[var(--dim)]">
+        {t.footerAbout}
+      </p>
+      <nav
+        className="mt-5 flex flex-wrap justify-center gap-x-1 gap-y-1"
+        aria-label={extra.pageAbout}
+      >
+        {(
+          [
+            ["about", EXTRA_STRINGS[lang].pageAbout],
+            ["privacy", EXTRA_STRINGS[lang].pagePrivacy],
+            ["contact", EXTRA_STRINGS[lang].pageContact],
+            ["terms", EXTRA_STRINGS[lang].pageTerms],
+            ["disclaimer", EXTRA_STRINGS[lang].pageDisclaimer],
+            ["cookies", EXTRA_STRINGS[lang].pageCookies],
+          ] as [PageKey, string][]
+        ).map(([key, label], i) => (
+          <span key={key} className="inline-flex items-center">
+            {i > 0 ? (
+              <span aria-hidden="true" className="mx-1.5 text-[var(--border)]">
+                ·
+              </span>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => onOpenPage(key)}
+              aria-current={page === key ? "page" : undefined}
+              className={`rounded-full px-2 py-1 text-sm font-semibold transition-colors hover:text-[var(--accent-2)] ${
+                page === key ? "text-[var(--accent-2)] underline underline-offset-4" : "text-[var(--text)]"
+              }`}
+            >
+              {label}
+            </button>
+          </span>
+        ))}
+        <span className="inline-flex items-center">
+          <span aria-hidden="true" className="mx-1.5 text-[var(--border)]">
+            ·
+          </span>
+          <button
+            type="button"
+            onClick={onOpenSeo}
+            aria-current={seoOpen ? "page" : undefined}
+            className={`rounded-full px-2 py-1 text-sm font-semibold transition-colors hover:text-[var(--accent-2)] ${
+              seoOpen ? "text-[var(--accent-2)] underline underline-offset-4" : "text-[var(--text)]"
+            }`}
+          >
+            {extra.seoTitle}
+          </button>
+        </span>
+
+      </nav>
+      <p className="mt-4 text-center text-[11px] font-bold uppercase tracking-[0.18em] text-[var(--dim)]">
+        {extra.footerFrom}
+      </p>
+      <div className="mt-3 flex flex-wrap items-center justify-center gap-2.5">
+        {FOOTER_SOURCES.map((s) => (
+          <a
+            key={s.name}
+            href={s.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={s.name}
+            title={s.name}
+            className={`flex min-h-14 flex-col items-center justify-center rounded-lg bg-white px-1.5 py-1.5 shadow-sm ring-1 ring-black/10 transition-transform hover:scale-105 ${
+              s.wide ? "w-[124px]" : "w-[76px]"
+            }`}
+          >
+            <img
+              src={s.logo}
+              alt={s.name}
+              loading="lazy"
+              onError={(e) => {
+                // Never show a broken-image icon: hide the whole tile.
+                const tile = e.currentTarget.closest("a");
+                if (tile) (tile as HTMLElement).style.display = "none";
+              }}
+              className={s.wide ? "h-5 w-auto max-w-full" : "h-7 w-7 object-contain"}
+            />
+            <span className="mt-1.5 text-center text-[10px] font-semibold leading-tight text-slate-700">
+              {s.name}
+            </span>
+          </a>
+        ))}
+      </div>
+      {lastUpdated ? (
+        <p className="mt-4 text-center text-xs text-[var(--dim)]">
+          {t.lastUpdatedLabel} {fullDateTime(lastUpdated, lang)}
+          {showEditionCount
+            ? ` ${fill(t.editionCount, {
+                count: total.toLocaleString(localeOf(lang)),
+              })}`
+            : ""}
+        </p>
+      ) : null}
+      <p className="mt-3 text-center text-xs text-[var(--dim)]">
+        © {new Date().getFullYear()} The Bangladesh Times
+      </p>
+      <p className="mt-2 text-center text-xs text-[var(--dim)]">
+        Developed by{" "}
+        <button
+          type="button"
+          onClick={() => onOpenDeveloper()}
+          aria-haspopup="dialog"
+          className="font-semibold text-[var(--accent-2)] underline underline-offset-2 hover:text-[var(--accent)]"
+        >
+          Tahsinullah Riyad
+        </button>
+      </p>
+    </div>
+  </footer>
   );
 }
 
@@ -4878,130 +5041,18 @@ export function App() {
       </main>
 
       {/* Footer */}
-      <footer className="border-t-2 border-[var(--text)]">
-        <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-          <p>
-            <span className="sr-only">The Bangladesh Times</span>
-            <img
-              src={wordmarkColor}
-              alt=""
-              onError={(e) => {
-                e.currentTarget.style.display = "none";
-              }}
-              className="brand-panel mx-auto block h-auto w-full max-w-xs"
-            />
-          </p>
-          <p className="mx-auto mt-3 max-w-2xl text-center text-sm leading-relaxed text-[var(--dim)]">
-            {t.footerAbout}
-          </p>
-          <nav
-            className="mt-5 flex flex-wrap justify-center gap-x-1 gap-y-1"
-            aria-label={EXTRA_STRINGS[lang].pageAbout}
-          >
-            {(
-              [
-                ["about", EXTRA_STRINGS[lang].pageAbout],
-                ["privacy", EXTRA_STRINGS[lang].pagePrivacy],
-                ["contact", EXTRA_STRINGS[lang].pageContact],
-                ["terms", EXTRA_STRINGS[lang].pageTerms],
-                ["disclaimer", EXTRA_STRINGS[lang].pageDisclaimer],
-                ["cookies", EXTRA_STRINGS[lang].pageCookies],
-              ] as [PageKey, string][]
-            ).map(([key, label], i) => (
-              <span key={key} className="inline-flex items-center">
-                {i > 0 ? (
-                  <span aria-hidden="true" className="mx-1.5 text-[var(--border)]">
-                    ·
-                  </span>
-                ) : null}
-                <button
-                  type="button"
-                  onClick={() => openPage(key)}
-                  aria-current={page === key ? "page" : undefined}
-                  className={`rounded-full px-2 py-1 text-sm font-semibold transition-colors hover:text-[var(--accent-2)] ${
-                    page === key ? "text-[var(--accent-2)] underline underline-offset-4" : "text-[var(--text)]"
-                  }`}
-                >
-                  {label}
-                </button>
-              </span>
-            ))}
-            <span className="inline-flex items-center">
-              <span aria-hidden="true" className="mx-1.5 text-[var(--border)]">
-                ·
-              </span>
-              <button
-                type="button"
-                onClick={openSeo}
-                aria-current={seoOpen ? "page" : undefined}
-                className={`rounded-full px-2 py-1 text-sm font-semibold transition-colors hover:text-[var(--accent-2)] ${
-                  seoOpen ? "text-[var(--accent-2)] underline underline-offset-4" : "text-[var(--text)]"
-                }`}
-              >
-                {EXTRA_STRINGS[lang].seoTitle}
-              </button>
-            </span>
-
-          </nav>
-          <p className="mt-4 text-center text-[11px] font-bold uppercase tracking-[0.18em] text-[var(--dim)]">
-            {EXTRA_STRINGS[lang].footerFrom}
-          </p>
-          <div className="mt-3 flex flex-wrap items-center justify-center gap-2.5">
-            {FOOTER_SOURCES.map((s) => (
-              <a
-                key={s.name}
-                href={s.href}
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label={s.name}
-                title={s.name}
-                className={`flex min-h-14 flex-col items-center justify-center rounded-lg bg-white px-1.5 py-1.5 shadow-sm ring-1 ring-black/10 transition-transform hover:scale-105 ${
-                  s.wide ? "w-[124px]" : "w-[76px]"
-                }`}
-              >
-                <img
-                  src={s.logo}
-                  alt={s.name}
-                  loading="lazy"
-                  onError={(e) => {
-                    // Never show a broken-image icon: hide the whole tile.
-                    const tile = e.currentTarget.closest("a");
-                    if (tile) (tile as HTMLElement).style.display = "none";
-                  }}
-                  className={s.wide ? "h-5 w-auto max-w-full" : "h-7 w-7 object-contain"}
-                />
-                <span className="mt-1.5 text-center text-[10px] font-semibold leading-tight text-slate-700">
-                  {s.name}
-                </span>
-              </a>
-            ))}
-          </div>
-          {main.data?.lastUpdated ? (
-            <p className="mt-4 text-center text-xs text-[var(--dim)]">
-              {t.lastUpdatedLabel} {fullDateTime(main.data.lastUpdated, lang)}
-              {!searching && !isSaved && !isHistory && !isLive && !filtersActive
-                ? ` ${fill(t.editionCount, {
-                    count: main.data.total.toLocaleString(localeOf(lang)),
-                  })}`
-                : ""}
-            </p>
-          ) : null}
-          <p className="mt-3 text-center text-xs text-[var(--dim)]">
-            © {new Date().getFullYear()} The Bangladesh Times
-          </p>
-          <p className="mt-2 text-center text-xs text-[var(--dim)]">
-            Developed by{" "}
-            <button
-              type="button"
-              onClick={() => setDeveloperOpen(true)}
-              aria-haspopup="dialog"
-              className="font-semibold text-[var(--accent-2)] underline underline-offset-2 hover:text-[var(--accent)]"
-            >
-              Tahsinullah Riyad
-            </button>
-          </p>
-        </div>
-      </footer>
+      <SiteFooter
+        onOpenPage={openPage}
+        onOpenSeo={openSeo}
+        onOpenDeveloper={() => setDeveloperOpen(true)}
+        page={page}
+        seoOpen={seoOpen}
+        lastUpdated={main.data?.lastUpdated ?? null}
+        total={main.data?.total ?? 0}
+        showEditionCount={
+          !searching && !isSaved && !isHistory && !isLive && !filtersActive
+        }
+      />
 
 
 
@@ -5013,6 +5064,20 @@ export function App() {
           onOpen={openArticle}
           onToggle={onToggle}
           onRelated={registerRelated}
+          footer={
+            <SiteFooter
+              onOpenPage={openPage}
+              onOpenSeo={openSeo}
+              onOpenDeveloper={() => setDeveloperOpen(true)}
+              page={page}
+              seoOpen={seoOpen}
+              lastUpdated={main.data?.lastUpdated ?? null}
+              total={main.data?.total ?? 0}
+              showEditionCount={
+                !searching && !isSaved && !isHistory && !isLive && !filtersActive
+              }
+            />
+          }
         />
       ) : null}
 

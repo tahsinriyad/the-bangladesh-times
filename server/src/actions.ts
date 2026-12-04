@@ -111,6 +111,11 @@ const FEEDS: FeedDef[] = [
   { source: "আজকের পত্রিকা", url: "https://www.ajkerpatrika.com/feed", section: "bangla", language: "bn" },
   { source: "Google News", url: "https://news.google.com/rss?hl=en&gl=BD&ceid=BD:en", section: "top", language: "en" },
   { source: "Google News", url: "https://news.google.com/rss?hl=bn&gl=BD&ceid=BD:bn", section: "bangla", language: "bn" },
+  // Reuters: its own RSS is bot-blocked (401 / JS challenge from a
+  // server fetch), so its stories come through a Google News site
+  // search, like Samakal and Jugantor below — every item's own
+  // <source> is "Reuters", so attribution stays "Reuters".
+  { source: "Reuters", url: "https://news.google.com/rss/search?q=site:reuters.com&hl=en&gl=US&ceid=US:en", section: "world", language: "en" },
   { source: "Google News", url: "https://news.google.com/rss/search?q=site:samakal.com&hl=bn&gl=BD&ceid=BD:bn", section: "bangla", language: "bn" },
   { source: "Google News", url: "https://news.google.com/rss/search?q=site:jugantor.com&hl=bn&gl=BD&ceid=BD:bn", section: "bangla", language: "bn" },
 ];
