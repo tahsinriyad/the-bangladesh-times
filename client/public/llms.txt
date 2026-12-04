@@ -6,8 +6,8 @@
 > refreshed every 15 minutes and the live blog updates every minute.
 
 - Website: https://thebangladeshtimes.asf.run/
-- About: https://thebangladeshtimes.asf.run/?page=about
-- FAQ: https://thebangladeshtimes.asf.run/?page=faq
+- About: https://thebangladeshtimes.asf.run/about
+- FAQ: https://thebangladeshtimes.asf.run/faq
 - Sitemap: https://thebangladeshtimes.asf.run/sitemap.xml
 - Contact email: info@thebangladeshtimes.asf.run
 - Developer: Tahsinullah Riyad, full-stack developer (MERN) — tahsinullahriyad@gmail.com

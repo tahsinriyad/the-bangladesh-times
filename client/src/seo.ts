@@ -10,15 +10,42 @@
 // also gets a NewsArticle JSON-LD block crediting its publisher.
 //
 // URLs are real and deep-linkable: the front page is the bare origin,
-// a section is ?section=<key>, a trust page ?page=<key>, a search
+// a section is ?section=<key>, a trust page is a clean path (/about,
+// /faq, /privacy, /contact, /terms, /disclaimer, /cookies — the old
+// ?page=<key> form still opens the same page, see App.tsx), a search
 // ?q=<terms>, an opened story ?story=<id>, and a non-default language
 // adds &lang=<code>. App reads the same parameters on load, so every
 // URL the head advertises is a URL that opens that exact view.
+// A trust page's clean path and a story's /news/<slug>-<id> path share
+// one scheme: a page lives at /<key>, a story under /news/ — a story
+// slug can never collide with a trust-page path.
 
 import { LANG_CODES, type LangCode } from "./i18n";
 
 export const SITE_ORIGIN = "https://thebangladeshtimes.asf.run";
 export const SITE_NAME = "The Bangladesh Times";
+
+/** The trust pages that have clean direct URLs (/about, /faq, …). */
+export const TRUST_PAGES: readonly string[] = [
+  "about",
+  "faq",
+  "privacy",
+  "contact",
+  "terms",
+  "disclaimer",
+  "cookies",
+];
+
+/** True when the page key is a trust page with a clean URL. The
+ *  internal "seo" debug view keeps its legacy ?page=seo form. */
+export function isTrustPage(page: string | undefined): boolean {
+  return !!page && TRUST_PAGES.includes(page);
+}
+
+/** The clean local path for a trust page, e.g. "/about". */
+export function trustPagePath(page: string): string {
+  return `/${page}`;
+}
 
 export type UrlParams = {
   section?: string;
@@ -33,7 +60,9 @@ function queryString(params: UrlParams): string {
   if (params.section && params.section !== "front") {
     qs.set("section", params.section);
   }
-  if (params.page) qs.set("page", params.page);
+  // A trust page lives in the path now, not the query — only the
+  // non-trust "seo" view still carries ?page=.
+  if (params.page && !isTrustPage(params.page)) qs.set("page", params.page);
   if (params.story != null) qs.set("story", String(params.story));
   if (params.q) qs.set("q", params.q);
   if (params.lang && params.lang !== "en") qs.set("lang", params.lang);
@@ -43,13 +72,22 @@ function queryString(params: UrlParams): string {
 
 /** The canonical absolute URL for a view (or a story) of the portal. */
 export function siteUrl(params: UrlParams): string {
+  if (params.page && isTrustPage(params.page)) {
+    return `${SITE_ORIGIN}${trustPagePath(params.page)}${queryString(params)}`;
+  }
   return `${SITE_ORIGIN}/${queryString(params)}`;
 }
 
-/** The same URL as a local path, for history.replaceState. */
+/** The same URL as a local path, for history.replaceState. The path
+ *  is derived from the view, never carried over from whatever the
+ *  reader was on before — opening a story from /about lands on
+ *  /?story=<id> (the headline-URL work owns /news/ paths), opening a
+ *  trust page lands on its clean path. */
 export function localUrl(params: UrlParams): string {
-  const path = typeof window !== "undefined" ? window.location.pathname : "/";
-  return `${path}${queryString(params)}`;
+  if (params.page && isTrustPage(params.page)) {
+    return `${trustPagePath(params.page)}${queryString(params)}`;
+  }
+  return `/${queryString(params)}`;
 }
 
 /* --------------------------- per-view metadata --------------------------- */
