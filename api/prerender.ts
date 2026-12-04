@@ -337,6 +337,7 @@ async function loadShell(): Promise<string> {
     '    <meta charset="utf-8" />',
     '    <meta name="viewport" content="width=device-width, initial-scale=1" />',
     "    <title>The Bangladesh Times</title>",
+    '    <meta name="msvalidate.01" content="F7C03920990146CD83FA096759FE8CC7" />',
     '    <meta name="description" content="" />',
     `    <link rel="canonical" href="${ORIGIN}/" />`,
     '    <meta property="og:type" content="website" />',
