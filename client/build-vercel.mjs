@@ -152,8 +152,8 @@ async function main() {
   console.log(`html index.html`);
 
   // 4. Static root files: everything in client/public/ is copied
-  //    verbatim to the site root (favicon.png, apple-touch-icon.png,
-  //    favicon.ico, and — once placed — sw.js for push ads). These files
+  //    verbatim to the site root (favicon.png, apple-touch-icon.png
+  //    and favicon.ico). These files
   //    must live at the domain root, outside the hashed assets, and the
   //    build wipes dist/ first, so copying here is what makes them
   //    survive every rebuild. Files are copied as-is: no hashing, no

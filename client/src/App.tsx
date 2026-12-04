@@ -30,15 +30,6 @@ import {
 } from "./i18n";
 import { PAGE_DOCS, type PageKey } from "./pages";
 import {
-  disablePushNotifications,
-  enablePushNotifications,
-  getPushChoice,
-  isPushOn,
-  pushSupported,
-  sessionSkipped,
-  setPushChoice,
-} from "./pushAds";
-import {
   SEO_VIEWS,
   SITE_ORIGIN,
   applyPageMeta,
@@ -882,60 +873,6 @@ function Kicker({ article }: { article: Article }) {
     <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-[var(--accent)]">
       {sectionLabel(t, article.section)}
     </p>
-  );
-}
-
-/* --------------------------------- ad slots -------------------------------- */
-
-function AdSlot({
-  variant,
-  className = "",
-}: {
-  variant: "leaderboard" | "in-feed" | "sidebar" | "inline";
-  className?: string;
-}) {
-  const { t } = useUi();
-  // Once the Monetag In-Page Push tag (loaded directly in <head> in
-  // index.html, so it is on every page) has actually loaded, its own
-  // page — so the empty dashed "Your ad here" boxes close up instead
-  // of sitting empty on every page. If the tag never loads (blocked /
-  // offline), the placeholders stay exactly as before.
-  const [adsLive, setAdsLive] = useState(
-    () =>
-      typeof window !== "undefined" &&
-      Boolean(
-        (window as unknown as { __tbtAdsLive?: boolean }).__tbtAdsLive,
-      ),
-  );
-  useEffect(() => {
-    if (adsLive) return;
-    const onLive = () => setAdsLive(true);
-    window.addEventListener("tbt-ads-live", onLive);
-    return () => window.removeEventListener("tbt-ads-live", onLive);
-  }, [adsLive]);
-  if (adsLive) return null;
-  const heights: Record<typeof variant, string> = {
-    leaderboard: "min-h-24",
-    "in-feed": "min-h-56",
-    sidebar: "min-h-72",
-    inline: "min-h-28",
-  };
-  return (
-    <div
-      role="complementary"
-      aria-label={t.advertisement}
-      className={`flex flex-col border border-dashed border-[var(--border)] bg-[var(--space-surface-alt)] ${heights[variant]} ${className}`}
-    >
-      <p className="border-b border-dashed border-[var(--border)] py-1 text-center text-[10px] uppercase tracking-[0.3em] text-[var(--dim)]">
-        {t.advertisement}
-      </p>
-      <div className="flex flex-1 flex-col items-center justify-center px-4 py-4 text-center">
-        <p className="font-news text-xl italic text-[var(--dim)]">{t.yourAdHere}</p>
-        <p className="mt-1 max-w-xs text-xs leading-relaxed text-[var(--dim)]">
-          {t.adText}
-        </p>
-      </div>
-    </div>
   );
 }
 
@@ -1982,8 +1919,6 @@ function Reader({
           </>
         )}
 
-        <AdSlot variant="inline" className="mt-8" />
-
         <a
           href={article.url}
           target="_blank"
@@ -2203,48 +2138,6 @@ export function App() {
     document.head.appendChild(touch);
   }, []);
 
-  // Push-notification opt-in (Monetag worker, /sw.js): never prompt on
-  // load. The small banner appears only after the reader has engaged
-  // — scrolled a little, or spent ~30 seconds reading — and only when
-  // no choice is remembered yet. A dismissal or denial is remembered
-  // and never asked again; the footer switch turns it back on.
-  const [pushBanner, setPushBanner] = useState(false);
-  const [pushOn, setPushOn] = useState<boolean>(() => isPushOn());
-  const pushArmed = useRef(false);
-  useEffect(() => {
-    if (!pushSupported() || getPushChoice() !== null || sessionSkipped()) {
-      return;
-    }
-    const show = () => {
-      if (pushArmed.current) return;
-      pushArmed.current = true;
-      setPushBanner(true);
-    };
-    const onScroll = () => {
-      if (window.scrollY > 400) show();
-    };
-    window.addEventListener("scroll", onScroll, { passive: true });
-    const timer = window.setTimeout(show, 30000);
-    return () => {
-      window.removeEventListener("scroll", onScroll);
-      window.clearTimeout(timer);
-    };
-  }, []);
-  // Runs only from a direct tap (banner Allow, or the footer switch),
-  // so the browser permission prompt is never sprung on the reader.
-  const enablePush = async () => {
-    setPushBanner(false);
-    const result = await enablePushNotifications();
-    setPushOn(result === "granted");
-  };
-  const togglePush = async () => {
-    if (pushOn) {
-      await disablePushNotifications();
-      setPushOn(false);
-    } else {
-      await enablePush();
-    }
-  };
 
   const [tab, setTab] = useState<TabKey>(() => initialTab());
   // A trust page (About, Privacy, …) opened from the footer replaces
@@ -3100,9 +2993,6 @@ export function App() {
           <p className="mt-2 text-sm text-[var(--dim)]">{searchHint}</p>
         ) : null}
 
-        {tab === "front" && !searching ? (
-          <AdSlot variant="leaderboard" className="mt-4" />
-        ) : null}
 
         {/* Body states */}
         {main.isPending ? (
@@ -3471,7 +3361,6 @@ export function App() {
                   {gridStories.slice(0, 4).map((a) => (
                     <StoryCard key={a.id} article={a} onOpen={openArticle} onToggle={onToggle} />
                   ))}
-                  <AdSlot variant="in-feed" className="mb-5" />
                   {gridStories.slice(4).map((a) => (
                     <StoryCard key={a.id} article={a} onOpen={openArticle} onToggle={onToggle} />
                   ))}
@@ -3497,7 +3386,6 @@ export function App() {
                     </div>
                   ))}
                 </div>
-                <AdSlot variant="sidebar" className="mt-6" />
               </aside>
             </div>
 
@@ -3772,7 +3660,6 @@ export function App() {
                 <ThumbRow key={a.id} article={a} onOpen={openArticle} onToggle={onToggle} />
               ))}
             </div>
-            <AdSlot variant="leaderboard" className="my-5" />
             <div>
               {rest.slice(5).map((a) => (
                 <ThumbRow key={a.id} article={a} onOpen={openArticle} onToggle={onToggle} />
@@ -3849,23 +3736,7 @@ export function App() {
                 {EXTRA_STRINGS[lang].seoTitle}
               </button>
             </span>
-            {pushSupported() ? (
-              <span className="inline-flex items-center">
-                <span aria-hidden="true" className="mx-1.5 text-[var(--border)]">
-                  ·
-                </span>
-                <button
-                  type="button"
-                  onClick={togglePush}
-                  aria-pressed={pushOn}
-                  className="rounded-full px-2 py-1 text-sm font-semibold text-[var(--text)] transition-colors hover:text-[var(--accent-2)]"
-                >
-                  {pushOn
-                    ? EXTRA_STRINGS[lang].pushOn
-                    : EXTRA_STRINGS[lang].pushOff}
-                </button>
-              </span>
-            ) : null}
+
           </nav>
           <p className="mt-4 text-center text-[11px] font-bold uppercase tracking-[0.18em] text-[var(--dim)]">
             {EXTRA_STRINGS[lang].footerFrom}
@@ -3895,45 +3766,7 @@ export function App() {
         </div>
       </footer>
 
-      {/* Gentle push opt-in: a small dismissible bar, shown only after
-          the reader has engaged (see the effect above). It never blocks
-          the news, never appears on load, and never returns once the
-          reader dismisses or denies it. */}
-      {pushBanner ? (
-        <div
-          role="dialog"
-          aria-label={EXTRA_STRINGS[lang].pushTitle}
-          className="fixed inset-x-0 bottom-0 z-40 mx-auto w-full max-w-2xl px-3 pb-3"
-        >
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 shadow-lg">
-            <p className="text-sm font-bold">
-              {EXTRA_STRINGS[lang].pushTitle}
-            </p>
-            <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
-              {EXTRA_STRINGS[lang].pushBody}
-            </p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={enablePush}
-                className="rounded-full bg-[var(--accent-2)] px-4 py-2 text-sm font-bold text-white"
-              >
-                {EXTRA_STRINGS[lang].pushAllow}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPushChoice("dismissed");
-                  setPushBanner(false);
-                }}
-                className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-semibold"
-              >
-                {EXTRA_STRINGS[lang].pushDismiss}
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
+
 
       {readerArticle && isReady(readerArticle) ? (
         <Reader

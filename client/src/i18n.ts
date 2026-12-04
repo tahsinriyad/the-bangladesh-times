@@ -141,9 +141,6 @@ export type UiStrings = {
   hrAgo: string;
   dayAgo: string;
   daysAgo: string;
-  advertisement: string;
-  yourAdHere: string;
-  adText: string;
   publisher: string;
   topic: string;
   all: string;
@@ -344,10 +341,6 @@ const en: UiStrings = {
   hrAgo: "{n} hr ago",
   dayAgo: "1 day ago",
   daysAgo: "{n} days ago",
-  advertisement: "Advertisement",
-  yourAdHere: "Your ad here",
-  adText:
-    "This space is reserved for advertising. Reach readers across Bangladesh and the world.",
   publisher: "Publisher",
   topic: "Topic",
   all: "All",
@@ -563,10 +556,6 @@ const bn: UiStrings = {
   hrAgo: "{n} ঘণ্টা আগে",
   dayAgo: "১ দিন আগে",
   daysAgo: "{n} দিন আগে",
-  advertisement: "বিজ্ঞাপন",
-  yourAdHere: "আপনার বিজ্ঞাপন এখানে",
-  adText:
-    "এই জায়গাটি বিজ্ঞাপনের জন্য সংরক্ষিত। বাংলাদেশ ও সারা বিশ্বের পাঠকের কাছে পৌঁছান।",
   publisher: "প্রকাশক",
   topic: "বিষয়",
   all: "সব",
@@ -773,9 +762,6 @@ const hi: UiStrings = {
   hrAgo: "{n} घंटे पहले",
   dayAgo: "1 दिन पहले",
   daysAgo: "{n} दिन पहले",
-  advertisement: "विज्ञापन",
-  yourAdHere: "आपका विज्ञापन यहाँ",
-  adText: "यह स्थान विज्ञापन के लिए आरक्षित है। बांग्लादेश और दुनिया भर के पाठकों तक पहुँचें।",
   publisher: "प्रकाशक",
   topic: "विषय",
   all: "सभी",
@@ -973,9 +959,6 @@ const ur: UiStrings = {
   hrAgo: "{n} گھنٹے پہلے",
   dayAgo: "1 دن پہلے",
   daysAgo: "{n} دن پہلے",
-  advertisement: "اشتہار",
-  yourAdHere: "آپ کا اشتہار یہاں",
-  adText: "یہ جگہ اشتہارات کے لیے مخصوص ہے۔ بنگلہ دیش اور دنیا بھر کے قارئین تک پہنچیں۔",
   publisher: "ناشر",
   topic: "موضوع",
   all: "تمام",
@@ -1173,9 +1156,6 @@ const ar: UiStrings = {
   hrAgo: "قبل {n} ساعة",
   dayAgo: "قبل يوم واحد",
   daysAgo: "قبل {n} أيام",
-  advertisement: "إعلان",
-  yourAdHere: "إعلانك هنا",
-  adText: "هذه المساحة مخصصة للإعلانات. صل إلى القراء في بنغلاديش وحول العالم.",
   publisher: "الناشر",
   topic: "الموضوع",
   all: "الكل",
@@ -1321,8 +1301,7 @@ const es: UiStrings = {
   loadingTitle: "Preparando la portada…", loadingSub: "Recopilando las últimas noticias de Daca y del mundo.",
   loadErrorTitle: "No se pudo cargar la edición", loadErrorSub: "Algo salió mal al componer esta página.",
   tryAgain: "Intentar de nuevo", justNow: "Ahora mismo", minAgo: "hace {n} min", hrAgo: "hace {n} h",
-  dayAgo: "hace 1 día", daysAgo: "hace {n} días", advertisement: "Publicidad", yourAdHere: "Tu anuncio aquí",
-  adText: "Este espacio está reservado para publicidad. Llega a lectores de Bangladés y de todo el mundo.",
+  dayAgo: "hace 1 día", daysAgo: "hace {n} días",
   publisher: "Medio", topic: "Tema", all: "Todos", allTopics: "Todos los temas", clearFilters: "Borrar filtros",
   filterAria: "Filtrar historias por medio y tema", saveStory: "Guardar esta historia",
   removeSaved: "Quitar de guardadas", savedLabel: "Guardada", saveForLater: "Guardar para después",
@@ -1419,8 +1398,7 @@ const fr: UiStrings = {
   loadingTitle: "Préparation de la une…", loadingSub: "Collecte des dernières dépêches de Dacca et du monde entier.",
   loadErrorTitle: "Impossible de charger cette édition", loadErrorSub: "Un problème est survenu lors de la mise en page.",
   tryAgain: "Réessayer", justNow: "À l'instant", minAgo: "il y a {n} min", hrAgo: "il y a {n} h",
-  dayAgo: "il y a 1 jour", daysAgo: "il y a {n} jours", advertisement: "Publicité", yourAdHere: "Votre publicité ici",
-  adText: "Cet espace est réservé à la publicité. Touchez des lecteurs au Bangladesh et dans le monde entier.",
+  dayAgo: "il y a 1 jour", daysAgo: "il y a {n} jours",
   publisher: "Source", topic: "Sujet", all: "Toutes", allTopics: "Tous les sujets", clearFilters: "Effacer les filtres",
   filterAria: "Filtrer les articles par source et par sujet", saveStory: "Enregistrer cet article",
   removeSaved: "Retirer des enregistrés", savedLabel: "Enregistré", saveForLater: "Enregistrer pour plus tard",
@@ -1517,8 +1495,7 @@ const de: UiStrings = {
   loadingTitle: "Die Titelseite wird aufgebaut…", loadingSub: "Die neuesten Meldungen aus Dhaka und aller Welt werden gesammelt.",
   loadErrorTitle: "Die Ausgabe konnte nicht geladen werden", loadErrorSub: "Beim Zusammenstellen dieser Seite ist etwas schiefgegangen.",
   tryAgain: "Erneut versuchen", justNow: "Gerade eben", minAgo: "vor {n} Min.", hrAgo: "vor {n} Std.",
-  dayAgo: "vor 1 Tag", daysAgo: "vor {n} Tagen", advertisement: "Werbung", yourAdHere: "Ihre Werbung hier",
-  adText: "Dieser Platz ist für Werbung reserviert. Erreichen Sie Leser in Bangladesch und auf der ganzen Welt.",
+  dayAgo: "vor 1 Tag", daysAgo: "vor {n} Tagen",
   publisher: "Quelle", topic: "Thema", all: "Alle", allTopics: "Alle Themen", clearFilters: "Filter zurücksetzen",
   filterAria: "Meldungen nach Quelle und Thema filtern", saveStory: "Diese Meldung speichern",
   removeSaved: "Aus Gespeichert entfernen", savedLabel: "Gespeichert", saveForLater: "Für später speichern",
@@ -1615,8 +1592,7 @@ const ru: UiStrings = {
   loadingTitle: "Готовится главная страница…", loadingSub: "Собираются свежие новости из Дакки и со всего мира.",
   loadErrorTitle: "Не удалось загрузить выпуск", loadErrorSub: "При подготовке этой страницы что-то пошло не так.",
   tryAgain: "Попробовать снова", justNow: "Только что", minAgo: "{n} мин. назад", hrAgo: "{n} ч. назад",
-  dayAgo: "1 день назад", daysAgo: "{n} дн. назад", advertisement: "Реклама", yourAdHere: "Ваша реклама здесь",
-  adText: "Это место зарезервировано для рекламы. Охватите читателей в Бангладеш и по всему миру.",
+  dayAgo: "1 день назад", daysAgo: "{n} дн. назад",
   publisher: "Источник", topic: "Тема", all: "Все", allTopics: "Все темы", clearFilters: "Сбросить фильтры",
   filterAria: "Фильтровать новости по источнику и теме", saveStory: "Сохранить эту новость",
   removeSaved: "Убрать из сохранённых", savedLabel: "Сохранено", saveForLater: "Сохранить на потом",
@@ -1713,8 +1689,7 @@ const zh: UiStrings = {
   loadingTitle: "正在排版头版…", loadingSub: "正在汇集达卡和世界各地的最新消息。",
   loadErrorTitle: "本期加载失败", loadErrorSub: "排版此页面时出了点问题。",
   tryAgain: "重试", justNow: "刚刚", minAgo: "{n} 分钟前", hrAgo: "{n} 小时前",
-  dayAgo: "1 天前", daysAgo: "{n} 天前", advertisement: "广告", yourAdHere: "您的广告位",
-  adText: "此空间为广告预留。触达孟加拉国和世界各地的读者。",
+  dayAgo: "1 天前", daysAgo: "{n} 天前",
   publisher: "来源", topic: "话题", all: "全部", allTopics: "全部话题", clearFilters: "清除筛选",
   filterAria: "按来源和话题筛选新闻", saveStory: "收藏这条新闻",
   removeSaved: "从收藏中移除", savedLabel: "已收藏", saveForLater: "稍后阅读",
@@ -1939,12 +1914,6 @@ export type ExtraStrings = {
   seoCopied: string;
   seoDownload: string;
   seoUrls: string;
-  pushTitle: string;
-  pushBody: string;
-  pushAllow: string;
-  pushDismiss: string;
-  pushOn: string;
-  pushOff: string;
 };
 
 export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
@@ -1987,12 +1956,6 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     seoCopied: "Copied",
     seoDownload: "Download",
     seoUrls: "{count} URLs in the sitemap",
-    pushTitle: "Breaking news, straight to you",
-    pushBody: "Allow notifications and we will let you know when a big story breaks. Alerts arrive through our push partner Monetag \u2014 one tap turns them off, anytime.",
-    pushAllow: "Allow notifications",
-    pushDismiss: "Not now",
-    pushOn: "Push notifications: on",
-    pushOff: "Push notifications: off",
   },
   bn: {
     marketsUnavailable: "বাজারের তথ্য এখন পাওয়া যাচ্ছে না — কিছুক্ষণ পরে আবার দেখুন",
@@ -2033,12 +1996,6 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     seoCopied: "কপি হয়েছে",
     seoDownload: "ডাউনলোড",
     seoUrls: "সাইটম্যাপে {count}টি URL",
-    pushTitle: "ব্রেকিং নিউজ, সরাসরি আপনার কাছে",
-    pushBody: "নোটিফিকেশন চালু করলে বড় খবর এলেই জানিয়ে দেব। সতর্কবার্তা আসে আমাদের পুশ-সহযোগী Monetag-এর মাধ্যমে — এক ছোঁয়ায় যেকোনো সময় বন্ধ করা যায়।",
-    pushAllow: "নোটিফিকেশন চালু করুন",
-    pushDismiss: "এখন নয়",
-    pushOn: "পুশ নোটিফিকেশন: চালু",
-    pushOff: "পুশ নোটিফিকেশন: বন্ধ",
   },
   hi: {
     marketsUnavailable: "बाज़ार डेटा उपलब्ध नहीं है — थोड़ी देर बाद फिर देखें",
@@ -2079,12 +2036,6 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     seoCopied: "कॉपी हो गया",
     seoDownload: "डाउनलोड",
     seoUrls: "साइटमैप में {count} URL",
-    pushTitle: "ब्रेकिंग न्यूज़, सीधे आप तक",
-    pushBody: "नोटिफिकेशन चालू करें — बड़ी खबर आते ही हम बता देंगे। अलर्ट हमारे पुश पार्टनर Monetag से आते हैं — एक टैप से कभी भी बंद करें।",
-    pushAllow: "नोटिफिकेशन चालू करें",
-    pushDismiss: "अभी नहीं",
-    pushOn: "पुश नोटिफिकेशन: चालू",
-    pushOff: "पुश नोटिफिकेशन: बंद",
   },
   ur: {
     marketsUnavailable: "مارکیٹ ڈیٹا دستیاب نہیں — تھوڑی دیر بعد دوبارہ دیکھیں",
@@ -2125,12 +2076,6 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     seoCopied: "کاپی ہو گیا",
     seoDownload: "ڈاؤن لوڈ",
     seoUrls: "سائٹ میپ میں {count} یو آر ایل",
-    pushTitle: "بریکنگ نیوز، براہ راست آپ تک",
-    pushBody: "اطلاعات آن کریں — بڑی خبر آتے ہی ہم بتا دیں گے۔ الرٹس ہمارے پش پارٹنر Monetag سے آتے ہیں — ایک ٹیپ سے کسی بھی وقت بند کریں۔",
-    pushAllow: "اطلاعات آن کریں",
-    pushDismiss: "ابھی نہیں",
-    pushOn: "پش اطلاعات: آن",
-    pushOff: "پش اطلاعات: آف",
   },
   ar: {
     marketsUnavailable: "بيانات الأسواق غير متاحة — تحقق مرة أخرى قريبًا",
@@ -2170,12 +2115,6 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     seoCopied: "تم النسخ",
     seoDownload: "تنزيل",
     seoUrls: "{count} رابط في خريطة الموقع",
-    pushTitle: "الأخبار العاجلة، مباشرة إليك",
-    pushBody: "اسمح بالإشعارات وسنخبرك فور وقوع خبر مهم. تصل التنبيهات عبر شريكنا Monetag — ويمكنك إيقافها بنقرة واحدة في أي وقت.",
-    pushAllow: "السماح بالإشعارات",
-    pushDismiss: "ليس الآن",
-    pushOn: "الإشعارات: مفعّلة",
-    pushOff: "الإشعارات: متوقفة",
   },
   es: {
     marketsUnavailable: "Datos de mercados no disponibles: vuelve a comprobarlo en breve",
@@ -2216,12 +2155,6 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     seoCopied: "Copiado",
     seoDownload: "Descargar",
     seoUrls: "{count} URL en el mapa del sitio",
-    pushTitle: "Última hora, directamente para ti",
-    pushBody: "Activa las notificaciones y te avisaremos cuando haya una gran noticia. Las alertas llegan a través de nuestro socio Monetag: se apagan con un toque, cuando quieras.",
-    pushAllow: "Activar notificaciones",
-    pushDismiss: "Ahora no",
-    pushOn: "Notificaciones: activadas",
-    pushOff: "Notificaciones: desactivadas",
   },
   fr: {
     marketsUnavailable: "Données de marché indisponibles — réessayez bientôt",
@@ -2262,12 +2195,6 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     seoCopied: "Copié",
     seoDownload: "Télécharger",
     seoUrls: "{count} URL dans le plan du site",
-    pushTitle: "Les dernières infos, directement pour vous",
-    pushBody: "Activez les notifications et nous vous préviendrons dès qu'une grande nouvelle tombe. Les alertes arrivent via notre partenaire Monetag : un geste suffit pour les couper, à tout moment.",
-    pushAllow: "Activer les notifications",
-    pushDismiss: "Pas maintenant",
-    pushOn: "Notifications : activées",
-    pushOff: "Notifications : désactivées",
   },
   de: {
     marketsUnavailable: "Marktdaten nicht verfügbar — bitte später erneut prüfen",
@@ -2309,12 +2236,6 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     seoCopied: "Kopiert",
     seoDownload: "Herunterladen",
     seoUrls: "{count} URLs in der Sitemap",
-    pushTitle: "Eilmeldungen direkt zu dir",
-    pushBody: "Aktiviere Benachrichtigungen und wir melden uns, sobald eine große Nachricht eintrifft. Die Hinweise kommen über unseren Push-Partner Monetag — mit einem Tipp jederzeit wieder aus.",
-    pushAllow: "Benachrichtigungen aktivieren",
-    pushDismiss: "Jetzt nicht",
-    pushOn: "Push-Mitteilungen: ein",
-    pushOff: "Push-Mitteilungen: aus",
   },
   ru: {
     marketsUnavailable: "Данные рынков недоступны — проверьте чуть позже",
@@ -2355,12 +2276,6 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     seoCopied: "Скопировано",
     seoDownload: "Скачать",
     seoUrls: "URL в карте сайта: {count}",
-    pushTitle: "Срочные новости — сразу вам",
-    pushBody: "Включите уведомления, и мы сообщим, когда произойдёт что-то важное. Оповещения приходят через нашего партнёра Monetag — отключаются одним касанием в любой момент.",
-    pushAllow: "Включить уведомления",
-    pushDismiss: "Не сейчас",
-    pushOn: "Уведомления: включены",
-    pushOff: "Уведомления: выключены",
   },
   zh: {
     marketsUnavailable: "市场数据暂不可用——请稍后再查看",
@@ -2400,12 +2315,6 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     seoCopied: "已复制",
     seoDownload: "下载",
     seoUrls: "站点地图共 {count} 个网址",
-    pushTitle: "突发新闻，直接送达",
-    pushBody: "开启通知，有重大新闻时我们会第一时间告诉你。提醒由我们的推送合作伙伴 Monetag 发送，随时一点即可关闭。",
-    pushAllow: "开启通知",
-    pushDismiss: "暂不",
-    pushOn: "推送通知：已开启",
-    pushOff: "推送通知：已关闭",
   },
 };
 

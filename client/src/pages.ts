@@ -67,16 +67,9 @@ const en: Record<PageKey, PageDoc> = {
         ],
       },
       {
-        heading: "Push notifications",
-        paragraphs: [
-          "Push notifications are off unless you choose them. If you tap Allow on the notification prompt, your browser creates a push subscription — a random address and keys that let a notification reach your device — and shares it with our push-delivery partner, Monetag (3nbf4.com), so breaking-news alerts can be sent to you. No name, email address or account is needed, and the subscription does not identify you to us.",
-          "Notifications are sent by Monetag's service on our behalf and may include sponsored messages as well as news alerts. You can turn notifications off at any time from the Push notifications switch in the footer of this site, or from your browser's site settings; turning them off removes the subscription and no further notifications are sent.",
-        ],
-      },
-      {
         heading: "What we do not do",
         paragraphs: [
-          "We do not sell, rent or trade reader information. In-page advertisements on this portal are served by Monetag (nap5k.com, zone 12422549): a small ad tag loads directly in the page head on every page and may show in-page ads in the spaces set aside for advertising. Monetag may set advertising cookies under its own policy. Push notifications are separate, and only if you choose them — they are delivered through Monetag, as described in the Push notifications section below. Story photographs are served from the publishers' own content networks; those networks receive the same request any image on the web receives.",
+          "We do not sell, rent or trade reader information. This portal carries no advertising: no advertising network is loaded, no advertising cookies are set, and no space on any page is sold to advertisers. Story photographs are served from the publishers' own content networks; those networks receive the same request any image on the web receives.",
           "We do not build profiles of readers, and we do not combine information across services.",
         ],
       },
@@ -208,7 +201,7 @@ const en: Record<PageKey, PageDoc> = {
       {
         heading: "Third parties",
         paragraphs: [
-          "Story photographs load from the publishers' own content networks, which may use their own technical cookies under their own policies; we do not control those. In-page advertisements are served by Monetag (nap5k.com), which may use advertising cookies under its own policy; we do not control those. This policy was updated when in-page advertising was introduced.",
+          "Story photographs load from the publishers' own content networks, which may use their own technical cookies under their own policies; we do not control those.",
         ],
       },
       {
@@ -266,16 +259,9 @@ const bn: Record<PageKey, PageDoc> = {
         ],
       },
       {
-        heading: "পুশ নোটিফিকেশন",
-        paragraphs: [
-          "পুশ নোটিফিকেশন বন্ধ থাকে, যতক্ষণ না আপনি নিজে চালু করছেন। নোটিফিকেশনের প্রম্পটে Allow চাপলে আপনার ব্রাউজার একটি পুশ সাবস্ক্রিপশন তৈরি করে — একটি এলোমেলো ঠিকানা ও চাবি, যার মাধ্যমে আপনার ডিভাইসে নোটিফিকেশন পৌঁছায় — এবং তা আমাদের পুশ-ডেলিভারি সহযোগী Monetag (3nbf4.com)-এর সঙ্গে ভাগ করে, যাতে ব্রেকিং নিউজের সতর্কবার্তা আপনাকে পাঠানো যায়। এর জন্য নাম, ইমেইল ঠিকানা বা অ্যাকাউন্টের দরকার নেই, আর এই সাবস্ক্রিপশন দিয়ে আমরা আপনাকে শনাক্ত করতে পারি না।",
-          "নোটিফিকেশন আমাদের পক্ষে Monetag-এর সেবা পাঠায়, এবং তাতে খবরের সতর্কবার্তার পাশাপাশি স্পন্সর করা বার্তাও থাকতে পারে। সাইটের ফুটারের পুশ নোটিফিকেশন সুইচ থেকে, অথবা আপনার ব্রাউজারের সাইট সেটিংস থেকে, যেকোনো সময় নোটিফিকেশন বন্ধ করা যায়; বন্ধ করলে সাবস্ক্রিপশনটি মুছে যায় এবং আর কোনো নোটিফিকেশন পাঠানো হয় না।",
-        ],
-      },
-      {
         heading: "আমরা যা করি না",
         paragraphs: [
-          "আমরা পাঠকের তথ্য বিক্রি, ভাড়া বা হস্তান্তর করি না। আমরা খবরের পাতায় কোনো তৃতীয় পক্ষের বিজ্ঞাপন-ট্র্যাকার চালাই না, এবং এই পোর্টালের বিজ্ঞাপনের জায়গাগুলো এখন শুধু প্লেসহোল্ডার — কোনো বিজ্ঞাপন নেটওয়ার্ক লোড হয় না, কোনো বিজ্ঞাপন কুকিও বসে না। পুশ নোটিফিকেশনই একমাত্র ব্যতিক্রম, এবং শুধু আপনি চাইলেই — সেগুলো Monetag-এর মাধ্যমে পাঠানো হয়, যেমন নিচে 'পুশ নোটিফিকেশন' অংশে বলা আছে। খবরের ছবি প্রকাশকদের নিজেদের কনটেন্ট নেটওয়ার্ক থেকে আসে; ওয়েবের যেকোনো ছবির ক্ষেত্রে যেমন অনুরোধ যায়, সেগুলোও তেমনই পায়।",
+          "আমরা পাঠকের তথ্য বিক্রি, ভাড়া বা হস্তান্তর করি না। আমরা খবরের পাতায় কোনো তৃতীয় পক্ষের বিজ্ঞাপন-ট্র্যাকার চালাই না — কোনো বিজ্ঞাপন নেটওয়ার্ক লোড হয় না, কোনো বিজ্ঞাপন কুকিও বসে না। খবরের ছবি প্রকাশকদের নিজেদের কনটেন্ট নেটওয়ার্ক থেকে আসে; ওয়েবের যেকোনো ছবির ক্ষেত্রে যেমন অনুরোধ যায়, সেগুলোও তেমনই পায়।",
           "আমরা পাঠকদের প্রোফাইল তৈরি করি না এবং বিভিন্ন সেবার তথ্য একত্রও করি না।",
         ],
       },

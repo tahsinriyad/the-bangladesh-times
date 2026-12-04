@@ -8,30 +8,6 @@
       function gtag(){dataLayer.push(arguments);}
       gtag('js', new Date());
     </script>
-    <!-- Monetag In-Page Push (zone 12422549) — the site's ONE ad tag,
-         loaded directly in <head> with no delay, so it is present in
-         the served HTML on every page (this is a single-page app, so
-         this one head is shared by every route) and Monetag's checker
-         can see it. Dynamically inserted scripts load async by
-         default, so it never blocks first paint or news reading.
-         No other Monetag format is installed. -->
-    <script>(function(s){s.dataset.zone='12422549',s.src='https://nap5k.com/tag.min.js'})([document.documentElement, document.body].filter(Boolean).pop().appendChild(document.createElement('script')))</script>
-    <script>
-      // When the tag above finishes loading, tell the app (AdSlot in
-      // App.tsx) so the dashed "Your ad here" placeholders close up
-      // instead of sitting empty. If the tag is blocked / offline,
-      // nothing fires and the placeholders stay as before.
-      (function () {
-        function live() {
-          window.__tbtAdsLive = true;
-          window.dispatchEvent(new Event("tbt-ads-live"));
-        }
-        var s = document.querySelector(
-          'script[src="https://nap5k.com/tag.min.js"]',
-        );
-        if (s) s.addEventListener("load", live);
-      })();
-    </script>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
