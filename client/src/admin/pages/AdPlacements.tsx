@@ -100,6 +100,10 @@ interface AdStat {
 }
 
 interface AdminApi {
+  adminMe(args: { token: string }): Promise<{
+    ok: boolean;
+    user?: { id: number; role: string } | null;
+  }>;
   adminListAds(args: { token: string }): Promise<{ ads: Ad[] }>;
   adminSaveAd(args: {
     token: string;
@@ -159,6 +163,10 @@ export default function AdPlacementsPage({
   const [editName, setEditName] = useState("");
   const [editCode, setEditCode] = useState("");
   const [editActive, setEditActive] = useState(true);
+  // Only a Super Admin may save custom ad HTML (the server refuses
+  // it from anyone else and sanitises even a Super Admin's HTML);
+  // everyone else assigns image/link ads from the Ads page.
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -168,6 +176,8 @@ export default function AdPlacementsPage({
       const res = await adminApi.adminListAds({ token });
       const list = res.ads ?? [];
       setAds(list);
+      const me = await adminApi.adminMe({ token }).catch(() => null);
+      setIsSuperAdmin(me?.user?.role === "super_admin");
       // Internal counters: prefer adminAdStats when it answers; fall
       // back to the counters stored on each ad row.
       try {
@@ -234,7 +244,10 @@ export default function AdPlacementsPage({
         id: existing?.id,
         name: editName.trim(),
         slot,
-        code: editCode,
+        // Non-Super Admins never submit HTML: the stored code is
+        // re-sent unchanged (the server allows that) so enable/disable
+        // keeps working for them.
+        code: isSuperAdmin ? editCode : (existing?.code ?? ""),
         active: editActive ? 1 : 0,
       });
       setNotice(
@@ -348,12 +361,20 @@ export default function AdPlacementsPage({
               value={editName}
               onChange={(e) => setEditName(e.target.value)}
             />
-            <textarea
-              className={`${inputCls} min-h-[72px] font-mono text-xs`}
-              placeholder="Ad code / tag (renders on the public site when this ad is enabled)"
-              value={editCode}
-              onChange={(e) => setEditCode(e.target.value)}
-            />
+            {isSuperAdmin ? (
+              <textarea
+                className={`${inputCls} min-h-[72px] font-mono text-xs`}
+                placeholder="Ad code / tag (renders on the public site when this ad is enabled)"
+                value={editCode}
+                onChange={(e) => setEditCode(e.target.value)}
+              />
+            ) : (
+              <p className="text-xs text-[var(--dim)]">
+                Custom HTML is available to Super Admins only (and is
+                sanitised before it renders). Use the Ads page&apos;s
+                image + link fields for this slot instead.
+              </p>
+            )}
             <label className="flex items-center gap-2 text-sm text-[var(--text)]">
               <input
                 type="checkbox"

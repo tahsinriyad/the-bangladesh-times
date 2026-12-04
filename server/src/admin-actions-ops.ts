@@ -39,7 +39,8 @@ import {
   definePortalAction,
   type PortalCtx,
 } from "./portal-context.js";
-import { auditLog, getAllSettings, getSiteMode, hashPassword, parseSiteMode, publicAdminUser, requireAdmin, setSetting, setSiteMode, type SiteMode } from "./admin-auth.js";
+import { auditLog, countActiveSuperAdmins, generateRecoveryCodes, generateTotpSecret, getAllSettings, getSiteMode, hashPassword, parseSiteMode, publicAdminUser, requireAdmin, revokeAdminSessions, setSetting, setSiteMode, totpUri, type SiteMode } from "./admin-auth.js";
+import { sanitizeAdHtml, isSafeAdUrl } from "./ad-sanitize.js";
 import { parseHomepageSections } from "./admin-actions-content.js";
 import { sendWebPush, type PushSubscription } from "./webpush.js";
 import * as schema from "./schema.js";
@@ -344,6 +345,80 @@ function toAdminUser(row: AdminUserRow): z.infer<typeof adminUserShape> {
   };
 }
 
+/* --------------------------- users: privilege rules ------------------------ */
+
+// SECURITY batch (C1/C2/C3): who may touch roles, permissions and
+// passwords. The rules live in one place so every user action below
+// enforces the same policy:
+//
+//   - Only a Super Admin may grant, change or remove a role or a
+//     permissions override — for anyone, including themselves. A
+//     non-Super Admin who could set permissions could grant
+//     themselves "*" and become Super Admin in effect.
+//   - Nobody may change their own role or permissions, ever.
+//   - A password may be set through the panel only by a Super Admin,
+//     only for a NON-Super Admin account, and never for the actor
+//     themselves (self-service is adminChangePassword, which checks
+//     the current password). A Super Admin's password is never reset
+//     by another admin — not even by a fellow Super Admin.
+//   - A Super Admin account may never be suspended or demoted by a
+//     lower role, and the last active Super Admin may never be
+//     suspended or demoted at all.
+
+/** Permission keys a stored override may contain. "*" is a real
+ *  value (everything); anything else is rejected so a typo or a
+ *  forged key can never smuggle in a permission that does not exist. */
+const KNOWN_PERMISSION_KEYS = new Set([
+  "*",
+  "news.*",
+  "users.*",
+  "comments.*",
+  "newsletter.*",
+  "ads.*",
+  "media.*",
+  "settings.*",
+  "seo.*",
+  "backup.*",
+]);
+
+/** Roles a non-Super Admin may create users in: none of these carry
+ *  users.* in their defaults, so a new account can never administer
+ *  other accounts unless a Super Admin grants it. */
+const NON_SUPER_CREATABLE_ROLES = ["editor", "reporter", "moderator"] as const;
+
+function assertValidPermissions(permissions: string[]): void {
+  for (const key of permissions) {
+    if (!KNOWN_PERMISSION_KEYS.has(key)) {
+      throw new Error(`Unknown permission key: ${key}`);
+    }
+  }
+}
+
+/** Throws unless the actor is a Super Admin. */
+function requireSuperAdmin(actor: { role: string }): void {
+  if (actor.role !== "super_admin") {
+    throw new Error("Only a Super Admin can do that.");
+  }
+}
+
+/** Throws when demoting/suspending `target` would leave zero active
+ *  Super Admins. */
+async function assertNotLastSuperAdmin(
+  ctx: PortalCtx,
+  target: AdminUserRow,
+  action: "demote" | "suspend",
+): Promise<void> {
+  if (target.role !== "super_admin") return;
+  const remaining = await countActiveSuperAdmins(ctx);
+  // countActiveSuperAdmins counts the target too (they are still
+  // active at this point), so 1 means they are the last one.
+  if (remaining <= 1) {
+    throw new Error(
+      `Cannot ${action} the last Super Admin — at least one Super Admin must always remain.`,
+    );
+  }
+}
+
 /* --------------------------- comments & contacts -------------------------- */
 
 
@@ -409,7 +484,7 @@ export const opsAdminActions = {
 
   adminCreateUser: definePortalAction({
     description:
-      "Creates an admin account with a scrypt-hashed password. Only a Super Admin can create another Super Admin.",
+      "Creates an admin account with a scrypt-hashed password. Only a Super Admin can create another Super Admin or set a permissions override; a non-Super Admin may only create Editor / Reporter / Moderator accounts with role defaults. Every new account gets a TOTP secret and 8 recovery codes, returned once here so the creator can hand them to the new owner over a trusted channel — the first login verifies a TOTP code against that secret, which enrols it (a password alone never logs in).",
     request: z.object({
       ...tokenField,
       email: z.string().trim().max(254).email("Please enter a valid email address."),
@@ -419,12 +494,33 @@ export const opsAdminActions = {
       role: roleEnum,
       permissions: z.array(z.string()).default([]),
     }),
-    response: z.object({ user: adminUserShape }),
+    response: z.object({
+      user: adminUserShape,
+      /** TOTP secret + otpauth URL + recovery codes, shown once: the
+       *  creator must pass them to the new owner securely. */
+      totpSecret: z.string().nullable(),
+      otpauthUrl: z.string().nullable(),
+      recoveryCodes: z.array(z.string()),
+    }),
     async handler(ctx, args) {
       const { user: actor } = await requireAdmin(ctx, args.token, "users.*");
-      if (args.role === "super_admin" && actor.role !== "super_admin") {
-        throw new Error("Only a Super Admin can create another Super Admin.");
+      // C1: roles and permission overrides are Super Admin only.
+      // A non-Super Admin may only mint the three roles whose
+      // defaults carry no users.* — never an Admin, never a Super
+      // Admin, never a custom override.
+      if (actor.role !== "super_admin") {
+        if (
+          !(NON_SUPER_CREATABLE_ROLES as readonly string[]).includes(
+            args.role,
+          )
+        ) {
+          throw new Error("Only a Super Admin can create an Admin or Super Admin account.");
+        }
+        if (args.permissions.length > 0) {
+          throw new Error("Only a Super Admin can set custom permissions.");
+        }
       }
+      assertValidPermissions(args.permissions);
       const db = ctx.db();
       const existing = await db
         .select({ id: schema.adminUsers.id })
@@ -441,6 +537,8 @@ export const opsAdminActions = {
           "An admin account with that email or username already exists.",
         );
       }
+      const totpSecret = generateTotpSecret();
+      const { codes: recoveryCodes, hashed } = generateRecoveryCodes();
       const inserted = await db
         .insert(schema.adminUsers)
         .values({
@@ -453,6 +551,9 @@ export const opsAdminActions = {
             args.permissions.length > 0
               ? JSON.stringify(args.permissions)
               : null,
+          totpSecret,
+          totpEnabled: 0,
+          recoveryCodes: JSON.stringify(hashed),
         })
         .returning();
       const row = inserted[0];
@@ -461,13 +562,18 @@ export const opsAdminActions = {
         email: row.email,
         role: row.role,
       });
-      return { user: toAdminUser(row) };
+      return {
+        user: toAdminUser(row),
+        totpSecret,
+        otpauthUrl: totpUri(totpSecret, row.email),
+        recoveryCodes,
+      };
     },
   }),
 
   adminUpdateUser: definePortalAction({
     description:
-      "Updates an admin account's name, role, permission overrides or password (re-hashed with scrypt). An admin cannot change their own role.",
+      "Updates an admin account's name, role, permission overrides, password or suspended state. SECURITY (C1/C2/C3): only a Super Admin may change anyone's role or permissions, and nobody may change their own role or permissions; a password may be set here only by a Super Admin, only for a non-Super Admin account, never for the actor themselves (self-service is adminChangePassword, which checks the current password); a Super Admin account may never be suspended or demoted by a lower role, and the last Super Admin may never be suspended or demoted at all. A password change or a suspension revokes the target's sessions at once.",
     request: z.object({
       ...tokenField,
       userId: z.number().int().positive().optional(),
@@ -498,14 +604,56 @@ export const opsAdminActions = {
         .limit(1);
       const row = rows[0];
       if (!row) throw new Error("That admin account does not exist.");
-      if (userId === actor.id && args.role !== undefined && args.role !== row.role) {
-        throw new Error("You cannot change your own role.");
+      const isSelf = userId === actor.id;
+      const isTargetSuperAdmin = row.role === "super_admin";
+      // C1 — roles and permissions are Super Admin only, and nobody
+      // touches their own. A non-Super Admin asking for any role or
+      // permissions change is refused outright, whatever the target.
+      if (args.role !== undefined || args.permissions !== undefined) {
+        requireSuperAdmin(actor);
+        if (isSelf) {
+          throw new Error("You cannot change your own role or permissions.");
+        }
+        if (args.permissions !== undefined) {
+          assertValidPermissions(args.permissions);
+        }
+        // C3 — demoting a Super Admin needs another Super Admin left.
+        if (
+          isTargetSuperAdmin &&
+          args.role !== undefined &&
+          args.role !== "super_admin"
+        ) {
+          await assertNotLastSuperAdmin(ctx, row, "demote");
+        }
       }
-      if (userId === actor.id && args.suspended === true) {
-        throw new Error("You cannot suspend your own account.");
+      // C2 — no admin resets another admin's password through this
+      // action except a Super Admin resetting a NON-Super Admin's,
+      // and never their own (that path checks the current password).
+      if (args.password !== undefined) {
+        requireSuperAdmin(actor);
+        if (isSelf) {
+          throw new Error(
+            "Use Change Password for your own password — it checks your current password.",
+          );
+        }
+        if (isTargetSuperAdmin) {
+          throw new Error(
+            "A Super Admin's password cannot be reset by another admin. They can change it themselves or use Forgot password.",
+          );
+        }
       }
-      if (args.role === "super_admin" && actor.role !== "super_admin") {
-        throw new Error("Only a Super Admin can grant the Super Admin role.");
+      // C3 — suspension: never yourself, never a Super Admin by a
+      // lower role, never the last Super Admin.
+      if (args.suspended !== undefined) {
+        if (isSelf && args.suspended === true) {
+          throw new Error("You cannot suspend your own account.");
+        }
+        if (isTargetSuperAdmin && actor.role !== "super_admin") {
+          throw new Error("Only a Super Admin can suspend another Super Admin.");
+        }
+        if (args.suspended === true) {
+          await assertNotLastSuperAdmin(ctx, row, "suspend");
+        }
       }
       const set: Partial<typeof schema.adminUsers.$inferInsert> = {
         updatedAt: new Date(),
@@ -539,6 +687,12 @@ export const opsAdminActions = {
         .update(schema.adminUsers)
         .set(set)
         .where(eq(schema.adminUsers.id, userId));
+      // H1/H2: a password change or a suspension logs the target out
+      // everywhere at once — a stolen or ex-employee session must not
+      // survive the change that was meant to stop it.
+      if (args.password !== undefined || args.suspended === true) {
+        await revokeAdminSessions(ctx, userId);
+      }
       await writeAudit(ctx, actor.id, "admin_update_user", "admin_user", userId, {
         fields: changed,
       });
@@ -555,7 +709,7 @@ export const opsAdminActions = {
 
   adminSuspendUser: definePortalAction({
     description:
-      "Suspends or reinstates an admin account. Suspended users are rejected by requireAdmin. An admin cannot suspend their own account, and only a Super Admin can suspend another Super Admin.",
+      "Suspends or reinstates an admin account. Suspended users are rejected by requireAdmin, and suspending revokes all of their active sessions at once so a suspended account is logged out immediately (H2). An admin cannot suspend their own account, only a Super Admin can suspend another Super Admin, and the last Super Admin can never be suspended (C3).",
     request: z.object({
       ...tokenField,
       userId: z.number().int().positive().optional(),
@@ -584,10 +738,18 @@ export const opsAdminActions = {
       if (row.role === "super_admin" && actor.role !== "super_admin") {
         throw new Error("Only a Super Admin can suspend another Super Admin.");
       }
+      if (args.suspended === true) {
+        await assertNotLastSuperAdmin(ctx, row, "suspend");
+      }
       await db
         .update(schema.adminUsers)
         .set({ suspended: args.suspended ? 1 : 0, updatedAt: new Date() })
         .where(eq(schema.adminUsers.id, userId));
+      if (args.suspended === true) {
+        // H2: the suspended account's live sessions die now, not on
+        // their next request.
+        await revokeAdminSessions(ctx, userId);
+      }
       await writeAudit(
         ctx,
         actor.id,
@@ -1550,7 +1712,7 @@ export const opsAdminActions = {
 
   adminSaveAd: definePortalAction({
     description:
-      "Creates or updates a house ad. Saved + enabled ads inside their schedule render live on the public site in their slot (listActiveAds); disabling or deleting one removes it there. The Ads page sends placement (the slot key), imageUrl, targetUrl, startsAt/endsAt and enabled; slot/code/active are the same fields under the storage names. Updating is partial — only the fields given change, so the enable/disable toggle (which sends no image or schedule) never wipes them.",
+      "Creates or updates a house ad. Saved + enabled ads inside their schedule render live on the public site in their slot (listActiveAds); disabling or deleting one removes it there. The Ads page sends placement (the slot key), imageUrl, targetUrl, startsAt/endsAt and enabled; slot/code/active are the same fields under the storage names. Updating is partial — only the fields given change, so the enable/disable toggle (which sends no image or schedule) never wipes them. SECURITY (H17): custom HTML (`code`) is Super Admin only and is sanitised on save (no script/iframe/event handlers/javascript: URLs); a non-Super Admin who submits non-empty HTML is refused. Link/image URLs must be http(s) or site-relative — javascript:/data: URLs are rejected.",
     request: z.object({
       ...tokenField,
       id: z.number().int().positive().optional(),
@@ -1595,6 +1757,35 @@ export const opsAdminActions = {
           : args.active !== undefined
             ? args.active
             : undefined;
+      // javascript:/data: link or image URLs would execute on click
+      // or render — reject them outright, for every role.
+      if (args.imageUrl !== undefined && args.imageUrl !== null && !isSafeAdUrl(args.imageUrl)) {
+        throw new Error("Image URL must be an https:// link or a site-relative path.");
+      }
+      if (args.targetUrl !== undefined && args.targetUrl !== null && !isSafeAdUrl(args.targetUrl)) {
+        throw new Error("Target URL must be an https:// link or a site-relative path.");
+      }
+      // H17: decide what happens to submitted ad HTML. An unchanged
+      // code (the enable/disable toggle re-sends the stored value)
+      // is accepted as-is; a CHANGED code from a non-Super Admin is
+      // refused, and a Super Admin's code is sanitised before it is
+      // stored — so raw HTML can never reach the public site.
+      const checkedCode = (
+        submitted: string | undefined,
+        stored: string | undefined,
+      ): string | undefined => {
+        if (submitted === undefined) return undefined;
+        if (stored !== undefined && submitted === stored) return submitted;
+        if (actor.role !== "super_admin") {
+          if (submitted.trim() !== "") {
+            throw new Error(
+              "Only a Super Admin can save custom ad HTML. Use the image and link fields instead.",
+            );
+          }
+          return "";
+        }
+        return sanitizeAdHtml(submitted);
+      };
       if (args.id !== undefined) {
         const rows = await db
           .select()
@@ -1608,7 +1799,8 @@ export const opsAdminActions = {
         };
         if (args.name !== undefined) set.name = args.name;
         if (slot !== undefined) set.slot = slot;
-        if (args.code !== undefined) set.code = args.code;
+        const code = checkedCode(args.code, row.code);
+        if (code !== undefined) set.code = code;
         if (args.imageUrl !== undefined) set.imageUrl = args.imageUrl || null;
         if (args.targetUrl !== undefined) set.targetUrl = args.targetUrl || null;
         if (args.startsAt !== undefined) set.startsAt = parseAdDate(args.startsAt);
@@ -1637,12 +1829,13 @@ export const opsAdminActions = {
       if (!slot) {
         throw new Error("placement (slot) is required.");
       }
+      const code = checkedCode(args.code, undefined) ?? "";
       const inserted = await db
         .insert(schema.ads)
         .values({
           name: args.name,
           slot,
-          code: args.code ?? "",
+          code,
           imageUrl: args.imageUrl || null,
           targetUrl: args.targetUrl || null,
           startsAt: parseAdDate(args.startsAt),

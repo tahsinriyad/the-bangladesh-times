@@ -78,6 +78,7 @@ import MaintenancePage from "./pages/Maintenance";
 import NewsletterPage from "./pages/Newsletter";
 import PushPage from "./pages/Push";
 import RolesPage from "./pages/Roles";
+import SecurityPage from "./pages/Security";
 import SessionsPage from "./pages/Sessions";
 import SettingsPage from "./pages/Settings";
 import SubscribersPage from "./pages/Subscribers";
@@ -118,6 +119,7 @@ export default function AdminApp() {
   const [pendingCreds, setPendingCreds] = useState<{
     email: string;
     password: string;
+    totpSetupRequired?: boolean;
   } | null>(null);
   const [warnSeconds, setWarnSeconds] = useState<number | null>(null);
   // Current site mode (Admin → Maintenance), shown as a red banner at
@@ -380,6 +382,8 @@ export default function AdminApp() {
         return <UsersPage token={tok} />;
       case "roles":
         return <RolesPage />;
+      case "security":
+        return <SecurityPage token={tok} />;
       case "sessions":
         return <SessionsPage token={tok} />;
       case "login-history":
@@ -434,8 +438,8 @@ export default function AdminApp() {
       <Login
         t={t}
         onLoggedIn={enterApp}
-        onTotpRequired={(email, password) => {
-          setPendingCreds({ email, password });
+        onTotpRequired={(email, password, totpSetupRequired) => {
+          setPendingCreds({ email, password, totpSetupRequired });
           setBoot("totp");
         }}
         onForgotPassword={() => setBoot("forgot")}
@@ -449,6 +453,7 @@ export default function AdminApp() {
         t={t}
         email={pendingCreds.email}
         password={pendingCreds.password}
+        totpSetupRequired={pendingCreds.totpSetupRequired}
         onLoggedIn={enterApp}
         onBack={() => setBoot("login")}
       />
@@ -464,8 +469,8 @@ export default function AdminApp() {
       <Login
         t={t}
         onLoggedIn={enterApp}
-        onTotpRequired={(email, password) => {
-          setPendingCreds({ email, password });
+        onTotpRequired={(email, password, totpSetupRequired) => {
+          setPendingCreds({ email, password, totpSetupRequired });
           setBoot("totp");
         }}
         onForgotPassword={() => setBoot("forgot")}

@@ -52,6 +52,7 @@ export type AdminStringKey =
   | "people"
   | "users"
   | "roles"
+  | "security"
   | "sessions"
   | "loginHistory"
   | "activityLogs"
@@ -105,6 +106,7 @@ export type AdminStringKey =
   | "totpTitle"
   | "totpSubtitle"
   | "totpCode"
+  | "totpNotSetup"
   | "verifyButton"
   | "verifying"
   | "invalidCode"
@@ -207,6 +209,7 @@ const BN: AdminStrings = {
   people: "ব্যবহারকারী",
   users: "ইউজার",
   roles: "রোল",
+  security: "নিরাপত্তা",
   sessions: "সেশন",
   loginHistory: "লগইন ইতিহাস",
   activityLogs: "অ্যাক্টিভিটি লগ",
@@ -263,6 +266,8 @@ const BN: AdminStrings = {
   totpTitle: "দুই ধাপের যাচাই",
   totpSubtitle: "অথেনটিকেটর অ্যাপের ৬ সংখ্যার কোডটি লিখুন।",
   totpCode: "যাচাই কোড",
+  totpNotSetup:
+    "এই অ্যাকাউন্টে এখনো অথেনটিকেটর সেট করা হয়নি। একজন Super Admin-কে আপনার two-factor রিসেট করতে বলুন, অথবা Forgot password দিয়ে অ্যাকাউন্টটি পুনরুদ্ধার করুন।",
   verifyButton: "যাচাই করুন",
   verifying: "যাচাই হচ্ছে…",
   invalidCode: "কোডটি ভুল বা মেয়াদ শেষ। আবার চেষ্টা করুন।",
@@ -292,8 +297,8 @@ const BN: AdminStrings = {
   pendingComments: "অপেক্ষমাণ মন্তব্য",
   mediaItems: "মিডিয়া ফাইল",
   activeAds: "সক্রিয় বিজ্ঞাপন",
-  trafficByDay: "দিন অনুযায়ী ভিজিট",
-  internalTrafficNote: "শুধু অভ্যন্তরীণ হিসাব (নিজস্ব ভিউ কাউন্টার)।",
+  trafficByDay: "দিন অনুযায়ী পড়া নিবন্ধ",
+  internalTrafficNote: "শুধু অভ্যন্তরীণ হিসাব — প্রতিদিন পড়া আলাদা নিবন্ধের সংখ্যা (মোট ভিউ বা ভিজিট নয়)।",
   popularNews: "জনপ্রিয় সংবাদ",
   recentActivity: "সাম্প্রতিক কার্যক্রম",
   quickActions: "দ্রুত কাজ",
@@ -368,6 +373,7 @@ const EN: AdminStrings = {
   people: "Users",
   users: "Users",
   roles: "Roles",
+  security: "Security",
   sessions: "Sessions",
   loginHistory: "Login History",
   activityLogs: "Activity Logs",
@@ -424,6 +430,8 @@ const EN: AdminStrings = {
   totpTitle: "Two-step verification",
   totpSubtitle: "Enter the 6-digit code from your authenticator app.",
   totpCode: "Verification code",
+  totpNotSetup:
+    "This account has no authenticator set up yet. Ask a Super Admin to reset two-factor authentication for your account, or recover the account with Forgot password.",
   verifyButton: "Verify",
   verifying: "Verifying…",
   invalidCode: "The code is wrong or expired. Try again.",
@@ -453,8 +461,8 @@ const EN: AdminStrings = {
   pendingComments: "Pending comments",
   mediaItems: "Media files",
   activeAds: "Active ads",
-  trafficByDay: "Visits by day",
-  internalTrafficNote: "Internal counts only (own view counter).",
+  trafficByDay: "Articles read by day",
+  internalTrafficNote: "Internal counts only — distinct articles read per day (by last read), not total views or visits.",
   popularNews: "Popular news",
   recentActivity: "Recent activity",
   quickActions: "Quick actions",

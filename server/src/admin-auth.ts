@@ -55,7 +55,7 @@ import {
   createHmac,
 } from "node:crypto";
 import { z } from "zod";
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { PortalActionDef, PortalCtx } from "./portal-context.js";
 import * as schema from "./schema.js";
 
@@ -153,6 +153,69 @@ export function verifyPassword(password: string, stored: string): boolean {
   const actual = scryptSync(password, salt, 64);
   if (actual.length !== expected.length) return false;
   return timingSafeEqual(actual, expected);
+}
+
+/** Revokes admin sessions for one user. With `exceptSessionId` the
+ *  caller's own session survives (password change); without it every
+ *  session for the account dies — used on suspend and on a password
+ *  reset, so a compromised or ex-employee account is logged out
+ *  everywhere at once (H1/H2). */
+export async function revokeAdminSessions(
+  ctx: PortalCtx,
+  userId: number,
+  exceptSessionId?: number | null,
+): Promise<void> {
+  const db = ctx.db();
+  const conditions = [eq(schema.adminSessions.userId, userId)];
+  if (exceptSessionId !== undefined && exceptSessionId !== null) {
+    conditions.push(
+      sql`${schema.adminSessions.id} != ${exceptSessionId}`,
+    );
+  }
+  await db
+    .delete(schema.adminSessions)
+    .where(conditions.length > 1 ? and(...conditions) : conditions[0]);
+}
+
+/** How many active (not suspended) Super Admins exist. The last one
+ *  may never be demoted or suspended (C3): at least one Super Admin
+ *  must always remain to administer the panel. */
+export async function countActiveSuperAdmins(ctx: PortalCtx): Promise<number> {
+  const db = ctx.db();
+  const rows = await db
+    .select({ n: sql<number>`count(*)` })
+    .from(schema.adminUsers)
+    .where(
+      and(
+        eq(schema.adminUsers.role, "super_admin"),
+        eq(schema.adminUsers.suspended, 0),
+      ),
+    );
+  return rows[0]?.n ?? 0;
+}
+
+/** Creates the pending_totp_secret column when a database predates
+ *  migration 0017 (same defensive pattern as ensureChallengeTable in
+ *  admin-botcheck.ts): TOTP setup must never break on a missed
+ *  migration. Safe to call on every setup/enable. */
+export async function ensurePendingTotpColumn(ctx: PortalCtx): Promise<void> {
+  const db = ctx.db();
+  try {
+    const info = await db.run(
+      sql`PRAGMA table_info(admin_users)`,
+    );
+    const has = info.rows.some(
+      (row) => String((row as Record<string, unknown>)["name"] ?? "") === "pending_totp_secret",
+    );
+    if (!has) {
+      await db.run(
+        sql`ALTER TABLE admin_users ADD COLUMN pending_totp_secret text`,
+      );
+    }
+  } catch {
+    // If the check itself fails the caller surfaces its own error;
+    // a missing column here must not mask the real failure.
+  }
 }
 
 /* -------------------------------- sessions -------------------------------- */

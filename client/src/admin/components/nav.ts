@@ -32,6 +32,7 @@ export type AdminPageKey =
   | "push"
   | "users"
   | "roles"
+  | "security"
   | "sessions"
   | "login-history"
   | "activity-logs"
@@ -112,6 +113,7 @@ export const NAV_SECTIONS: NavSection[] = [
     items: [
       { key: "users", labelKey: "users", owner: "D" },
       { key: "roles", labelKey: "roles", owner: "D" },
+      { key: "security", labelKey: "security", owner: "D" },
       { key: "sessions", labelKey: "sessions", owner: "D" },
       { key: "login-history", labelKey: "loginHistory", owner: "D" },
       { key: "activity-logs", labelKey: "activityLogs", owner: "D" },

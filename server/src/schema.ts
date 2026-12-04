@@ -275,6 +275,12 @@ export const adminUsers = sqliteTable(
     permissions: text("permissions"),
     totpSecret: text("totp_secret"),
     totpEnabled: integer("totp_enabled").notNull().default(0),
+    // Pending TOTP secret for a rotation / first setup (see
+    // adminSetupTotp): the new secret lives here until the user
+    // proves it with a live code (adminEnableTotp). The live secret
+    // and totpEnabled are never touched by setup, so starting a
+    // rotation can never silently switch 2FA off (H3).
+    pendingTotpSecret: text("pending_totp_secret"),
     recoveryCodes: text("recovery_codes"),
     suspended: integer("suspended").notNull().default(0),
     lastLoginAt: integer("last_login_at", { mode: "timestamp_ms" }),
@@ -382,6 +388,11 @@ export const originalArticles = sqliteTable(
     })
       .notNull()
       .default("draft"),
+    // Status the article held before it was trashed (set by
+    // adminDeleteOriginal / adminBulkOriginal trash, cleared on
+    // restore), so adminRestoreOriginal returns the article to its
+    // previous status instead of always dropping it to draft.
+    previousStatus: text("previous_status"),
     authorId: integer("author_id").references(() => adminUsers.id),
     authorName: text("author_name"),
     imageUrl: text("image_url"),
