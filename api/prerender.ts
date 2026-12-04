@@ -752,11 +752,13 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     }
   } else if (isTrustPage(pageParam)) {
     // A trust page (?page=about, faq, …): the full page text, no
-    // headlines underneath — the body IS the page.
+    // headlines underneath — the body IS the page. Its canonical is
+    // the clean direct URL (/about, /faq, …), never the legacy
+    // ?page= form — the same rule the client head manager uses.
     const view = VIEWS[pageParam] ?? VIEWS.front!;
     title = view.title;
     description = view.description;
-    canonical = `${ORIGIN}/?page=${pageParam}`;
+    canonical = `${ORIGIN}/${pageParam}`;
     jsonLd = trustPageJsonLd(pageParam, title, description, canonical);
     body = trustPageHtml(pageParam);
   } else {
