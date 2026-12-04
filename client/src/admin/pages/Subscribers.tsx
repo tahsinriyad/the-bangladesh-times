@@ -293,8 +293,17 @@ export default function SubscribersPage({
     try {
       const res = await adminApi.adminSendBriefingNow({ token });
       if (res.sent) {
+        const groups = (
+          res as {
+            groups?: { topics: string[]; recipients: number; stories: number; skipped: boolean }[];
+          }
+        ).groups;
+        const groupText =
+          groups && groups.length > 0
+            ? ` Sent in ${groups.length} topic group${groups.length === 1 ? "" : "s"} — each subscriber got only their chosen topics${groups.some((g) => g.skipped) ? ` (${groups.filter((g) => g.skipped).length} group${groups.filter((g) => g.skipped).length === 1 ? "" : "s"} skipped — no stories in those topics)` : ""}.`
+            : "";
         setNotice(
-          `Briefing sent to ${res.recipients} subscriber${res.recipients === 1 ? "" : "s"}.`,
+          `Briefing sent to ${res.recipients} subscriber${res.recipients === 1 ? "" : "s"}.${groupText}`,
         );
       } else if (res.status === "no_subscribers") {
         setNotice("No subscribers — nothing was sent.");

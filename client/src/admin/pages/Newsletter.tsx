@@ -76,7 +76,34 @@ interface AdminApi {
     /** The server's real failure reason (e.g. RESEND_API_KEY not
      *  set in Vercel) — shown to the admin, never faked. */
     error: string | null;
+    topicsHonoured?: boolean;
+    groups?: {
+      topics: string[];
+      recipients: number;
+      stories: number;
+      skipped: boolean;
+    }[];
   }>;
+  adminGetBriefingSettings(args: {
+    token: string;
+  }): Promise<{
+    enabled: boolean;
+    timeDhaka: string;
+    timezone: string;
+    cronScheduleUtc: string;
+    cronPath: string;
+    nextSendAt: string;
+    lastBriefing: {
+      dateKey: string;
+      recipients: number;
+      sentAt: string;
+    } | null;
+    note: string;
+  }>;
+  adminSaveBriefingSettings(args: {
+    token: string;
+    enabled: boolean;
+  }): Promise<{ enabled: boolean; timeDhaka: string; ok?: boolean }>;
 }
 
 const adminApi = api as unknown as AdminApi;
@@ -134,6 +161,67 @@ export default function NewsletterPage({
   const [resend, setResend] = useState<ResendStatus | null>(null);
   const [resendLoading, setResendLoading] = useState(true);
   const [testing, setTesting] = useState(false);
+  const [briefingSettings, setBriefingSettings] = useState<{
+    enabled: boolean;
+    timeDhaka: string;
+    timezone: string;
+    cronScheduleUtc: string;
+    cronPath: string;
+    nextSendAt: string;
+    lastBriefing: {
+      dateKey: string;
+      recipients: number;
+      sentAt: string;
+    } | null;
+    note: string;
+  } | null>(null);
+  const [briefingSettingsLoading, setBriefingSettingsLoading] =
+    useState(true);
+  const [togglingBriefing, setTogglingBriefing] = useState(false);
+
+  const loadBriefingSettings = useCallback(async () => {
+    setBriefingSettingsLoading(true);
+    try {
+      const res = await adminApi.adminGetBriefingSettings({ token });
+      setBriefingSettings(res);
+    } catch {
+      setBriefingSettings(null);
+    } finally {
+      setBriefingSettingsLoading(false);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    void loadBriefingSettings();
+  }, [loadBriefingSettings]);
+
+  async function handleToggleBriefing(enabled: boolean) {
+    setTogglingBriefing(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await adminApi.adminSaveBriefingSettings({
+        token,
+        enabled,
+      });
+      setBriefingSettings((prev) =>
+        prev ? { ...prev, enabled: res.enabled } : prev,
+      );
+      setNotice(
+        enabled
+          ? "Scheduled Morning Briefing send is ON — the next send goes out at 07:00 Asia/Dhaka."
+          : "Scheduled Morning Briefing send is OFF — the daily 07:00 send will not go out. Send Briefing Now still works as a manual send.",
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Failed to save briefing settings.",
+      );
+    } finally {
+      setTogglingBriefing(false);
+    }
+  }
 
   const loadResend = useCallback(async () => {
     setResendLoading(true);
@@ -272,11 +360,16 @@ export default function NewsletterPage({
     try {
       const res = await adminApi.adminSendBriefingNow({ token });
       if (res.sent) {
+        const groupText =
+          res.groups && res.groups.length > 0
+            ? ` Sent in ${res.groups.length} topic group${res.groups.length === 1 ? "" : "s"}${res.groups.some((g) => g.skipped) ? ` (${res.groups.filter((g) => g.skipped).length} group${res.groups.filter((g) => g.skipped).length === 1 ? "" : "s"} skipped — no stories in those topics)` : ""} — each subscriber got only their chosen topics.`
+            : "";
         setNotice(
           res.status === "partial"
-            ? `Briefing sent to ${res.recipients} subscriber${res.recipients === 1 ? "" : "s"}, but part of it failed: ${res.error ?? "unknown error"}`
-            : `Briefing sent to ${res.recipients} subscriber${res.recipients === 1 ? "" : "s"}.`,
+            ? `Briefing sent to ${res.recipients} subscriber${res.recipients === 1 ? "" : "s"}, but part of it failed: ${res.error ?? "unknown error"}${groupText}`
+            : `Briefing sent to ${res.recipients} subscriber${res.recipients === 1 ? "" : "s"}.${groupText}`,
         );
+        await loadBriefingSettings();
       } else if (res.status === "no_subscribers") {
         // Honest, actionable: the Vercel (Turso) subscriber list is
         // empty — add subscribers on this page first.
@@ -422,6 +515,88 @@ export default function NewsletterPage({
         )}
       </div>
 
+      {/* Scheduled send — real schedule + on/off (H14) */}
+      <div className={cardCls}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-[var(--text)]">
+              Scheduled send — The Morning Briefing
+            </h2>
+            <p className="text-sm text-[var(--dim)]">
+              The daily send runs from the Vercel cron at 07:00
+              Asia/Dhaka. Each subscriber gets only the topics they
+              picked (empty choice means every topic).
+            </p>
+          </div>
+          <button
+            type="button"
+            className={btnPrimary}
+            disabled={togglingBriefing || briefingSettingsLoading}
+            onClick={() =>
+              void handleToggleBriefing(!(briefingSettings?.enabled ?? true))
+            }
+          >
+            {togglingBriefing
+              ? "Saving…"
+              : briefingSettings?.enabled === false
+                ? "Turn scheduled send on"
+                : "Turn scheduled send off"}
+          </button>
+        </div>
+        {briefingSettingsLoading ? (
+          <p className="mt-3 text-sm text-[var(--dim)]">
+            Checking briefing schedule…
+          </p>
+        ) : !briefingSettings ? (
+          <p className="mt-3 text-sm text-[var(--dim)]">
+            Briefing schedule unavailable — try refreshing the page.
+          </p>
+        ) : (
+          <dl className="mt-3 space-y-2 text-sm">
+            <div className="flex flex-wrap justify-between gap-2">
+              <dt className="text-[var(--dim)]">Scheduled send</dt>
+              <dd
+                className={`font-bold ${briefingSettings.enabled ? "text-[#095220] dark:text-[#2f9e5f]" : "text-[#dd080c]"}`}
+              >
+                {briefingSettings.enabled
+                  ? "On"
+                  : "Off — the daily 07:00 send will not go out"}
+              </dd>
+            </div>
+            <div className="flex flex-wrap justify-between gap-2">
+              <dt className="text-[var(--dim)]">Send time</dt>
+              <dd className="font-semibold text-[var(--text)]">
+                {briefingSettings.timeDhaka} {briefingSettings.timezone}{" "}
+                (cron {briefingSettings.cronScheduleUtc} UTC,{" "}
+                {briefingSettings.cronPath})
+              </dd>
+            </div>
+            <div className="flex flex-wrap justify-between gap-2">
+              <dt className="text-[var(--dim)]">Next scheduled send</dt>
+              <dd className="font-semibold text-[var(--text)]">
+                {new Date(briefingSettings.nextSendAt).toLocaleString(
+                  "en-GB",
+                  { timeZone: "Asia/Dhaka" },
+                )}
+              </dd>
+            </div>
+            <div className="flex flex-wrap justify-between gap-2">
+              <dt className="text-[var(--dim)]">Last briefing sent</dt>
+              <dd className="font-semibold text-[var(--text)]">
+                {briefingSettings.lastBriefing
+                  ? `${briefingSettings.lastBriefing.dateKey} — ${briefingSettings.lastBriefing.recipients} recipient${briefingSettings.lastBriefing.recipients === 1 ? "" : "s"}`
+                  : "No briefing sent yet"}
+              </dd>
+            </div>
+          </dl>
+        )}
+        {briefingSettings && (
+          <p className="mt-3 text-xs text-[var(--dim)]">
+            {briefingSettings.note}
+          </p>
+        )}
+      </div>
+
       {/* Send briefing now */}
       <div className={cardCls}>
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -431,8 +606,10 @@ export default function NewsletterPage({
             </h2>
             <p className="text-sm text-[var(--dim)]">
               Compose from the current top stories and email every
-              subscriber now. This is an explicit admin send — it sends once
-              per click.
+              subscriber now, grouped by their chosen topics. This is an
+              explicit admin send — it sends once per click, even if the
+              scheduled send is off or today&apos;s briefing already went
+              out.
             </p>
           </div>
           <button
