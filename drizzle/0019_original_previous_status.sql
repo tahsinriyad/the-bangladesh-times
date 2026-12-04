@@ -1,0 +1,15 @@
+-- Remember the status an original article held before it was trashed,
+-- so restoring it returns it to that status (published stays
+-- published) instead of always dropping it to draft. Articles trashed
+-- before this migration have NULL here and still restore to draft.
+-- Safe to re-run: the _portal_migrations ledger skips applied files,
+-- and the new column is nullable (no existing row is touched).
+--
+-- URGENT FIX (5 Dec 2026): schema.ts has carried `previous_status`
+-- since commit 173e40f, but this migration was never committed, so
+-- the live Turso database has no such column and EVERY public
+-- listArticles call failed ("no such column: previous_status"),
+-- blanking the whole front page. Numbered 0019 because 0018 is
+-- already committed and the two uncommitted 0017 files were never
+-- applied anywhere.
+ALTER TABLE `original_articles` ADD COLUMN `previous_status` text;
