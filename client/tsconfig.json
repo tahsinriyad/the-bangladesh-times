@@ -11,5 +11,8 @@
       "@space/privileged": ["../server/.generated/privileged.contract"]
     }
   },
-  "include": ["src/**/*", "../server/src/**/*"]
+  "include": ["src/**/*", "../server/src/**/*"],
+  // actions.muse.ts imports @hatch/space-sdk, which only resolves
+  // inside the Muse runtime — see server/tsconfig.json.
+  "exclude": ["../server/src/actions.muse.ts"]
 }

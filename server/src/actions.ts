@@ -21,15 +21,14 @@
 // through the user's connected Gmail account via the privileged
 // sendBriefingEmail handler — the free sending route, no email provider.
 
+import { z } from "zod";
 import {
-defineAction,
-z,
-type ActionsModule,
-type Ctx,
-} from "@hatch/space-sdk";
+  definePortalAction as defineAction,
+  type PortalCtx as Ctx,
+} from "./portal-context.js";
 import { and, desc, eq, gte, inArray, like, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
-import { privileged } from "@space/privileged";
+
 import * as schema from "./schema";
 
 /* ---------------------------------- feeds --------------------------------- */
@@ -446,7 +445,7 @@ function toArticle(row: ArticleRow, bookmarkedIds: Set<number>): ArticleOut {
 }
 
 async function bookmarkedIdSet(ctx: Ctx): Promise<Set<number>> {
-  const db = ctx.db<typeof schema>();
+  const db = ctx.db();
   const rows = await db
     .select({ articleId: schema.bookmarks.articleId })
     .from(schema.bookmarks);
@@ -462,7 +461,7 @@ function sourceMatches(name: string): SQL {
 }
 
 async function lastUpdatedIso(ctx: Ctx): Promise<string | null> {
-  const db = ctx.db<typeof schema>();
+  const db = ctx.db();
   const rows = await db
     .select()
     .from(schema.feedState)
@@ -473,7 +472,7 @@ async function lastUpdatedIso(ctx: Ctx): Promise<string | null> {
 }
 
 async function articleCount(ctx: Ctx): Promise<number> {
-  const db = ctx.db<typeof schema>();
+  const db = ctx.db();
   const rows = await db
     .select({ n: sql<number>`count(*)` })
     .from(schema.articles);
@@ -654,7 +653,7 @@ async function fetchFeedWithRetry(
 }
 
 async function doRefresh(ctx: Ctx): Promise<{ added: number; failedFeeds: string[] }> {
-  const db = ctx.db<typeof schema>();
+  const db = ctx.db();
   const results = await Promise.allSettled(FEEDS.map(fetchFeedWithRetry));
 
   // Record each feed's outcome so audits can verify which wires are
@@ -998,7 +997,7 @@ async function translateAndCache(
   { id: number; title: string; description: string; topic: string | null }[]
 > {
   if (missing.length === 0) return [];
-  const db = ctx.db<typeof schema>();
+  const db = ctx.db();
   const target = LANGUAGE_NAMES[lang] ?? "English";
   const listing = missing
     .map(
@@ -1074,7 +1073,7 @@ async function translateAndCache(
 // silently skipped; a translation problem must still never fail the
 // refresh itself.
 async function preTranslateRecent(ctx: Ctx): Promise<void> {
-  const db = ctx.db<typeof schema>();
+  const db = ctx.db();
   const directions = [
     ["bn", "en"],
     ["en", "bn"],
@@ -1374,7 +1373,7 @@ async function getBodyRow(
   articleId: number,
   lang: string,
 ): Promise<BodyRow | null> {
-  const db = ctx.db<typeof schema>();
+  const db = ctx.db();
   const rows = await db
     .select()
     .from(schema.articleBodies)
@@ -1407,7 +1406,7 @@ async function storeBodyRow(
   paragraphs: string[],
   status: "ok" | "failed",
 ): Promise<void> {
-  const db = ctx.db<typeof schema>();
+  const db = ctx.db();
   const values = {
     articleId,
     lang,
@@ -1983,7 +1982,7 @@ export const Actions = {
       failedFeeds: z.array(z.string()),
     }),
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db();
       const stateRows = await db
         .select()
         .from(schema.feedState)
@@ -2036,7 +2035,7 @@ export const Actions = {
       ),
     }),
     async handler(ctx) {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db();
       const totalArticles = await articleCount(ctx);
       const enRows = await db
         .select({ n: sql<number>`count(*)` })
@@ -2075,7 +2074,7 @@ export const Actions = {
     request: z.object({ articleId: z.number().int().positive() }),
     response: z.object({ article: articleShape.nullable() }),
     async handler(ctx, args): Promise<{ article: ArticleOut | null }> {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db();
       const rows = await db
         .select()
         .from(schema.articles)
@@ -2099,7 +2098,7 @@ export const Actions = {
       generatedAt: z.string(),
     }),
     async handler(ctx) {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db();
       const lastUpdated = await lastUpdatedIso(ctx);
       const viewLastmod = lastUpdated ?? new Date().toISOString();
       const rows = await db
@@ -2198,7 +2197,7 @@ export const Actions = {
     }),
     response: listResponse,
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db();
       const bookmarkedIds = await bookmarkedIdSet(ctx);
       const conditions: SQL[] = [];
       if (args.section !== "front") {
@@ -2248,7 +2247,7 @@ export const Actions = {
     }),
     response: listResponse,
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db();
       const bookmarkedIds = await bookmarkedIdSet(ctx);
       const pattern = `%${args.query.replace(/[%_]/g, "")}%`;
       const textMatch = or(
@@ -2288,7 +2287,7 @@ export const Actions = {
     request: z.object({ articleId: z.number().int().positive() }),
     response: z.object({ bookmarked: z.boolean() }),
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db();
       const existing = await db
         .select({ id: schema.bookmarks.id })
         .from(schema.bookmarks)
@@ -2322,7 +2321,7 @@ export const Actions = {
     request: z.object({ articleId: z.number().int().positive() }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db();
       // A story can age out of the cache between the reader seeing it
       // and this call landing; writing history for a missing article
       // failed the whole batch (and lost the view count with it). A
@@ -2361,7 +2360,7 @@ export const Actions = {
     }),
     response: listResponse,
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db();
       const bookmarkedIds = await bookmarkedIdSet(ctx);
       const rows = await db
         .select({ article: schema.articles })
@@ -2385,7 +2384,7 @@ export const Actions = {
     request: z.object({}),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx): Promise<{ ok: true }> {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db();
       await db.delete(schema.readHistory);
       ctx.invalidateQueries();
       return { ok: true };
@@ -2400,7 +2399,7 @@ export const Actions = {
     }),
     response: listResponse,
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db();
       const bookmarkedIds = await bookmarkedIdSet(ctx);
       const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
       const rows = await db
@@ -2425,7 +2424,7 @@ export const Actions = {
     }),
     response: listResponse,
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db();
       const bookmarkedIds = await bookmarkedIdSet(ctx);
       const since = new Date(Date.now() - 48 * 60 * 60 * 1000);
       const rows = await db
@@ -2516,7 +2515,7 @@ export const Actions = {
     }),
     response: listResponse,
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db();
       const bookmarkedIds = await bookmarkedIdSet(ctx);
       const since = new Date(Date.now() - 48 * 60 * 60 * 1000);
       const rows = await db
@@ -2549,7 +2548,7 @@ export const Actions = {
     }),
     response: listResponse,
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db();
       const bookmarkedIds = await bookmarkedIdSet(ctx);
       // Dhaka is UTC+6 year-round (no daylight saving).
       const start = new Date(`${args.date}T00:00:00+06:00`);
@@ -2603,7 +2602,7 @@ export const Actions = {
     }),
     response: listResponse,
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db();
       const bookmarkedIds = await bookmarkedIdSet(ctx);
       const since = new Date(Date.now() - 12 * 60 * 60 * 1000);
       const countRows = await db
@@ -2643,7 +2642,7 @@ export const Actions = {
       ),
     }),
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db();
       // Base conditions shared by both dimensions: the section (front =
       // the whole edition) and, for search, the query's text match.
       const baseConditions: SQL[] = [];
@@ -2828,7 +2827,7 @@ export const Actions = {
       lastBriefingRecipients: z.number(),
     }),
     async handler(ctx) {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db();
       const countRows = await db
         .select({ n: sql<number>`count(*)` })
         .from(schema.newsletterSubscribers);
@@ -2856,9 +2855,9 @@ export const Actions = {
       stories: z.number(),
       dateKey: z.string(),
     }),
-    privileged: [privileged.sendBriefingEmail],
+    privileged: ["sendBriefingEmail"],
     async handler(ctx) {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db();
       const { key: dateKey, label: dateLabel } = dhakaToday();
 
       const already = await db
@@ -2984,7 +2983,7 @@ export const Actions = {
       for (let i = 0; i < recipients.length; i += 500) {
         const chunk = recipients.slice(i, i + 500);
         const result = await ctx.executePrivileged(
-          privileged.sendBriefingEmail,
+          "sendBriefingEmail",
           {
             recipients: chunk,
             subject: `The Morning Briefing — ${dateLabel}`,
@@ -3056,7 +3055,7 @@ export const Actions = {
       ctx,
       args,
     ): Promise<{ ok: true; alreadySubscribed: boolean }> {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db();
       const email = args.email.toLowerCase();
       const existing = await db
         .select({ id: schema.newsletterSubscribers.id })
@@ -3084,7 +3083,7 @@ export const Actions = {
     }),
     response: z.object({ ok: z.literal(true), removed: z.boolean() }),
     async handler(ctx, args): Promise<{ ok: true; removed: boolean }> {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db();
       const email = args.email.toLowerCase();
       const existing = await db
         .select({ id: schema.newsletterSubscribers.id })
@@ -3117,7 +3116,7 @@ export const Actions = {
       ),
     }),
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db();
       const ids = [...new Set(args.ids)];
       const rows = await db
         .select()
@@ -3171,7 +3170,7 @@ export const Actions = {
       ctx,
       args,
     ): Promise<z.infer<typeof articleBodyResponse>> {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db();
       const rows = await db
         .select()
         .from(schema.articles)
@@ -3286,7 +3285,7 @@ export const Actions = {
     request: z.object({}),
     response: listResponse,
     async handler(ctx) {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db();
       const rows = await db
         .select({ article: schema.articles })
         .from(schema.bookmarks)
@@ -3329,7 +3328,7 @@ export const Actions = {
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
-      const db = ctx.db<typeof schema>();
+      const db = ctx.db();
       // The form is public and unauthenticated: without a throttle a
       // single script could grow the messages table without bound.
       // A burst past any plausible human rate is refused; the team's
@@ -3357,4 +3356,4 @@ export const Actions = {
       return { ok: true };
     },
   }),
-} satisfies ActionsModule;
+};

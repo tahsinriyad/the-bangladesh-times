@@ -8,8 +8,6 @@ import {
   type FormEvent,
 } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
-import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
 import {
   EXTRA_STRINGS,
@@ -44,7 +42,24 @@ import {
 import wordmarkColor from "./assets/wordmark-color.png";
 import monogramColor from "./assets/monogram-color.png";
 
-const FIELDS = actionFields<typeof Actions>();
+// Form field props, one { name } per request field — what the
+// actionFields build macro used to generate from the actions' request
+// schemas. The forms are controlled (value/onChange live here), so the
+// name attribute is the only prop the spread ever carried.
+const FIELDS = {
+  submitContactMessage: {
+    name: { name: "name" },
+    email: { name: "email" },
+    subject: { name: "subject" },
+    message: { name: "message" },
+  },
+  subscribeNewsletter: {
+    email: { name: "email" },
+  },
+  searchArticles: {
+    query: { name: "query" },
+  },
+} as const;
 
 type Article = ApiResponse<typeof api, "listArticles">["articles"][number];
 

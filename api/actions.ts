@@ -1,64 +1,79 @@
 // POST /api/actions — the Vercel-side entry point for the portal's
-// server actions, and the seam the deployment adapter plugs into.
+// server actions.
 //
-// Inside the Muse runtime the client calls the actions in
-// server/src/actions.ts through @hatch/space-sdk, and each action
-// receives a runtime context: ctx.db (SQLite), ctx.inference (the
-// translation model) and ctx.executePrivileged (Gmail sending). None
-// of those exist on Vercel, so the adapter step — spelled out in
-// DEPLOY-VERCEL.md, section "The one remaining code step" — rebinds
-// exactly those three seams:
-//
-//   ctx.db                → deploy/db.ts (Turso/libSQL, same schema)
-//   ctx.inference         → an OpenAI-compatible API (OPENAI_API_KEY)
-//   sendBriefingEmail     → the Gmail API (GMAIL_* variables)
-//
-// Until that step is wired, this endpoint answers honestly with 501
-// and the list of actions it will serve, instead of pretending to
-// run them. The cron functions and this dispatcher share the
+// The actions live in server/src/actions.ts as SDK-free definitions
+// (see server/src/portal-context.ts); this endpoint runs them against
+// the Vercel context from ./_ctx.ts (Turso/libSQL database,
+// OpenAI-compatible translations, Gmail API briefing) through the
+// shared dispatcher. The cron functions and this dispatcher share the
 // { action, args } JSON contract the client already uses.
+//
+//   POST { action, args }  → the action's response object (HTTP 200)
+//   GET                    → the action list (HTTP 200)
+//   unknown action         → 404 with the action list
+//   bad arguments          → 400 with the validation message
+//   no database configured → 503 with the clear "not configured"
+//                            message — never empty fake results
+//   handler failure        → 500 with the error message
+//
+// Until the Turso database is connected (TURSO_DATABASE_URL /
+// TURSO_AUTH_TOKEN in the Vercel project — see DEPLOY-VERCEL.md §4),
+// every database-backed action answers 503; that is the honest
+// result at this stage, not a failure of the adapter.
 
+import { Actions } from "../server/src/actions.js";
+import { createDispatcher } from "../server/src/portal-context.js";
+import { createVercelCtx } from "./_ctx.js";
 import type { VercelReq, VercelRes } from "./_lib.js";
 
-const ACTION_NAMES = [
-  "refreshFeed",
-  "getFeedStatus",
-  "getArticleById",
-  "getSitemap",
-  "getRobotsTxt",
-  "listArticles",
-  "searchArticles",
-  "toggleBookmark",
-  "recordView",
-  "listRecentlyRead",
-  "clearReadHistory",
-  "listTopStories",
-  "listTrending",
-  "getWeather",
-  "getPrayerTimes",
-  "getMarkets",
-  "listPhotos",
-  "listArticlesByDate",
-  "listLiveUpdates",
-  "listFilterOptions",
-  "getNewsletterStatus",
-  "sendMorningBriefing",
-  "subscribeNewsletter",
-  "unsubscribeNewsletter",
-  "translateArticles",
-  "getArticleBody",
-  "listBookmarks",
-  "submitContactMessage",
-] as const;
+const ACTION_NAMES = Object.keys(Actions);
 
-export default function handler(_req: VercelReq, res: VercelRes) {
-  res.status(501).json({
-    ok: false,
-    error:
-      "The Vercel actions adapter is not wired yet — see DEPLOY-VERCEL.md, " +
-      "section 'The one remaining code step'. Everything else in the " +
-      "deployment (static site, database, cron schedules, sitemap, " +
-      "robots.txt, domain) is ready.",
-    actions: ACTION_NAMES,
-  });
+const dispatch = createDispatcher(Actions, createVercelCtx);
+
+type ReqWithBody = VercelReq & { body?: unknown };
+
+function readJsonBody(req: ReqWithBody): unknown {
+  const body = req.body;
+  if (typeof body === "string") return JSON.parse(body);
+  return body;
+}
+
+export default async function handler(req: VercelReq, res: VercelRes) {
+  if (req.method === "GET") {
+    res.status(200).json({
+      ok: true,
+      actions: ACTION_NAMES,
+      note: "POST { action, args } to run an action.",
+    });
+    return;
+  }
+  if (req.method !== "POST") {
+    res.status(405).json({ ok: false, error: "Method not allowed." });
+    return;
+  }
+  let payload: unknown;
+  try {
+    payload = readJsonBody(req as ReqWithBody);
+  } catch {
+    res.status(400).json({ ok: false, error: "Request body is not valid JSON." });
+    return;
+  }
+  const action =
+    payload && typeof payload === "object"
+      ? (payload as { action?: unknown }).action
+      : undefined;
+  const args =
+    payload && typeof payload === "object"
+      ? (payload as { args?: unknown }).args
+      : undefined;
+  if (typeof action !== "string" || !action) {
+    res.status(400).json({
+      ok: false,
+      error: "Request body must be { action, args }.",
+      actions: ACTION_NAMES,
+    });
+    return;
+  }
+  const result = await dispatch(action, args ?? {});
+  res.status(result.status).json(result.body);
 }

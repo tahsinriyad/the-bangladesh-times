@@ -1,20 +1,69 @@
 // Typed RPC client. Types come straight from `server/src/actions.ts` — no
-// codegen. `createActionClient` returns a proxy that POSTs `{action, args}`
-// to `./actions` and returns the typed response.
+// codegen. The `api` proxy POSTs `{action, args}` to `./actions` and
+// returns the typed response, the same contract the Muse runtime's
+// action client used — only the transport is plain fetch now, so the
+// client bundle has no @hatch/space-sdk dependency and runs unchanged
+// on Vercel (where /actions is rewritten to /api/actions) and in the
+// Muse runtime (which serves the same endpoint).
 //
 // `import type { Actions }` is type-only by design: the client bundle never
 // pulls in any server runtime (bun:sqlite, file APIs, etc.). With
 // `verbatimModuleSyntax: true`, dropping `type` is a compile error.
 
 import type { Actions } from "../../server/src/actions";
-import { createActionClient } from "@hatch/space-sdk/client";
+import type { z } from "zod";
 
-export const api = createActionClient<typeof Actions>();
+type ActionMap = typeof Actions;
 
-// Re-exported for convenience so client code can do
-//
-//     import { api, type ApiResponse } from "./api";
-//     type Article = ApiResponse<typeof api, "listArticles">["articles"][number];
-//
-// They are also available directly from "@hatch/space-sdk/client".
-export type { ApiRequest, ApiResponse } from "@hatch/space-sdk/client";
+/** One method per action: (args) => Promise<response>. */
+export type Api = {
+  [K in keyof ActionMap]: (
+    args: z.infer<ActionMap[K]["request"]>,
+  ) => Promise<z.infer<ActionMap[K]["response"]>>;
+};
+
+/** Request args type for one action, e.g. ApiRequest<typeof api, "searchArticles">. */
+export type ApiRequest<A, K extends keyof A> = A[K] extends (
+  args: infer P,
+) => Promise<unknown>
+  ? P
+  : never;
+
+/** Response type for one action, e.g. ApiResponse<typeof api, "listArticles">. */
+export type ApiResponse<A, K extends keyof A> = A[K] extends (
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  args: any,
+) => Promise<infer R>
+  ? R
+  : never;
+
+async function callAction(action: string, args: unknown): Promise<unknown> {
+  const res = await fetch("./actions", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action, args }),
+  });
+  const body: unknown = await res.json().catch(() => null);
+  // The server's error envelope is { ok: false, error: string }.
+  // (A few actions legitimately return { ok: true, ... } — only the
+  // ok:false shape is an error, never a success payload.)
+  if (
+    body &&
+    typeof body === "object" &&
+    (body as { ok?: unknown }).ok === false &&
+    typeof (body as { error?: unknown }).error === "string"
+  ) {
+    throw new Error((body as { error: string }).error);
+  }
+  if (!res.ok) {
+    throw new Error(`Request failed with HTTP ${res.status}`);
+  }
+  return body;
+}
+
+export const api: Api = new Proxy({} as Api, {
+  get(_target, prop) {
+    if (typeof prop !== "string") return undefined;
+    return (args: unknown) => callAction(prop, args ?? {});
+  },
+});

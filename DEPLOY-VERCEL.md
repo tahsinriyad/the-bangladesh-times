@@ -170,15 +170,11 @@ Notes:
 - After DNS is live, set `ACTIONS_ENDPOINT` to
   `https://thebangladeshtimes.asf.run/api/actions` and redeploy.
 
-## 7. The one remaining code step (adapter)
+## 7. The one remaining code step (adapter) — DONE 2026-12-04
 
-Everything above is ready. One piece of code is deliberately *not*
-faked: inside Muse, the actions in `server/src/actions.ts` receive
-three things from the runtime — `ctx.db`, `ctx.inference` and the
-privileged Gmail sender — and `api/actions.ts` currently answers
-`501` with that explanation rather than pretending to run them. To
-finish the Vercel runtime, rebind exactly those three seams (the
-business logic does not change):
+Everything above is ready, and the adapter is now wired (commit
+"Vercel adapter (§7)"). The three seams were rebound as follows —
+the business logic in `server/src/actions.ts` did not change:
 
 1. `ctx.db` → `deploy/db.ts`'s `getDb()` (same Drizzle schema, Turso).
 2. `ctx.inference.complete(...)` → an OpenAI-compatible chat call
@@ -194,7 +190,12 @@ business logic does not change):
 Until step 7 is done, the vercel.app deployment serves the complete
 front page, `/sitemap.xml`, `/robots.txt` and `/api/health` for real,
 and the story data continues to be served by the Muse deployment —
-no reader-facing feature is simulated in the meantime.
+no reader-facing feature is simulated in the meantime. (Step 7 is
+done now: `/api/actions` serves the real actions against Turso.
+Translations degrade gracefully without `OPENAI_API_KEY` — stories
+serve in their original language — and the Vercel-side briefing
+needs `GMAIL_*` before it can send; until then the Muse-side
+briefing keeps sending.)
 
 ## 8. Deploy checklist
 
@@ -206,8 +207,10 @@ no reader-facing feature is simulated in the meantime.
    can read the site).
 3. ✅ `CRON_SECRET`, `SITE_URL`, `NEXT_PUBLIC_SITE_URL` and
    `ACTIONS_ENDPOINT` set in Vercel.
-4. ⬜ Turso database created; `TURSO_*` variables set; migrations run
-   (§4) — needs the owner's Turso sign-up.
+4. ✅ Turso database created; `TURSO_*` variables set in Vercel
+   (Production); migrations run (§4) — done 2026-12-04 (all 11 files
+   0001–0011 applied).
 5. ⬜ Domain added in Vercel ✅ — the owner adds the two §6 DNS
    records (TXT `_vercel` + CNAME `thebangladeshtimes`) at ready.bd.
-6. ⬜ Adapter step (§7) wired for live story data on Vercel.
+6. ✅ Adapter step (§7) wired — live story data on Vercel (commit
+   "Vercel adapter (§7)", 2026-12-04).

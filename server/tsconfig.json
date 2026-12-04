@@ -10,5 +10,11 @@
       "@space/privileged": ["./.generated/privileged.contract"]
     }
   },
-  "include": ["src/**/*", ".generated/**/*"]
+  "include": ["src/**/*", ".generated/**/*"],
+  // actions.muse.ts is the Muse-runtime adapter: it imports
+  // @hatch/space-sdk and the generated @space/privileged contract,
+  // which only resolve inside the Muse runtime (the SDK package is
+  // not installable outside it). It is bundled, not typechecked, by
+  // `bun run build:server`; see the header comment in that file.
+  "exclude": ["src/actions.muse.ts"]
 }
