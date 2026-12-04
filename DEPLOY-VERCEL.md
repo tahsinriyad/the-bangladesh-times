@@ -3,6 +3,8 @@
 Canonical domain: **https://thebangladeshtimes.asf.run/**
 GitHub repository: **https://github.com/tahsinriyad/the-bangladesh-times**
 Vercel team: **MARTELLO-CUP** · Project: **the-bangladesh-times**
+Live now: **https://the-bangladesh-times-martello-cup.vercel.app**
+(also https://the-bangladesh-times-eta.vercel.app)
 
 This runbook is the whole deployment: what is already ready in this
 repository, the exact Vercel project settings, every environment
@@ -140,29 +142,31 @@ guarantees one send per Dhaka day).
 ## 6. Custom domain — the exact DNS records for ready.bd
 
 In the Vercel project: **Settings → Domains → Add** →
-`thebangladeshtimes.asf.run`. Vercel then asks for this record in the
-DNS of the parent domain. Add it in the **ready.bd** account, in the
-DNS management for `asf.run`:
+`thebangladeshtimes.asf.run`. (Already added during the deployment
+pass — it sits in the project as *pending verification*.) Because the
+`asf.run` apex is managed at ready.bd rather than by this Vercel team,
+Vercel first asks for an ownership-verification record, and then the
+record that points the subdomain at Vercel. Add **both** in the
+**ready.bd** account, in the DNS management for `asf.run`:
 
-| Type | Name / Host | Value / Points to | TTL |
-| --- | --- | --- | --- |
-| `CNAME` | `thebangladeshtimes` | `cname.vercel-dns.com` | default (3600) |
+| # | Type | Name / Host | Value | TTL |
+| --- | --- | --- | --- | --- |
+| 1 | `TXT` | `_vercel` | `vc-domain-verify=thebangladeshtimes.asf.run,f131e4cbc03245b21c85` | default (3600) |
+| 2 | `CNAME` | `thebangladeshtimes` | `cname.vercel-dns.com` | default (3600) |
 
 Notes:
 
-- Add **only** this record. Do **not** change the domain's
+- Add **only** these two records. Do **not** change the domain's
   nameservers, and do not add A/AAAA records for the subdomain —
   Vercel's CNAME target handles the rest, and HTTPS (Let's Encrypt)
-  is issued automatically once the record resolves (usually minutes,
-  up to a few hours).
+  is issued automatically once the records resolve (usually minutes,
+  up to a few hours). The TXT value above is the exact value Vercel
+  issued for this project on 2026-12-04; if Vercel ever shows a
+  different one in Settings → Domains, use the one it shows.
 - If ready.bd's DNS panel refuses a CNAME for this name, use the
-  alternative Vercel shows for the domain instead: an **A** record,
+  alternative Vercel offers for the domain instead: an **A** record,
   name `thebangladeshtimes`, value `76.76.21.21`. (Use one or the
   other, never both.)
-- If Vercel reports the domain is already used by another Vercel
-  account, it will show a **TXT** verification record named `_vercel`
-  with a one-time value — add that TXT record exactly as shown, wait
-  for verification, and keep the CNAME in place.
 - After DNS is live, set `ACTIONS_ENDPOINT` to
   `https://thebangladeshtimes.asf.run/api/actions` and redeploy.
 
@@ -196,10 +200,14 @@ no reader-facing feature is simulated in the meantime.
 
 1. ✅ Source published to GitHub (`tahsinriyad/the-bangladesh-times`).
 2. ✅ Vercel project created from that repository; production
-   deployment live on its vercel.app URL.
-3. ✅ `CRON_SECRET` and `ACTIONS_ENDPOINT` set in Vercel.
+   deployment live at https://the-bangladesh-times-martello-cup.vercel.app
+   (front page, `/sitemap.xml`, `/robots.txt`, `/api/health` all
+   verified live; Deployment Protection switched off so the public
+   can read the site).
+3. ✅ `CRON_SECRET`, `SITE_URL`, `NEXT_PUBLIC_SITE_URL` and
+   `ACTIONS_ENDPOINT` set in Vercel.
 4. ⬜ Turso database created; `TURSO_*` variables set; migrations run
    (§4) — needs the owner's Turso sign-up.
-5. ⬜ Domain added in Vercel; the §6 CNAME added at ready.bd — the
-   owner adds DNS himself.
+5. ⬜ Domain added in Vercel ✅ — the owner adds the two §6 DNS
+   records (TXT `_vercel` + CNAME `thebangladeshtimes`) at ready.bd.
 6. ⬜ Adapter step (§7) wired for live story data on Vercel.
