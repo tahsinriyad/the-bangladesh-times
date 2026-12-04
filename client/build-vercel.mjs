@@ -144,15 +144,6 @@ async function main() {
 
   // 3. Document: copy client/index.html, swap the dev script tag for
   //    the hashed stylesheet + bundle tags before </head>.
-  //
-  //    The document is written twice: dist/index.html is the Muse
-  //    space entry (space.json "entry") and must stay, while
-  //    dist/app.html is the copy Vercel serves — .vercelignore keeps
-  //    dist/index.html OUT of the Vercel deployment, because a static
-  //    file at "/" is served before any vercel.json rewrite is
-  //    evaluated, and the "/" → /api/prerender rewrite (C5) only
-  //    fires when no static file matches "/". Both files have
-  //    identical content.
   const html = await readFile(join(CLIENT, "index.html"), "utf8");
   const devTag = '<script src="./src/main.tsx" type="module"></script>';
   if (!html.includes(devTag)) {
@@ -165,8 +156,7 @@ async function main() {
       `<link rel="stylesheet" crossorigin href="./assets/${cssName}"><script type="module" crossorigin src="./assets/${jsName}"></script></head>`,
     );
   await writeFile(join(DIST, "index.html"), built);
-  await writeFile(join(DIST, "app.html"), built);
-  console.log(`html index.html + app.html`);
+  console.log(`html index.html`);
 
   // 4. Static root files: everything in client/public/ is copied
   //    verbatim to the site root (favicon.png, apple-touch-icon.png

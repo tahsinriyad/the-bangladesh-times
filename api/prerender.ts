@@ -6,11 +6,10 @@
 // and description, no story, no headlines. The sitemap already
 // lists every story as ?story=<id>, so crawlers DO arrive at story
 // URLs; this endpoint is what they get instead of the shell, via
-// the vercel.json rewrite ("/" → /api/prerender for every request:
-// the UA-conditional version never fired on Vercel — bot requests
-// kept getting the edge-cached static shell even with no-store —
-// so the function serves everyone and the client removes the
-// #prerendered block on mount):
+// the Vercel routing middleware (middleware.ts), which rewrites
+// non-browser fetchers to this endpoint (it runs before the
+// filesystem, where the vercel.json bot-UA rewrite could never fire
+// for "/" because the static shell always wins):
 // the same shell, but with the story's (or section's) real title,
 // description, canonical URL, Open Graph / Twitter tags and a
 // NewsArticle JSON-LD block in <head>, and the headlines rendered
@@ -28,8 +27,21 @@
 
 import { getDb } from "../deploy/db.js";
 import * as schema from "../server/src/schema.js";
+// The trust pages' own words (About, FAQ, Privacy, Contact, Terms,
+// Disclaimer, Cookie Policy) live in client/src/pages.ts — the same
+// source the app renders them from, so the prerendered copy can
+// never drift from what a reader sees. pages.ts is pure data (no
+// imports, no browser APIs), so it bundles cleanly into this
+// serverless function.
+import { PAGE_DOCS, type PageKey } from "../client/src/pages.js";
 import { desc, eq, inArray } from "drizzle-orm";
 import { siteOrigin, type VercelReq, type VercelRes } from "./_lib.js";
+import {
+  ORIGINAL_ID_OFFSET,
+  originalIdFromPublicId,
+  storyIdFromPath,
+  storyUrlFor,
+} from "../server/src/story-url.js";
 
 const ORIGIN = siteOrigin();
 
@@ -54,9 +66,8 @@ function clamp(value: string, max: number): string {
  *  client head manager uses in client/src/seo.ts). */
 const VIEWS: Record<string, { title: string; description: string }> = {
   front: {
-    title: "The Bangladesh Times",
-    description:
-      "Breaking news from Bangladesh and the world — politics, business, technology, sports, entertainment, health and science from more than fifty publishers, including the BBC, Al Jazeera, The New York Times, Prothom Alo and the Dhaka Tribune. Refreshed every 15 minutes, with a live blog updated every minute, in ten languages.",
+    title: "The Bangladesh Times | Bangladesh & World Breaking News",
+    description: "Latest Bangladesh and world news — politics, business, sports, technology and breaking news, refreshed every 15 minutes, in ten languages.",
   },
   live: {
     title: "Live News Blog — Latest Updates as They Happen",
@@ -194,9 +205,11 @@ type Story = {
   portalUrl: string;
 };
 
-/** The story's own page (?story=<id> or ?story=original-<id>), or
- *  null when it is not in the cache, is an original that is not
- *  published, or the admin hid/archived it. */
+/** The story's own page — its headline URL (/news/<slug>-<id>),
+ *  or null when it is not in the cache, is an original that is not
+ *  published, or the admin hid/archived it. `raw` is a legacy
+ *  ?story= value (an id, or original-<id>), or a headline-URL
+ *  public id as a string. */
 async function loadStory(
   raw: string,
 ): Promise<Story | null> {
@@ -213,7 +226,7 @@ async function loadStory(
       if (!row || row.status !== "published") return null;
       return {
         id: `original-${row.id}`,
-        url: `${ORIGIN}/?story=original-${row.id}`,
+        url: storyUrlFor(row.slug, row.title, row.id + ORIGINAL_ID_OFFSET),
         title: row.title,
         description: row.summary,
         source: "The Bangladesh Times",
@@ -224,11 +237,46 @@ async function loadStory(
         publishedAt: (row.publishedAt ?? row.createdAt).toISOString(),
         updatedAt: row.updatedAt.toISOString(),
         isOriginal: true,
-        portalUrl: `${ORIGIN}/?story=original-${row.id}`,
+        portalUrl: storyUrlFor(
+          row.slug,
+          row.title,
+          row.id + ORIGINAL_ID_OFFSET,
+        ),
       };
     }
     const id = Number(raw);
     if (!Number.isInteger(id) || id <= 0) return null;
+    // A headline URL carries the original's OFFSET public id, not
+    // the RSS id: map it back to the real original id first.
+    const origId = originalIdFromPublicId(id);
+    if (origId !== null) {
+      const rows = await db
+        .select()
+        .from(schema.originalArticles)
+        .where(eq(schema.originalArticles.id, origId))
+        .limit(1);
+      const row = rows[0];
+      if (!row || row.status !== "published") return null;
+      return {
+        id: `original-${row.id}`,
+        url: storyUrlFor(row.slug, row.title, row.id + ORIGINAL_ID_OFFSET),
+        title: row.title,
+        description: row.summary,
+        source: "The Bangladesh Times",
+        section: row.section,
+        language: row.language,
+        author: row.authorName,
+        imageUrl: row.imageUrl,
+        publishedAt: (row.publishedAt ?? row.createdAt).toISOString(),
+        updatedAt: row.updatedAt.toISOString(),
+        isOriginal: true,
+        portalUrl: storyUrlFor(
+          row.slug,
+          row.title,
+          row.id + ORIGINAL_ID_OFFSET,
+        ),
+      };
+    }
     const rows = await db
       .select()
       .from(schema.articles)
@@ -256,11 +304,20 @@ async function loadStory(
       publishedAt: row.publishedAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
       isOriginal: false,
-      portalUrl: `${ORIGIN}/?story=${row.id}`,
+      portalUrl: storyUrlFor(storedSlug(row), row.title, row.id),
     };
   } catch {
     return null;
   }
+}
+
+
+/** A stored slug when the row carries one (originals always do; RSS
+ *  rows only once the headline-URL migration lands). Undefined falls
+ *  back to slugifying the headline inside storyUrlFor. */
+function storedSlug(row: unknown): string | null {
+  const slug = (row as { slug?: unknown } | null)?.slug;
+  return typeof slug === "string" && slug.trim() ? slug : null;
 }
 
 /** The newest headlines for a section (front = every section),
@@ -316,23 +373,22 @@ async function loadHeadlines(
         publishedAt: row.publishedAt.toISOString(),
         updatedAt: row.updatedAt.toISOString(),
         isOriginal: false,
-        portalUrl: `${ORIGIN}/?story=${row.id}`,
+        portalUrl: storyUrlFor(storedSlug(row), row.title, row.id),
       }));
   } catch {
     return [];
   }
 }
 
-/** The live static shell (client/dist/app.html), fetched directly
- *  as /app.html so the "/" → /api/prerender rewrite cannot loop
- *  (dist/index.html is excluded from the Vercel deployment via
- *  .vercelignore — it is the Muse space entry and must stay in the
- *  repo — so /app.html is the served copy). Falls back to a minimal
- *  shell carrying the same head when the fetch fails — the crawler
- *  still gets title, meta and the rendered headlines. */
+/** The live static shell (client/dist/index.html), fetched from the
+ *  site itself with the TBT-Prerender user-agent — the routing
+ *  middleware always passes that agent through, so the fetch cannot
+ *  loop back into /api/prerender. Falls back to a minimal shell
+ *  carrying the same head when the fetch fails — the crawler still
+ *  gets title, meta and the rendered headlines. */
 async function loadShell(): Promise<string> {
   try {
-    const res = await fetch(`${ORIGIN}/app.html`, {
+    const res = await fetch(`${ORIGIN}/index.html`, {
       headers: {
         "user-agent": "TBT-Prerender/1.0",
         accept: "text/html",
@@ -361,11 +417,11 @@ async function loadShell(): Promise<string> {
     '    <meta property="og:title" content="The Bangladesh Times" />',
     '    <meta property="og:description" content="" />',
     `    <meta property="og:url" content="${ORIGIN}/" />`,
-    `    <meta property="og:image" content="${ORIGIN}/favicon.png" />`,
+    `    <meta property="og:image" content="${ORIGIN}/og-image.png" />`,
     '    <meta name="twitter:card" content="summary_large_image" />',
     '    <meta name="twitter:title" content="The Bangladesh Times" />',
     '    <meta name="twitter:description" content="" />',
-    `    <meta name="twitter:image" content="${ORIGIN}/favicon.png" />`,
+    `    <meta name="twitter:image" content="${ORIGIN}/og-image.png" />`,
     "  </head>",
     "  <body>",
     '    <div data-generated-space-root=""></div>',
@@ -530,13 +586,114 @@ function headlineListHtml(stories: Story[]): string {
   return ["      <ul>", items, "      </ul>"].join("\n");
 }
 
+/** The trust pages (?page=about, faq, privacy, contact, terms,
+ *  disclaimer, cookies). Their full body text — every section, every
+ *  paragraph — rendered as plain HTML, so a crawler or AI assistant
+ *  that fetches the page without running JavaScript reads the real
+ *  page, not just its one-sentence description. Previously this
+ *  endpoint only set the trust pages' title/description and then
+ *  rendered twenty headlines underneath, so the About text and the
+ *  FAQ answers were invisible to anything that does not run JS. */
+const TRUST_PAGES: readonly PageKey[] = [
+  "about",
+  "faq",
+  "privacy",
+  "contact",
+  "terms",
+  "disclaimer",
+  "cookies",
+];
+
+function isTrustPage(value: string | null): value is PageKey {
+  return value != null && (TRUST_PAGES as readonly string[]).includes(value);
+}
+
+function trustPageHtml(key: PageKey): string {
+  const doc = PAGE_DOCS.en[key];
+  const parts = [
+    '      <main id="prerendered">',
+    `        <h1>${escapeHtml(VIEWS[key]!.title)}</h1>`,
+  ];
+  if (doc.updated) {
+    parts.push(`        <p><small>${escapeHtml(doc.updated)}</small></p>`);
+  }
+  for (const section of doc.sections) {
+    parts.push(`        <h2>${escapeHtml(section.heading)}</h2>`);
+    for (const paragraph of section.paragraphs) {
+      parts.push(`        <p>${escapeHtml(paragraph)}</p>`);
+    }
+  }
+  if (key === "contact") {
+    // The contact section points at the on-site form; a crawler
+    // reading the raw page also gets the newsroom address, which is
+    // already published on the About and FAQ pages.
+    parts.push(
+      "        <p>You can also email the newsroom at info@thebangladeshtimes.asf.run.</p>",
+    );
+  }
+  parts.push("      </main>");
+  return parts.join("\n");
+}
+
+function trustPageJsonLd(
+  key: PageKey,
+  title: string,
+  description: string,
+  canonical: string,
+): string {
+  if (key === "faq") {
+    const data = {
+      "@context": "https://schema.org",
+      "@type": "FAQPage",
+      mainEntity: PAGE_DOCS.en.faq.sections.map((section) => ({
+        "@type": "Question",
+        name: section.heading,
+        acceptedAnswer: {
+          "@type": "Answer",
+          text: section.paragraphs.join(" "),
+        },
+      })),
+    };
+    return `<script type="application/ld+json">\n${JSON.stringify(data)}\n    </script>\n  </head>`;
+  }
+  const data = {
+    "@context": "https://schema.org",
+    "@type": "WebPage",
+    name: title,
+    description,
+    url: canonical,
+    inLanguage: "en",
+    isPartOf: {
+      "@type": "WebSite",
+      name: "The Bangladesh Times",
+      url: `${ORIGIN}/`,
+    },
+    publisher: {
+      "@type": "NewsMediaOrganization",
+      name: "The Bangladesh Times",
+      url: `${ORIGIN}/`,
+    },
+  };
+  return `<script type="application/ld+json">\n${JSON.stringify(data)}\n    </script>\n  </head>`;
+}
+
 export default async function handler(req: VercelReq, res: VercelRes) {
   if (req.method !== "GET") {
     res.status(405).json({ ok: false, error: "Method not allowed." });
     return;
   }
   const url = new URL(req.url ?? "/", "http://localhost");
-  const storyParam = url.searchParams.get("story");
+  // A story arrives as ?story=<id> (legacy link, or the /news/
+  // rewrite's destination query) or as a /news/<slug>-<id> path
+  // (when the rewrite passes the original path through). The
+  // Routing Middleware rewrites fetcher requests to this endpoint
+  // and carries the original path in ?path=, because the rewrite
+  // itself would lose it.
+  const pathParam = url.searchParams.get("path");
+  const pathStoryId = storyIdFromPath(pathParam ?? url.pathname);
+  const storyParam =
+    url.searchParams.get("story") ??
+    (pathStoryId != null ? String(pathStoryId) : null);
   const sectionParam = url.searchParams.get("section");
   const pageParam = url.searchParams.get("page");
 
@@ -593,6 +750,15 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         "      </main>",
       ].join("\n");
     }
+  } else if (isTrustPage(pageParam)) {
+    // A trust page (?page=about, faq, …): the full page text, no
+    // headlines underneath — the body IS the page.
+    const view = VIEWS[pageParam] ?? VIEWS.front!;
+    title = view.title;
+    description = view.description;
+    canonical = `${ORIGIN}/?page=${pageParam}`;
+    jsonLd = trustPageJsonLd(pageParam, title, description, canonical);
+    body = trustPageHtml(pageParam);
   } else {
     const key = pageParam ?? sectionParam ?? "front";
     const view = VIEWS[key] ?? VIEWS.front!;
@@ -647,7 +813,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     shell,
     "property",
     "og:image",
-    image ?? `${ORIGIN}/favicon.png`,
+    image ?? `${ORIGIN}/og-image.png`,
   );
   shell = setMeta(shell, "name", "twitter:card", "summary_large_image");
   shell = setMeta(shell, "name", "twitter:title", title === VIEWS.front!.title ? title : `${title} — The Bangladesh Times`);
@@ -656,7 +822,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     shell,
     "name",
     "twitter:image",
-    image ?? `${ORIGIN}/favicon.png`,
+    image ?? `${ORIGIN}/og-image.png`,
   );
   if (publishedAt) {
     shell = setMeta(shell, "property", "article:published_time", publishedAt);
