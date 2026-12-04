@@ -273,11 +273,15 @@ function SiteModeBanner({ mode, lang }: { mode: SiteMode; lang: LangCode }) {
 function MaintenanceScreen() {
   return (
     <div className="flex min-h-screen flex-col bg-[var(--bg)] text-[var(--text)]">
-      <div className="bg-[#095220] px-4 py-4 text-center">
-        <span className="text-xl font-black tracking-tight text-white">
-          The Bangladesh Times
-        </span>
-      </div>
+      {/* The site's own wordmark at the top, exactly as on the masthead
+          (bundled image, so it shows even when settings cannot load). */}
+      <header className="border-b border-[var(--line)] bg-white px-4 py-4 text-center dark:bg-[#faf9f6]">
+        <img
+          src={wordmarkColor}
+          alt="The Bangladesh Times"
+          className="mx-auto block h-auto w-full max-w-[320px] sm:max-w-[420px]"
+        />
+      </header>
       <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col items-center justify-center px-4 py-16 text-center">
         <div className="w-full rounded-2xl border-2 border-[#dd080c] bg-[#fdecec] px-6 py-10 dark:bg-[#2e1416]">
           <p className="text-3xl font-black text-[#dd080c]">
