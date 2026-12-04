@@ -53,6 +53,14 @@ async function completeWithOpenAI<T>(
   );
   const model = process.env.OPENAI_MODEL ?? "gpt-4o-mini";
 
+  // Groq (and OpenAI) reject response_format json_object unless the
+  // prompt itself contains the word "json" — append the instruction
+  // here so every caller is covered (translateAndCache + the other
+  // ctx.inference.complete call site).
+  const jsonPrompt =
+    prompt +
+    "\n\nReturn the result as a JSON object matching the requested schema.";
+
   const callOnce = async (): Promise<T> => {
     const res = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
@@ -62,7 +70,7 @@ async function completeWithOpenAI<T>(
       },
       body: JSON.stringify({
         model,
-        messages: [{ role: "user", content: prompt }],
+        messages: [{ role: "user", content: jsonPrompt }],
         response_format: { type: "json_object" },
       }),
       signal: AbortSignal.timeout(55_000),
@@ -157,6 +165,7 @@ export function createVercelCtx(req?: VercelReq): PortalCtx {
     clientIp: req ? clientIpFromHeaders(req) : null,
     userAgent: req ? userAgentFromHeaders(req) : null,
     inference: {
+      configured: Boolean(process.env.OPENAI_API_KEY?.trim()),
       complete: (prompt, { schema }) =>
         completeWithOpenAI(prompt, schema),
     },
