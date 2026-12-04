@@ -110,6 +110,10 @@
   },
   {
    "destination": "/index.html",
+   "source": "/news/:path*"
+  },
+  {
+   "destination": "/index.html",
    "source": "/:slug([A-Za-z0-9]{22})"
   }
  ]
