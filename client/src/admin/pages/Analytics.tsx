@@ -117,10 +117,14 @@ export default function Analytics() {
             </div>
             <div className="rounded border border-[#d8d5cc] bg-white p-4 dark:border-[#38352f] dark:bg-[#1a1a1a]">
               <p className="text-xs font-semibold text-[#6b675e] dark:text-[#a09a8e]">
-                Views today (internal count)
+                Articles read today (distinct articles)
               </p>
               <p className="text-3xl font-bold text-[#095220] dark:text-[#2f9e5f]">
                 {(data.viewsToday ?? 0).toLocaleString()}
+              </p>
+              <p className="mt-1 text-xs text-[#6b675e] dark:text-[#a09a8e]">
+                Distinct articles whose last read was today — not total
+                views.
               </p>
             </div>
           </div>
@@ -146,9 +150,14 @@ export default function Analytics() {
             )}
           </div>
 
-          {/* Traffic by day */}
+          {/* Articles read by day — distinct articles, not views */}
           <div className="rounded border border-[#d8d5cc] bg-white p-4 dark:border-[#38352f] dark:bg-[#1a1a1a]">
-            <h2 className="text-sm font-bold">Traffic by day</h2>
+            <h2 className="text-sm font-bold">Articles read by day</h2>
+            <p className="mt-1 text-xs text-[#6b675e] dark:text-[#a09a8e]">
+              Distinct articles whose last read fell on that day (read
+              history keeps one row per article) — not total views or
+              visits.
+            </p>
             {(data.trafficByDay ?? []).length === 0 ? (
               <p className="mt-2 text-sm text-[#6b675e] dark:text-[#a09a8e]">
                 No daily traffic recorded in this range.

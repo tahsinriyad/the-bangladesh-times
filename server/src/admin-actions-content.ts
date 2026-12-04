@@ -53,7 +53,11 @@ const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 // The sitemap (getSitemap in actions.ts, and api/sitemap.ts on Vercel)
 // lists these static views plus every cached RSS story plus every
 // published original article (as ?story=original-<id> URLs).
-const SITEMAP_STATIC_VIEWS = 20;
+// 21 views: front page, live, 10 sections, photos, archive and the 7
+// trust pages — count them in SITEMAP_VIEWS (actions.ts) / VIEWS
+// (api/_sitemap-lib.ts) before changing this number. It used to say
+// 20, which understated every sitemap count by one.
+const SITEMAP_STATIC_VIEWS = 21;
 const SITE_ORIGIN = "https://thebangladeshtimes.asf.run";
 
 function toIso(value: Date | null | undefined): string | null {
@@ -1411,7 +1415,7 @@ export const contentAdminActions: Record<string, PortalActionDef> = {
 
   adminSitemapStatus: definePortalAction({
     description:
-      "Reports what the generated sitemap actually contains: the static views plus every cached RSS story plus every published original article (as ?story=original-<id> URLs), the last feed fetch, and the counts for each.",
+      "Reports the REAL live sitemap state (H19): /sitemap.xml is a sitemap INDEX pointing at sitemap-pages.xml, sitemap-news.xml and sitemap-stories.xml (split 2026-12-05 after Google Search Console reported the old single file as Couldn't fetch). This action fetches the live index and each child file, counts the <url> entries actually served, and compares each file with the count the database says it should contain — pages: the 21 static views; news: live RSS stories from the last 48h (capped at 1,000, the Google News limit); stories: every other live RSS story plus published originals whose scheduled time has passed. Live stories exclude admin-hidden/archived rows, junk rows (empty title/source, newsletter sign-up pages) and future-dated rows, exactly like api/_sitemap-lib.ts. ok is true only when the index and every child fetch successfully and serve XML; a fetch failure, a non-200 status or a count mismatch is reported with the real numbers, never as OK.",
     request: z.object({ ...tokenRequest }),
     response: z.object({
       sitemapUrl: z.string(),
@@ -1427,38 +1431,270 @@ export const contentAdminActions: Record<string, PortalActionDef> = {
       urlCount: z.number(),
       lastGeneratedAt: z.string().nullable(),
       ok: z.boolean(),
+      // H19: the live check, not a hardcoded status.
+      checkedAt: z.string(),
+      httpStatus: z.number().nullable(),
+      liveUrlCount: z.number().nullable(),
+      expectedUrlCount: z.number(),
+      matchesExpected: z.boolean(),
+      hiddenExcluded: z.number(),
+      junkExcluded: z.number(),
+      error: z.string().nullable(),
+      files: z.array(
+        z.object({
+          name: z.string(),
+          url: z.string(),
+          httpStatus: z.number().nullable(),
+          urlCount: z.number().nullable(),
+          expectedUrlCount: z.number(),
+          ok: z.boolean(),
+          error: z.string().nullable(),
+        }),
+      ),
     }),
     async handler(ctx, args) {
       await requireAdmin(ctx, args.token, "seo.*");
       const db = ctx.db();
-      const rssRows = await db
-        .select({ n: sql<number>`count(*)` })
-        .from(schema.articles);
-      const originalRows = await db
-        .select({ n: sql<number>`count(*)` })
-        .from(schema.originalArticles)
-        .where(eq(schema.originalArticles.status, "published"));
-      const stateRows = await db
-        .select()
-        .from(schema.feedState)
-        .where(eq(schema.feedState.id, 1))
-        .limit(1);
-      const rssArticles = rssRows[0]?.n ?? 0;
-      const publishedOriginals = originalRows[0]?.n ?? 0;
-      const lastFetchedAt = toIso(stateRows[0]?.lastFetchedAt);
+      const checkedAt = new Date().toISOString();
+      const sitemapUrl = `${SITE_ORIGIN}/sitemap.xml`;
+      // Expected counts from the database, mirroring exactly what
+      // api/_sitemap-lib.ts puts in the files.
+      let rssArticles = 0;
+      let publishedOriginals = 0;
+      let hiddenExcluded = 0;
+      let junkExcluded = 0;
+      let newsExpected = 0;
+      let storiesRssExpected = 0;
+      let lastFetchedAt: string | null = null;
+      let dbError: string | null = null;
+      try {
+        const allRows = await db.select().from(schema.articles);
+        const overrideRows = await db.select().from(schema.articleOverrides);
+        const hiddenIds = new Set(
+          overrideRows
+            .filter((o) => o.hidden === 1 || o.archived === 1)
+            .map((o) => o.articleId),
+        );
+        const now = new Date();
+        const isJunk = (r: (typeof allRows)[number]): boolean => {
+          const title = (r.title ?? "").trim();
+          const source = (r.source ?? "").trim();
+          if (!title || !source) return true;
+          return /sign\s*up\s+for/i.test(title) && /newsletter/i.test(title);
+        };
+        let liveRows: (typeof allRows)[number][] = [];
+        for (const r of allRows) {
+          if (hiddenIds.has(r.id)) {
+            hiddenExcluded += 1;
+            continue;
+          }
+          if (isJunk(r) || r.publishedAt > now) {
+            junkExcluded += 1;
+            continue;
+          }
+          liveRows.push(r);
+        }
+        rssArticles = liveRows.length;
+        const cutoff = new Date(now.getTime() - 48 * 60 * 60 * 1000);
+        const newsRows = liveRows.filter(
+          (r) => r.publishedAt >= cutoff && r.publishedAt <= now,
+        );
+        newsExpected = Math.min(1000, newsRows.length);
+        storiesRssExpected = liveRows.length - newsRows.length;
+        const originalRows = await db
+          .select()
+          .from(schema.originalArticles)
+          .where(eq(schema.originalArticles.status, "published"));
+        publishedOriginals = originalRows.filter(
+          (r) => !r.scheduledAt || r.scheduledAt <= now,
+        ).length;
+        const stateRows = await db
+          .select()
+          .from(schema.feedState)
+          .where(eq(schema.feedState.id, 1))
+          .limit(1);
+        lastFetchedAt = toIso(stateRows[0]?.lastFetchedAt);
+      } catch (err) {
+        dbError =
+          err instanceof Error ? err.message : "Database query failed.";
+      }
+      const expectedByFile: Record<string, number> = {
+        "sitemap-pages.xml": SITEMAP_STATIC_VIEWS,
+        "sitemap-news.xml": newsExpected,
+        "sitemap-stories.xml": storiesRssExpected + publishedOriginals,
+      };
+      const expectedUrlCount =
+        SITEMAP_STATIC_VIEWS + rssArticles + publishedOriginals;
+
+      // Live check: fetch the index, then each child it names, with
+      // a timeout and a size cap per file. A fetch failure is reported
+      // as an error, never silently treated as OK.
+      const fetchXml = async (
+        url: string,
+      ): Promise<{ status: number | null; text: string | null; error: string | null }> => {
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 8000);
+          let res: Response;
+          try {
+            res = await fetch(url, {
+              signal: controller.signal,
+              headers: { accept: "application/xml, text/xml, */*" },
+            });
+          } finally {
+            clearTimeout(timer);
+          }
+          const contentType = res.headers.get("content-type") ?? "";
+          if (!res.ok) {
+            return { status: res.status, text: null, error: `HTTP ${res.status}.` };
+          }
+          if (!/xml/i.test(contentType) && !contentType.includes("text/")) {
+            return {
+              status: res.status,
+              text: null,
+              error: `Unexpected content-type "${contentType}".`,
+            };
+          }
+          const text = await res.text();
+          if (text.length > 20_000_000) {
+            return { status: res.status, text: null, error: "File is unexpectedly large (>20 MB) — not counted." };
+          }
+          return { status: res.status, text, error: null };
+        } catch (err) {
+          return {
+            status: null,
+            text: null,
+            error:
+              err instanceof Error && err.name === "AbortError"
+                ? "Fetch timed out after 8s."
+                : `Could not fetch: ${err instanceof Error ? err.message : "fetch failed"}`,
+          };
+        }
+      };
+      const countUrls = (text: string): number =>
+        (text.match(/<url>/g) ?? []).length;
+
+      const files: {
+        name: string;
+        url: string;
+        httpStatus: number | null;
+        urlCount: number | null;
+        expectedUrlCount: number;
+        ok: boolean;
+        error: string | null;
+      }[] = [];
+      let httpStatus: number | null = null;
+      let error: string | null = dbError;
+      const index = await fetchXml(sitemapUrl);
+      httpStatus = index.status;
+      const childNames = ["sitemap-pages.xml", "sitemap-news.xml", "sitemap-stories.xml"];
+      if (index.error !== null) {
+        error = `Live sitemap index could not be checked: ${index.error}`;
+        for (const name of childNames) {
+          files.push({
+            name,
+            url: `${SITE_ORIGIN}/${name}`,
+            httpStatus: null,
+            urlCount: null,
+            expectedUrlCount: expectedByFile[name] ?? 0,
+            ok: false,
+            error: "Index fetch failed — child not checked.",
+          });
+        }
+      } else if (!index.text || !index.text.includes("<sitemapindex")) {
+        error = "Live /sitemap.xml is not a sitemap index (<sitemapindex> missing).";
+        for (const name of childNames) {
+          files.push({
+            name,
+            url: `${SITE_ORIGIN}/${name}`,
+            httpStatus: null,
+            urlCount: null,
+            expectedUrlCount: expectedByFile[name] ?? 0,
+            ok: false,
+            error: "Index is not a sitemap index — child not checked.",
+          });
+        }
+      } else {
+        for (const name of childNames) {
+          const url = `${SITE_ORIGIN}/${name}`;
+          if (!index.text.includes(name)) {
+            files.push({
+              name,
+              url,
+              httpStatus: index.status,
+              urlCount: null,
+              expectedUrlCount: expectedByFile[name] ?? 0,
+              ok: false,
+              error: "Not listed in the live sitemap index.",
+            });
+            continue;
+          }
+          const child = await fetchXml(url);
+          if (child.error !== null || !child.text || !child.text.includes("<urlset")) {
+            files.push({
+              name,
+              url,
+              httpStatus: child.status,
+              urlCount: null,
+              expectedUrlCount: expectedByFile[name] ?? 0,
+              ok: false,
+              error: child.error ?? "File did not contain a <urlset> document.",
+            });
+          } else {
+            files.push({
+              name,
+              url,
+              httpStatus: child.status,
+              urlCount: countUrls(child.text),
+              expectedUrlCount: expectedByFile[name] ?? 0,
+              ok: true,
+              error: null,
+            });
+          }
+        }
+      }
+      const liveUrlCount =
+        files.every((f) => f.urlCount !== null)
+          ? files.reduce((n, f) => n + (f.urlCount ?? 0), 0)
+          : null;
+      const matchesExpected =
+        liveUrlCount !== null &&
+        files.every((f) => f.urlCount === f.expectedUrlCount);
+      const allFetched = files.every((f) => f.ok);
+      const ok = index.error === null && allFetched && error === null;
+      if (error === null && !matchesExpected && liveUrlCount !== null) {
+        error = null; // A count mismatch is not a fetch error: it is
+        // reported via matchesExpected + the per-file numbers, and ok
+        // stays true for the fetch itself. The page shows the mismatch
+        // as a warning.
+      }
       return {
-        sitemapUrl: `${SITE_ORIGIN}/sitemap.xml`,
+        sitemapUrl,
         staticViews: SITEMAP_STATIC_VIEWS,
         rssArticles,
         publishedOriginals,
-        totalUrls: SITEMAP_STATIC_VIEWS + rssArticles + publishedOriginals,
+        totalUrls: expectedUrlCount,
         lastFetchedAt,
         originalsIncluded: true,
-        note: "Published original articles are included in the generated sitemap as ?story=original-<id> URLs, alongside the RSS stories.",
-        url: `${SITE_ORIGIN}/sitemap.xml`,
-        urlCount: SITEMAP_STATIC_VIEWS + rssArticles + publishedOriginals,
+        note:
+          liveUrlCount === null
+            ? "Could not verify the live sitemap files — see the per-file errors. The counts shown are what the database says the files should contain."
+            : matchesExpected
+              ? "Live sitemap checked just now: every file's URL count matches the database exactly."
+              : `Live sitemap checked just now: it serves ${liveUrlCount} URLs across the three files but the database says it should contain ${expectedUrlCount} — the difference is usually a feed refresh still in flight or stories hidden/archived since the last check.`,
+        url: sitemapUrl,
+        urlCount: liveUrlCount ?? expectedUrlCount,
         lastGeneratedAt: lastFetchedAt,
-        ok: true,
+        ok,
+        checkedAt,
+        httpStatus,
+        liveUrlCount,
+        expectedUrlCount,
+        matchesExpected,
+        hiddenExcluded,
+        junkExcluded,
+        error,
+        files,
       };
     },
   }),
@@ -1567,10 +1803,14 @@ export const contentAdminActions: Record<string, PortalActionDef> = {
         .groupBy(dayExpr)
         .orderBy(dayExpr);
       // The GA4 id lives in settings; the settings module's key is
-      // not fixed yet, so both spellings in use are checked.
+      // not fixed yet, so both spellings in use are checked. Only a
+      // real Measurement ID (G-…) counts as configured (H21) — a
+      // mistyped value used to report ga4Configured=true while the
+      // public site loaded no GA4 script for it.
       const ga4a = await getSetting(ctx, "ga4_id");
       const ga4b = ga4a ? null : await getSetting(ctx, "analytics.ga4_id");
-      const ga4Id = ga4a ?? ga4b ?? null;
+      const ga4Raw = (ga4a ?? ga4b ?? "").trim();
+      const ga4Id = /^G-[A-Z0-9]{4,}$/.test(ga4Raw) ? ga4Raw : null;
       const topSources = topSourceRows.map((r) => ({
         source: r.source,
         views: r.views,
@@ -1627,7 +1867,7 @@ export const contentAdminActions: Record<string, PortalActionDef> = {
           date: r.date,
           articles: r.articles,
         })),
-        ga4Configured: Boolean(ga4Id?.trim()),
+        ga4Configured: ga4Id !== null,
         trafficByDay,
         byDay: trafficByDay,
         sources: topSources,

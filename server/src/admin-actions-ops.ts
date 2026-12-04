@@ -103,6 +103,83 @@ function escapeHtml(value: string): string {
     .replace(/"/g, "&quot;");
 }
 
+// GA4 Measurement IDs look like G-XXXXXXXXXX. Anything else saved in
+// settings is not a usable ID: ga4Configured must stay false for it
+// and the public site must not load a GA4 script for it (H21).
+const GA4_ID_RE = /^G-[A-Z0-9]{4,}$/;
+function isValidGa4Id(value: string | null | undefined): boolean {
+  return typeof value === "string" && GA4_ID_RE.test(value.trim());
+}
+function validGa4IdFromSettings(
+  settings: Record<string, string>,
+): string | null {
+  const raw =
+    settings["ga4_id"]?.trim() || settings["analytics.ga4_id"]?.trim() || "";
+  return isValidGa4Id(raw) ? raw : null;
+}
+
+// The Morning Briefing schedule (H14). The send itself is driven by
+// the Vercel cron below (vercel.json) plus the Muse managed cron;
+// there is no per-send time picker that can move it. The one admin
+// setting that the scheduled send honours is briefing_enabled
+// ("1" = send, "0" = skip the scheduled send; a manual Send Now in
+// the panel still works). The time is reported as the real cron time,
+// never as an editable value that would silently do nothing.
+const BRIEFING_CRON_SCHEDULE_UTC = "0 1 * * *";
+const BRIEFING_CRON_PATH = "/api/cron/morning-briefing";
+const BRIEFING_TIME_DHAKA = "07:00";
+const BRIEFING_TIMEZONE = "Asia/Dhaka";
+// The briefing's topic choices: the site's real sections, minus
+// "front". Must match BRIEFING_TOPICS in server/src/actions.ts and
+// the TOPICS lists in the Newsletter / Subscribers admin pages.
+const BRIEFING_TOPICS = [
+  "world",
+  "bangladesh",
+  "opinion",
+  "business",
+  "technology",
+  "sports",
+  "entertainment",
+  "health",
+  "science",
+  "bangla",
+] as const;
+function briefingEnabled(settings: Record<string, string>): boolean {
+  return settings["briefing_enabled"] !== "0";
+}
+// Next 07:00 Asia/Dhaka, as an ISO timestamp.
+function nextBriefingAt(now = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: BRIEFING_TIMEZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const get = (t: string) =>
+    Number(parts.find((p) => p.type === t)?.value ?? 0);
+  // Dhaka wall-clock now, as UTC ms (Dhaka is UTC+6 year-round).
+  const dhakaNowMs =
+    Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"));
+  const today0700 = Date.UTC(get("year"), get("month") - 1, get("day"), 7, 0);
+  const targetDhakaMs =
+    dhakaNowMs < today0700 ? today0700 : today0700 + 24 * 60 * 60 * 1000;
+  return new Date(targetDhakaMs - 6 * 60 * 60 * 1000).toISOString();
+}
+
+// Secret-looking keys must never appear in a backup export or be
+// accepted by a restore (H22). The backup already excludes password
+// hashes / TOTP / recovery codes by construction; this is the
+// defence-in-depth scan for anything else (VAPID keys, API keys,
+// tokens, push subscription keys).
+const SECRET_KEY_RE =
+  /password|totp|recovery|token_hash|p256dh|vapid|api[_-]?key|secret|private[_-]?key|session[_-]?token/i;
+function isSecretSettingKey(key: string): boolean {
+  return SECRET_KEY_RE.test(key);
+}
+
 /** Original articles in the public listArticles carry ids offset by
  *  this (see server/src/actions.ts); the admin list returns real ids,
  *  but a comment's articleId may still be an offset original id. */
@@ -1478,7 +1555,7 @@ export const opsAdminActions = {
 
   adminSendBriefingNow: definePortalAction({
     description:
-      "Sends The Morning Briefing to all newsletter subscribers right now, composed from the current top stories with the site logo, story images and own-site reader links. This is an explicit admin send: it sends once per call even when the daily briefing already went out, but it only logs a row in briefing_sends when it is the day's first send. When RESEND_API_KEY is not set on this deployment the send is reported as not_configured with the exact Vercel step to fix it — never as sent.",
+      "Sends The Morning Briefing to all newsletter subscribers right now, grouped by each subscriber's chosen topics (H14): every group gets only the stories in its topics, exactly like the scheduled 07:00 send — an empty topic choice means every topic, and a group with no stories in its topics is skipped and reported, never sent an empty mail. This is an explicit admin send: it sends once per call even when the daily briefing already went out (and even when the scheduled send is disabled in briefing settings), but it only logs a row in briefing_sends when it is the day's first send. When RESEND_API_KEY is not set on this deployment the send is reported as not_configured with the exact Vercel step to fix it — never as sent.",
     request: z.object({ ...tokenField }),
     response: z.object({
       status: z.enum(["sent", "partial", "failed", "no_subscribers", "no_stories", "not_configured"]),
@@ -1489,6 +1566,16 @@ export const opsAdminActions = {
       error: z.string().nullable(),
       // The Newsletter page reads `sent`.
       sent: z.boolean(),
+      // H14: proof the send honoured topic choices.
+      topicsHonoured: z.boolean(),
+      groups: z.array(
+        z.object({
+          topics: z.array(z.string()),
+          recipients: z.number(),
+          stories: z.number(),
+          skipped: z.boolean(),
+        }),
+      ),
     }),
     privileged: ["sendBriefingEmail"],
     async handler(ctx, args) {
@@ -1497,7 +1584,10 @@ export const opsAdminActions = {
       const { key: dateKey, label: dateLabel } = dhakaToday();
 
       const subscriberRows = await db
-        .select({ email: schema.newsletterSubscribers.email })
+        .select({
+          email: schema.newsletterSubscribers.email,
+          topics: schema.newsletterSubscribers.topics,
+        })
         .from(schema.newsletterSubscribers)
         .orderBy(schema.newsletterSubscribers.id);
       if (subscriberRows.length === 0) {
@@ -1509,51 +1599,206 @@ export const opsAdminActions = {
           loggedToday: false,
           error: null,
           sent: false,
+          topicsHonoured: true,
+          groups: [],
         };
       }
 
-      // Top stories: most-read of the last 24 hours, topped up with
-      // the newest stories when the day has been quiet — the same
-      // pick as the daily briefing. Stories hidden or archived by an
-      // admin override never go out.
-      const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
-      const top = await db
-        .select()
-        .from(schema.articles)
-        .where(gte(schema.articles.publishedAt, since))
-        .orderBy(desc(schema.articles.views), desc(schema.articles.publishedAt))
-        .limit(8);
-      let stories = top;
-      if (stories.length < 5) {
-        const seenIds = new Set(stories.map((s) => s.id));
-        const newest = await db
+      // H14: group subscribers by their topic choice, like the
+      // scheduled sendMorningBriefing does. Before this fix the admin
+      // send mailed one identical set of stories to everybody,
+      // ignoring the topics subscribers had picked.
+      const allowedTopics = new Set(BRIEFING_TOPICS);
+      const groups = new Map<
+        string,
+        { topics: string[] | null; emails: string[] }
+      >();
+      for (const row of subscriberRows) {
+        const picked = parseTopics(row.topics).filter(
+          (t): t is (typeof BRIEFING_TOPICS)[number] =>
+            (allowedTopics as Set<string>).has(t),
+        );
+        const key = picked.length === 0 ? "" : [...picked].sort().join(",");
+        const group = groups.get(key) ?? {
+          topics: picked.length === 0 ? null : picked,
+          emails: [],
+        };
+        group.emails.push(row.email);
+        groups.set(key, group);
+      }
+
+      // Stories for one topic group: most-read of the last 24 hours
+      // inside those sections, topped up with the newest stories in
+      // those sections when the day has been quiet. Stories hidden
+      // or archived by an admin override never go out.
+      const pickStories = async (
+        sections: string[] | null,
+      ): Promise<(typeof schema.articles.$inferSelect)[]> => {
+        const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+        const recent = sections
+          ? and(
+              gte(schema.articles.publishedAt, since),
+              inArray(schema.articles.section, sections),
+            )
+          : gte(schema.articles.publishedAt, since);
+        const top = await db
           .select()
           .from(schema.articles)
-          .orderBy(desc(schema.articles.publishedAt))
-          .limit(12);
-        stories = [
-          ...stories,
-          ...newest.filter((s) => !seenIds.has(s.id)),
-        ].slice(0, 8);
-      }
-      if (stories.length > 0) {
-        const overrides = await db
-          .select()
-          .from(schema.articleOverrides)
-          .where(
-            inArray(
-              schema.articleOverrides.articleId,
-              stories.map((s) => s.id),
-            ),
+          .where(recent)
+          .orderBy(desc(schema.articles.views), desc(schema.articles.publishedAt))
+          .limit(8);
+        let stories = top;
+        if (stories.length < 5) {
+          const seenIds = new Set(stories.map((s) => s.id));
+          const newestWhere = sections
+            ? inArray(schema.articles.section, sections)
+            : undefined;
+          const newest = newestWhere
+            ? await db
+                .select()
+                .from(schema.articles)
+                .where(newestWhere)
+                .orderBy(desc(schema.articles.publishedAt))
+                .limit(12)
+            : await db
+                .select()
+                .from(schema.articles)
+                .orderBy(desc(schema.articles.publishedAt))
+                .limit(12);
+          stories = [
+            ...stories,
+            ...newest.filter((s) => !seenIds.has(s.id)),
+          ].slice(0, 8);
+        }
+        if (stories.length > 0) {
+          const overrides = await db
+            .select()
+            .from(schema.articleOverrides)
+            .where(
+              inArray(
+                schema.articleOverrides.articleId,
+                stories.map((s) => s.id),
+              ),
+            );
+          const blocked = new Set(
+            overrides
+              .filter((o) => o.hidden === 1 || o.archived === 1)
+              .map((o) => o.articleId),
           );
-        const blocked = new Set(
-          overrides
-            .filter((o) => o.hidden === 1 || o.archived === 1)
-            .map((o) => o.articleId),
+          stories = stories.filter((s) => !blocked.has(s.id));
+        }
+        return stories;
+      };
+
+      const composeText = (
+        stories: (typeof schema.articles.$inferSelect)[],
+      ): string => {
+        const lines = [
+          "THE MORNING BRIEFING",
+          dateLabel,
+          "",
+          "Good morning. Here are the stories leading The Bangladesh Times today.",
+          "",
+        ];
+        for (let i = 0; i < stories.length; i++) {
+          const story = stories[i];
+          if (!story) continue;
+          lines.push(`${i + 1}. ${story.title} — ${story.source}`);
+          if (story.description) {
+            lines.push(
+              story.description.length > 240
+                ? `${story.description.slice(0, 240).trimEnd()}…`
+                : story.description,
+            );
+          }
+          if (story.imageUrl) lines.push(`Photo: ${story.imageUrl}`);
+          lines.push(`Read: ${PORTAL_STORY_URL(story.id)}`, "");
+        }
+        lines.push(
+          "—",
+          "You are receiving The Morning Briefing because you subscribed to The Bangladesh Times.",
+          "To stop these emails, open The Bangladesh Times and use Unsubscribe in the newsletter box.",
+          "To change which topics your briefing covers, update your topics in the same newsletter box.",
         );
-        stories = stories.filter((s) => !blocked.has(s.id));
+        return lines.join("\n");
+      };
+      const composeHtml = (
+        stories: (typeof schema.articles.$inferSelect)[],
+      ): string => {
+        const storyRowsHtml = stories
+          .map((story, i) => {
+            const summary =
+              story.description && story.description.length > 240
+                ? `${story.description.slice(0, 240).trimEnd()}…`
+                : (story.description ?? "");
+            return [
+              `<p style="margin:0 0 16px 0;font-family:Georgia,serif;font-size:16px;line-height:1.5;color:#1a1a1a;">`,
+              story.imageUrl
+                ? `<a href="${PORTAL_STORY_URL(story.id)}"><img src="${escapeHtml(story.imageUrl)}" alt="" style="display:block;width:100%;max-width:560px;height:auto;border:0;margin:0 0 8px 0;"></a>`
+                : "",
+              `<strong>${i + 1}. ${escapeHtml(story.title)}</strong> — ${escapeHtml(story.source)}<br>`,
+              summary ? `${escapeHtml(summary)}<br>` : "",
+              `<a href="${PORTAL_STORY_URL(story.id)}" style="color:#095220;">Read the full story</a>`,
+              `</p>`,
+            ].join("");
+          })
+          .join("\n");
+        return [
+          `<div style="text-align:center;padding:24px 0 8px 0;">`,
+          `<img src="${NEWSLETTER_LOGO_URL}" alt="The Bangladesh Times" width="260" style="display:block;margin:0 auto;max-width:260px;height:auto;border:0;">`,
+          `<p style="margin:12px 0 0 0;font-family:Georgia,serif;font-size:13px;letter-spacing:3px;color:#095220;">THE MORNING BRIEFING</p>`,
+          `<p style="margin:4px 0 0 0;font-family:Georgia,serif;font-size:13px;color:#777;">${escapeHtml(dateLabel)}</p>`,
+          `</div>`,
+          `<div style="max-width:600px;margin:0 auto;padding:0 20px 24px 20px;">`,
+          `<p style="font-family:Georgia,serif;font-size:16px;line-height:1.5;color:#1a1a1a;">Good morning. Here are the stories leading The Bangladesh Times today.</p>`,
+          storyRowsHtml,
+          `<hr style="border:0;border-top:1px solid #ddd;margin:28px 0 12px 0;">`,
+          `<p style="font-family:Georgia,serif;font-size:12px;line-height:1.5;color:#888;">You are receiving The Morning Briefing because you subscribed to The Bangladesh Times. To stop these emails, open The Bangladesh Times and use Unsubscribe in the newsletter box. To change which topics your briefing covers, update your topics in the same newsletter box.</p>`,
+          `</div>`,
+        ].join("\n");
+      };
+
+      // One composed mail per topic group; a group with no stories
+      // in its topics at all is skipped (an empty briefing helps
+      // nobody) and reported as skipped.
+      const groupReports: {
+        topics: string[];
+        recipients: number;
+        stories: number;
+        skipped: boolean;
+      }[] = [];
+      const mailings: {
+        emails: string[];
+        body: string;
+        htmlBody: string;
+        storyCount: number;
+      }[] = [];
+      for (const group of groups.values()) {
+        const stories = await pickStories(group.topics);
+        if (stories.length === 0) {
+          groupReports.push({
+            topics: group.topics ?? [],
+            recipients: 0,
+            stories: 0,
+            skipped: true,
+          });
+          continue;
+        }
+        groupReports.push({
+          topics: group.topics ?? [],
+          recipients: group.emails.length,
+          stories: stories.length,
+          skipped: false,
+        });
+        mailings.push({
+          emails: group.emails,
+          body: composeText(stories),
+          htmlBody: composeHtml(stories),
+          storyCount: stories.length,
+        });
       }
-      if (stories.length === 0) {
+      const totalStories = mailings.reduce((n, m) => n + m.storyCount, 0);
+      if (mailings.length === 0) {
         return {
           status: "no_stories" as const,
           recipients: 0,
@@ -1562,68 +1807,11 @@ export const opsAdminActions = {
           loggedToday: false,
           error: null,
           sent: false,
+          topicsHonoured: true,
+          groups: groupReports,
         };
       }
 
-      const textLines = [
-        "THE MORNING BRIEFING",
-        dateLabel,
-        "",
-        "Good morning. Here are the stories leading The Bangladesh Times today.",
-        "",
-      ];
-      for (let i = 0; i < stories.length; i++) {
-        const story = stories[i];
-        if (!story) continue;
-        textLines.push(`${i + 1}. ${story.title} — ${story.source}`);
-        if (story.description) {
-          textLines.push(
-            story.description.length > 240
-              ? `${story.description.slice(0, 240).trimEnd()}…`
-              : story.description,
-          );
-        }
-        if (story.imageUrl) textLines.push(`Photo: ${story.imageUrl}`);
-        textLines.push(`Read: ${PORTAL_STORY_URL(story.id)}`, "");
-      }
-      textLines.push(
-        "—",
-        "You are receiving The Morning Briefing because you subscribed to The Bangladesh Times.",
-        "To stop these emails, open The Bangladesh Times and use Unsubscribe in the newsletter box.",
-      );
-      const storyRowsHtml = stories
-        .map((story, i) => {
-          const summary =
-            story.description && story.description.length > 240
-              ? `${story.description.slice(0, 240).trimEnd()}…`
-              : (story.description ?? "");
-          return [
-            `<p style="margin:0 0 16px 0;font-family:Georgia,serif;font-size:16px;line-height:1.5;color:#1a1a1a;">`,
-            story.imageUrl
-              ? `<a href="${PORTAL_STORY_URL(story.id)}"><img src="${escapeHtml(story.imageUrl)}" alt="" style="display:block;width:100%;max-width:560px;height:auto;border:0;margin:0 0 8px 0;"></a>`
-              : "",
-            `<strong>${i + 1}. ${escapeHtml(story.title)}</strong> — ${escapeHtml(story.source)}<br>`,
-            summary ? `${escapeHtml(summary)}<br>` : "",
-            `<a href="${PORTAL_STORY_URL(story.id)}" style="color:#095220;">Read the full story</a>`,
-            `</p>`,
-          ].join("");
-        })
-        .join("\n");
-      const htmlBody = [
-        `<div style="text-align:center;padding:24px 0 8px 0;">`,
-        `<img src="${NEWSLETTER_LOGO_URL}" alt="The Bangladesh Times" width="260" style="display:block;margin:0 auto;max-width:260px;height:auto;border:0;">`,
-        `<p style="margin:12px 0 0 0;font-family:Georgia,serif;font-size:13px;letter-spacing:3px;color:#095220;">THE MORNING BRIEFING</p>`,
-        `<p style="margin:4px 0 0 0;font-family:Georgia,serif;font-size:13px;color:#777;">${escapeHtml(dateLabel)}</p>`,
-        `</div>`,
-        `<div style="max-width:600px;margin:0 auto;padding:0 20px 24px 20px;">`,
-        `<p style="font-family:Georgia,serif;font-size:16px;line-height:1.5;color:#1a1a1a;">Good morning. Here are the stories leading The Bangladesh Times today.</p>`,
-        storyRowsHtml,
-        `<hr style="border:0;border-top:1px solid #ddd;margin:28px 0 12px 0;">`,
-        `<p style="font-family:Georgia,serif;font-size:12px;line-height:1.5;color:#888;">You are receiving The Morning Briefing because you subscribed to The Bangladesh Times. To stop these emails, open The Bangladesh Times and use Unsubscribe in the newsletter box.</p>`,
-        `</div>`,
-      ].join("\n");
-
-      const emails = subscriberRows.map((r) => r.email);
       const todayRows = await db
         .select()
         .from(schema.briefingSends)
@@ -1639,7 +1827,7 @@ export const opsAdminActions = {
         return {
           status: "not_configured" as const,
           recipients: 0,
-          stories: stories.length,
+          stories: totalStories,
           dateKey,
           loggedToday: alreadyLogged,
           error:
@@ -1647,29 +1835,34 @@ export const opsAdminActions = {
             "RESEND_API_KEY in the Vercel project the-bangladesh-times " +
             "(Production) and redeploy. Nothing was sent.",
           sent: false,
+          topicsHonoured: true,
+          groups: groupReports,
         };
       }
       let sentTotal = 0;
       let sendError: string | null = null;
-      for (let i = 0; i < emails.length; i += 500) {
-        const chunk = emails.slice(i, i + 500);
-        try {
-          const result = await ctx.executePrivileged("sendBriefingEmail", {
-            recipients: chunk,
-            subject: `The Morning Briefing — ${dateLabel}`,
-            body: textLines.join("\n"),
-            htmlBody,
-          });
-          if (!result.ok) {
+      for (const mailing of mailings) {
+        if (sendError !== null) break;
+        for (let i = 0; i < mailing.emails.length; i += 500) {
+          const chunk = mailing.emails.slice(i, i + 500);
+          try {
+            const result = await ctx.executePrivileged("sendBriefingEmail", {
+              recipients: chunk,
+              subject: `The Morning Briefing — ${dateLabel}`,
+              body: mailing.body,
+              htmlBody: mailing.htmlBody,
+            });
+            if (!result.ok) {
+              sendError =
+                result.error ?? "The briefing email could not be sent.";
+              break;
+            }
+            sentTotal += result.sentCount;
+          } catch (err) {
             sendError =
-              result.error ?? "The briefing email could not be sent.";
+              err instanceof Error ? err.message : "The briefing email could not be sent.";
             break;
           }
-          sentTotal += result.sentCount;
-        } catch (err) {
-          sendError =
-            err instanceof Error ? err.message : "The briefing email could not be sent.";
-          break;
         }
       }
 
@@ -1677,11 +1870,13 @@ export const opsAdminActions = {
         return {
           status: "failed" as const,
           recipients: 0,
-          stories: stories.length,
+          stories: totalStories,
           dateKey,
           loggedToday: alreadyLogged,
           error: sendError,
           sent: false,
+          topicsHonoured: true,
+          groups: groupReports,
         };
       }
       if (!alreadyLogged) {
@@ -1692,20 +1887,115 @@ export const opsAdminActions = {
       }
       await writeAudit(ctx, actor.id, "admin_send_briefing", "briefing", dateKey, {
         recipients: sentTotal,
-        stories: stories.length,
+        stories: totalStories,
         loggedToday: !alreadyLogged,
+        groups: groupReports,
       });
       const finalStatus: "sent" | "partial" =
         sendError !== null ? "partial" : "sent";
       return {
         status: finalStatus,
         recipients: sentTotal,
-        stories: stories.length,
+        stories: totalStories,
         dateKey,
         loggedToday: !alreadyLogged,
         error: sendError,
         sent: true,
+        topicsHonoured: true,
+        groups: groupReports,
       };
+    },
+  }),
+
+  adminGetBriefingSettings: definePortalAction({
+    description:
+      "The Morning Briefing's real schedule as the admin sees it (H14): whether the scheduled send is enabled, the actual send time (07:00 Asia/Dhaka, driven by the Vercel cron 0 1 * * * UTC at /api/cron/morning-briefing), the next scheduled send, and the last send from briefing_sends. The time is reported, not editable here — changing it needs a Vercel cron change, and the panel never pretends otherwise.",
+    request: z.object({ ...tokenField }),
+    response: z.object({
+      enabled: z.boolean(),
+      timeDhaka: z.string(),
+      timezone: z.string(),
+      cronScheduleUtc: z.string(),
+      cronPath: z.string(),
+      nextSendAt: z.string(),
+      lastBriefing: z
+        .object({
+          dateKey: z.string(),
+          recipients: z.number(),
+          sentAt: z.string(),
+        })
+        .nullable(),
+      note: z.string(),
+    }),
+    async handler(ctx, args) {
+      await requireAdmin(ctx, args.token, "newsletter.*");
+      const db = ctx.db();
+      const settings = await getAllSettings(ctx);
+      let lastBriefing: {
+        dateKey: string;
+        recipients: number;
+        sentAt: string;
+      } | null = null;
+      try {
+        const rows = await db
+          .select()
+          .from(schema.briefingSends)
+          .orderBy(desc(schema.briefingSends.sentAt))
+          .limit(1);
+        const row = rows[0];
+        if (row) {
+          lastBriefing = {
+            dateKey: row.dateKey,
+            recipients: row.recipients,
+            sentAt: row.sentAt.toISOString(),
+          };
+        }
+      } catch {
+        lastBriefing = null;
+      }
+      return {
+        enabled: briefingEnabled(settings),
+        timeDhaka: BRIEFING_TIME_DHAKA,
+        timezone: BRIEFING_TIMEZONE,
+        cronScheduleUtc: BRIEFING_CRON_SCHEDULE_UTC,
+        cronPath: BRIEFING_CRON_PATH,
+        nextSendAt: nextBriefingAt(),
+        lastBriefing,
+        note: "The scheduled send runs at 07:00 Asia/Dhaka from the Vercel cron (01:00 UTC). Turning the scheduled send off here stops the daily send; Send Briefing Now still works as a manual send. Changing the send time itself needs the Vercel cron schedule changed — it cannot be changed from this panel.",
+      };
+    },
+  }),
+
+  adminSaveBriefingSettings: definePortalAction({
+    description:
+      "Turns the scheduled Morning Briefing send on or off (briefing_enabled in admin_settings). The scheduled send honours this setting; a manual Send Briefing Now does not. The send time cannot be changed here: a timeDhaka other than 07:00 is rejected with the exact step needed (change the Vercel cron schedule), instead of storing a time that would silently do nothing.",
+    request: z.object({
+      ...tokenField,
+      enabled: z.boolean().optional(),
+      timeDhaka: z.string().max(5).optional(),
+    }),
+    response: z.object({
+      enabled: z.boolean(),
+      timeDhaka: z.string(),
+      ok: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      const { user: actor } = await requireAdmin(ctx, args.token, "newsletter.*");
+      if (
+        args.timeDhaka !== undefined &&
+        args.timeDhaka !== BRIEFING_TIME_DHAKA
+      ) {
+        throw new Error(
+          `The briefing time cannot be changed from the admin panel: the scheduled send runs at ${BRIEFING_TIME_DHAKA} ${BRIEFING_TIMEZONE} from the Vercel cron (${BRIEFING_CRON_SCHEDULE_UTC} UTC, ${BRIEFING_CRON_PATH}). To move it, change that cron schedule in vercel.json and redeploy. The time shown in the panel stays ${BRIEFING_TIME_DHAKA} until then.`,
+        );
+      }
+      const settings = await getAllSettings(ctx);
+      const enabled = args.enabled ?? briefingEnabled(settings);
+      await setSetting(ctx, "briefing_enabled", enabled ? "1" : "0");
+      await writeAudit(ctx, actor.id, "admin_save_briefing_settings", "briefing", null, {
+        enabled,
+      });
+      return { enabled, timeDhaka: BRIEFING_TIME_DHAKA, ok: true };
     },
   }),
 
@@ -2385,6 +2675,19 @@ export const opsAdminActions = {
             flat["maintenance_mode"] === "1" ? "maintenance" : "normal";
         }
       }
+      // H21: a GA4 Measurement ID must look like G-XXXXXXXXXX. A
+      // mistyped value used to save silently and then report
+      // ga4Configured=true while nothing on the public site could
+      // ever load GA4 for it. Reject it with the exact format needed.
+      if (
+        flat["ga4_id"] !== undefined &&
+        flat["ga4_id"].trim() !== "" &&
+        !isValidGa4Id(flat["ga4_id"])
+      ) {
+        throw new Error(
+          'GA4 Measurement ID must look like G-XXXXXXXXXX (a "G-" followed by letters and digits). Leave it empty if you do not have one yet — GA4 stays not configured instead of pretending to work.',
+        );
+      }
       for (const [key, value] of Object.entries(flat)) {
         await setSetting(ctx, key, value);
       }
@@ -2397,11 +2700,13 @@ export const opsAdminActions = {
 
   adminSystemHealth: definePortalAction({
     description:
-      "System health snapshot: live row counts, last feed refresh, and which integrations are configured (booleans only — no secret values are ever returned).",
+      "System health snapshot from real checks (H20): a live database probe (ok + latency, or the real error — never a hardcoded healthy), live row counts, last feed refresh with its age and a stale flag (stale after 2h without a refresh; the feed refreshes every 15 minutes), the real briefing cron schedule and whether the scheduled send is enabled, and which integrations are configured (booleans only — no secret values are ever returned). Uptime is NOT reported: this runs serverless, where process uptime resets per invocation, so uptimeSeconds is null with a note instead of a fake duration.",
     request: z.object({ ...tokenField }),
     response: z.object({
       ok: z.boolean(),
+      status: z.enum(["healthy", "degraded", "error"]),
       checkedAt: z.string(),
+      version: z.string().nullable(),
       // The Health page's shape.
       db: z.object({
         ok: z.boolean(),
@@ -2415,9 +2720,28 @@ export const opsAdminActions = {
       }),
       subscribers: z.number(),
       lastRefresh: z.string().nullable(),
+      lastRefreshAgeMinutes: z.number().nullable(),
+      feedStale: z.boolean(),
       r2Configured: z.boolean(),
       resendConfigured: z.boolean(),
       ga4Configured: z.boolean(),
+      briefingEnabled: z.boolean(),
+      cron: z.object({
+        scheduleUtc: z.string(),
+        path: z.string(),
+        timeDhaka: z.string(),
+        briefingEnabled: z.boolean(),
+        nextSendAt: z.string(),
+        lastBriefingAt: z.string().nullable(),
+        lastBriefingRecipients: z.number().nullable(),
+      }),
+      checks: z.array(
+        z.object({
+          name: z.string(),
+          status: z.enum(["ok", "warning", "error"]),
+          detail: z.string(),
+        }),
+      ),
       // Legacy keys kept for other readers.
       database: z.object({
         articles: z.number(),
@@ -2435,62 +2759,183 @@ export const opsAdminActions = {
         r2Configured: z.boolean(),
       }),
       uptimeSeconds: z.number().nullable(),
+      uptimeNote: z.string(),
     }),
     async handler(ctx, args) {
       await requireAdmin(ctx, args.token, "settings.*");
       const db = ctx.db();
+      const checks: {
+        name: string;
+        status: "ok" | "warning" | "error";
+        detail: string;
+      }[] = [];
       const countTable = async (
         selectCount: Promise<{ n: number }[]>,
       ): Promise<number> => {
         const rows = await selectCount;
         return rows[0]?.n ?? 0;
       };
-      const dbStart = Date.now();
-      const articles = await countTable(
-        db.select({ n: sql<number>`count(*)` }).from(schema.articles),
-      );
-      const dbLatencyMs = Date.now() - dbStart;
-      const originalArticles = await countTable(
-        db.select({ n: sql<number>`count(*)` }).from(schema.originalArticles),
-      );
-      const subscribers = await countTable(
-        db
-          .select({ n: sql<number>`count(*)` })
-          .from(schema.newsletterSubscribers),
-      );
-      const comments = await countTable(
-        db.select({ n: sql<number>`count(*)` }).from(schema.storyComments),
-      );
-      const pendingContacts = await countTable(
-        db
-          .select({ n: sql<number>`count(*)` })
-          .from(schema.contactMessages)
-          .where(eq(schema.contactMessages.status, "new")),
-      );
-      const adminUsersCount = await countTable(
-        db.select({ n: sql<number>`count(*)` }).from(schema.adminUsers),
-      );
-      const feedRows = await db
-        .select()
-        .from(schema.feedState)
-        .where(eq(schema.feedState.id, 1))
-        .limit(1);
-      const uptimeSeconds =
-        typeof process !== "undefined" &&
-        typeof process.uptime === "function"
-          ? Math.floor(process.uptime())
-          : null;
-      const lastFeedFetch = iso(feedRows[0]?.lastFetchedAt);
+
+      // Real database probe: if this fails, the panel must say the
+      // database is down — it used to report db.ok=true unconditionally.
+      let dbOk = false;
+      let dbLatencyMs: number | null = null;
+      let dbError: string | null = null;
+      let articles = 0;
+      let originalArticles = 0;
+      let subscribers = 0;
+      let comments = 0;
+      let pendingContacts = 0;
+      let adminUsersCount = 0;
+      let lastFeedFetch: string | null = null;
+      try {
+        const dbStart = Date.now();
+        articles = await countTable(
+          db.select({ n: sql<number>`count(*)` }).from(schema.articles),
+        );
+        dbLatencyMs = Date.now() - dbStart;
+        dbOk = true;
+        originalArticles = await countTable(
+          db.select({ n: sql<number>`count(*)` }).from(schema.originalArticles),
+        );
+        subscribers = await countTable(
+          db
+            .select({ n: sql<number>`count(*)` })
+            .from(schema.newsletterSubscribers),
+        );
+        comments = await countTable(
+          db.select({ n: sql<number>`count(*)` }).from(schema.storyComments),
+        );
+        pendingContacts = await countTable(
+          db
+            .select({ n: sql<number>`count(*)` })
+            .from(schema.contactMessages)
+            .where(eq(schema.contactMessages.status, "new")),
+        );
+        adminUsersCount = await countTable(
+          db.select({ n: sql<number>`count(*)` }).from(schema.adminUsers),
+        );
+        const feedRows = await db
+          .select()
+          .from(schema.feedState)
+          .where(eq(schema.feedState.id, 1))
+          .limit(1);
+        lastFeedFetch = iso(feedRows[0]?.lastFetchedAt);
+      } catch (err) {
+        dbOk = false;
+        dbError =
+          err instanceof Error ? err.message : "Database query failed.";
+      }
+      checks.push({
+        name: "Database",
+        status: dbOk ? "ok" : "error",
+        detail: dbOk
+          ? `Reachable${dbLatencyMs !== null ? ` (${dbLatencyMs} ms)` : ""}.`
+          : `Unreachable: ${dbError ?? "unknown error"}`,
+      });
+
+      const lastRefreshMs = lastFeedFetch
+        ? Date.now() - new Date(lastFeedFetch).getTime()
+        : null;
+      const lastRefreshAgeMinutes =
+        lastRefreshMs === null ? null : Math.floor(lastRefreshMs / 60000);
+      // The feed refreshes every 15 minutes; no refresh for 2 hours
+      // means the refresh path is broken, not "healthy".
+      const feedStale =
+        !dbOk || lastRefreshAgeMinutes === null || lastRefreshAgeMinutes > 120;
+      checks.push({
+        name: "Feed refresh",
+        status: !dbOk
+          ? "error"
+          : feedStale
+            ? "warning"
+            : "ok",
+        detail:
+          lastFeedFetch === null
+            ? "No feed refresh recorded yet."
+            : feedStale
+              ? `Last refresh ${lastRefreshAgeMinutes} minutes ago — stale (expected every 15 minutes).`
+              : `Last refresh ${lastRefreshAgeMinutes} minutes ago.`,
+      });
+
       const allSettings = await getAllSettings(ctx);
       const r2Configured =
         envPresent("R2_ACCOUNT_ID") &&
         envPresent("R2_ACCESS_KEY_ID") &&
         envPresent("R2_SECRET_ACCESS_KEY") &&
         envPresent("R2_BUCKET");
+      const resendConfigured = envPresent("RESEND_API_KEY");
+      const ga4Id = validGa4IdFromSettings(allSettings);
+      const ga4Configured = ga4Id !== null;
+      const vapidConfigured =
+        envPresent("VAPID_PUBLIC_KEY") && envPresent("VAPID_PRIVATE_KEY");
+      const enabled = briefingEnabled(allSettings);
+      let lastBriefingAt: string | null = null;
+      let lastBriefingRecipients: number | null = null;
+      if (dbOk) {
+        try {
+          const sends = await db
+            .select()
+            .from(schema.briefingSends)
+            .orderBy(desc(schema.briefingSends.sentAt))
+            .limit(1);
+          const last = sends[0];
+          if (last) {
+            lastBriefingAt = last.sentAt.toISOString();
+            lastBriefingRecipients = last.recipients;
+          }
+        } catch {
+          lastBriefingAt = null;
+          lastBriefingRecipients = null;
+        }
+      }
+      checks.push({
+        name: "Morning Briefing schedule",
+        status: enabled ? "ok" : "warning",
+        detail: enabled
+          ? `Scheduled send enabled — next send ${BRIEFING_TIME_DHAKA} ${BRIEFING_TIMEZONE} (Vercel cron ${BRIEFING_CRON_SCHEDULE_UTC} UTC). Last sent ${lastBriefingAt ?? "never"}.`
+          : `Scheduled send is OFF in briefing settings — the daily ${BRIEFING_TIME_DHAKA} send will not go out (manual Send Now still works). Last sent ${lastBriefingAt ?? "never"}.`,
+      });
+      checks.push({
+        name: "Resend (email)",
+        status: resendConfigured ? "ok" : "warning",
+        detail: resendConfigured
+          ? "RESEND_API_KEY is set."
+          : "RESEND_API_KEY is not set — contact replies are stored only and the briefing cannot send.",
+      });
+      checks.push({
+        name: "Cloudflare R2 (media)",
+        status: r2Configured ? "ok" : "warning",
+        detail: r2Configured
+          ? "R2 credentials and bucket are set."
+          : "R2 is not fully configured — media upload needs R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY and R2_BUCKET.",
+      });
+      checks.push({
+        name: "GA4 (analytics)",
+        status: ga4Configured ? "ok" : "warning",
+        detail: ga4Configured
+          ? `Measurement ID ${ga4Id} is set and the public site loads the GA4 script for it.`
+          : "No valid GA4 Measurement ID is set — save one (G-…) in Settings to enable GA4.",
+      });
+      checks.push({
+        name: "Web Push (VAPID)",
+        status: vapidConfigured ? "ok" : "warning",
+        detail: vapidConfigured
+          ? "VAPID keys are set."
+          : "VAPID keys are not set — push notifications are stored, not sent.",
+      });
+
+      const status: "healthy" | "degraded" | "error" = !dbOk
+        ? "error"
+        : feedStale
+          ? "degraded"
+          : "healthy";
       return {
-        ok: true,
+        ok: dbOk,
+        status,
         checkedAt: new Date().toISOString(),
-        db: { ok: true, latencyMs: dbLatencyMs, error: null },
+        version: null,
+        db: { ok: dbOk, latencyMs: dbLatencyMs, error: dbError },
         articles: {
           total: articles + originalArticles,
           rss: articles,
@@ -2498,9 +2943,22 @@ export const opsAdminActions = {
         },
         subscribers,
         lastRefresh: lastFeedFetch,
+        lastRefreshAgeMinutes,
+        feedStale,
         r2Configured,
-        resendConfigured: envPresent("RESEND_API_KEY"),
-        ga4Configured: Boolean((allSettings["ga4_id"] ?? "").trim()),
+        resendConfigured,
+        ga4Configured,
+        briefingEnabled: enabled,
+        cron: {
+          scheduleUtc: BRIEFING_CRON_SCHEDULE_UTC,
+          path: BRIEFING_CRON_PATH,
+          timeDhaka: BRIEFING_TIME_DHAKA,
+          briefingEnabled: enabled,
+          nextSendAt: nextBriefingAt(),
+          lastBriefingAt,
+          lastBriefingRecipients,
+        },
+        checks,
         database: {
           articles,
           originalArticles,
@@ -2511,25 +2969,30 @@ export const opsAdminActions = {
           lastFeedFetch,
         },
         integrations: {
-          resendApiKeyPresent: envPresent("RESEND_API_KEY"),
+          resendApiKeyPresent: resendConfigured,
           vapidPublicKeyPresent: envPresent("VAPID_PUBLIC_KEY"),
           vapidPrivateKeyPresent: envPresent("VAPID_PRIVATE_KEY"),
           r2Configured,
         },
-        uptimeSeconds,
+        uptimeSeconds: null,
+        uptimeNote:
+          "Serverless deployment — process uptime resets per invocation, so no uptime duration is reported.",
       };
     },
   }),
 
   adminBackup: definePortalAction({
     description:
-      "Exports the portal data as one JSON document (format tbt-admin-backup v1): every restorable table — original articles, categories, tags, pages, menus, media, ads, settings, the RSS story cache, bookmarks, reading history, feed state, translations, bodies, overrides, revisions, assignments, notes, comments, contacts, subscribers, briefing log and push data — so a restore of this file is complete and lossless. Password hashes, TOTP secrets, recovery codes, session token hashes and audit/login history are never exported (they cannot be restored). The export is returned as a JSON string for download; no file is written to disk.",
+      "Exports the portal data as one JSON document (format tbt-admin-backup v1): 26 tables — original articles, categories, tags, pages, menus, media, ads, settings, the RSS story cache, bookmarks, reading history, feed state, translations, bodies, overrides, revisions, assignments, notes, comments, contacts, subscribers, briefing log and push data — so a restore of this file is complete and lossless. Admin users, sessions, login history and audit logs are never exported at all (they carry secrets and audit trails); push subscriptions are exported empty (endpoint + p256dh/auth are push encryption keys that must never leave the server, so a restore only means readers re-opt-in); and any secret-looking admin_settings key is stripped. The export is returned as a JSON string for download; no file is written to disk.",
     request: z.object({ ...tokenField }),
     response: z.object({
       exportedAt: z.string(),
       formatVersion: z.number(),
       tables: z.record(z.string(), z.number()),
       data: z.string(),
+      // H22: what was deliberately left out, so the panel can say so.
+      excludedTables: z.array(z.string()),
+      secretsStripped: z.boolean(),
     }),
     async handler(ctx, args) {
       const { user: actor } = await requireAdmin(ctx, args.token, "backup.*");
@@ -2573,10 +3036,21 @@ export const opsAdminActions = {
       tables["push_notifications"] = await db
         .select()
         .from(schema.pushNotifications);
-      tables["push_subscriptions"] = await db
-        .select()
-        .from(schema.pushSubscriptions);
-      tables["admin_settings"] = await db.select().from(schema.adminSettings);
+      // H22: push_subscriptions are NEVER exported — endpoint +
+      // p256dh/auth are the encryption keys for a reader's browser
+      // push endpoint (RFC 8291). Anyone holding a backup with them
+      // could send push messages as the site. Subscriptions are
+      // re-registered by readers' browsers; losing them in a restore
+      // only means readers re-opt-in. (Previously the full rows,
+      // keys included, were exported.)
+      tables["push_subscriptions"] = [];
+      // H22: admin_settings are exported, but any secret-looking key
+      // is stripped (defence in depth — today no secret lives in
+      // settings, since VAPID / Resend / R2 keys are env vars, but a
+      // future setting must never leak into a backup file).
+      tables["admin_settings"] = (await db.select().from(schema.adminSettings))
+        .filter((r) => !isSecretSettingKey(r.key))
+        .map((r) => ({ key: r.key, value: r.value, updatedAt: r.updatedAt }));
       tables["story_assignments"] = await db
         .select()
         .from(schema.storyAssignments);
@@ -2610,19 +3084,22 @@ export const opsAdminActions = {
       );
       await writeAudit(ctx, actor.id, "admin_backup", null, null, {
         tables: counts,
+        excludedTables: ["admin_users", "admin_sessions", "admin_login_history", "admin_audit_logs", "push_subscriptions"],
       });
       return {
         exportedAt: exportedAt.toISOString(),
         formatVersion: 1,
         tables: counts,
         data,
+        excludedTables: ["admin_users", "admin_sessions", "admin_login_history", "admin_audit_logs", "push_subscriptions"],
+        secretsStripped: true,
       };
     },
   }),
 
   adminRestore: definePortalAction({
     description:
-      "Restores a tbt-admin-backup v1 JSON export. Every table adminBackup exports is imported, losslessly: rows are upserted by their unique key (slug / name / key / URL) and every field is restored — original articles keep their original status (published stays published) and their featured/breaking flags, categories keep their Bangla names and parents, menus keep their location, media keep their folders, ads keep their placement fields and counters, and tag links, revisions, overrides, bodies, translations, bookmarks, history, comments, assignments, notes, contacts, subscribers, briefing log and push data all come back. Explicit ids are never reused, so a restore can never overwrite an unrelated row; backup ids are remapped to the live rows they land on, so links between tables survive. Admin users, sessions, login history and audit logs are never imported (they carry secrets and audit trails) — a backup containing them has those tables skipped and listed, not rejected, so backups exported before this fix still restore. A file with a table that is neither restorable nor one of those known tables is rejected.",
+      "Restores a tbt-admin-backup v1 JSON export. Every table adminBackup exports is imported, losslessly: rows are upserted by their unique key (slug / name / key / URL) and every field is restored — original articles keep their original status (published stays published) and their featured/breaking flags, categories keep their Bangla names and parents, menus keep their location, media keep their folders, ads keep their placement fields and counters, and tag links, revisions, overrides, bodies, translations, bookmarks, history, comments, assignments, notes, contacts, subscribers, briefing log and push data all come back. Explicit ids are never reused, so a restore can never overwrite an unrelated row; backup ids are remapped to the live rows they land on, so links between tables survive. Admin users, sessions, login history and audit logs are never imported (they carry secrets and audit trails) — a backup containing them has those tables skipped and listed, not rejected, so backups exported before this fix still restore. A file with a table that is neither restorable nor one of those known tables is rejected. A file whose restorable rows contain a secret-looking field (password hash, TOTP secret, recovery code, token hash, push key, API key) is refused outright, before anything is imported.",
     request: z.object({
       ...tokenField,
       // The Backup page sends the parsed JSON object; a raw string
@@ -2668,10 +3145,32 @@ export const opsAdminActions = {
           !(RESTORABLE_TABLES as readonly string[]).includes(t) &&
           !(NEVER_RESTORABLE_TABLES as readonly string[]).includes(t),
       );
+      // A table that is neither restorable nor one of the known
+      // admin tables is rejected outright: the file cannot be
+      // trusted. The known admin tables (users, sessions, login
+      // history, audit logs) are skipped and listed below instead —
+      // backups exported before this fix contain them, and the file
+      // must still restore. A secret-bearing table is still refused
+      // outright below, before anything is written.
       if (rejected.length > 0) {
         throw new Error(
           `This backup contains tables that cannot be restored: ${rejected.join(", ")}. Only ${RESTORABLE_TABLES.join(", ")} can be imported.`,
         );
+      }
+      // Refuse any file carrying secrets in a restorable table's rows
+      // (F-75.4): password hashes, TOTP secrets, recovery codes,
+      // token hashes, push keys, API keys. The check runs before any
+      // row is imported.
+      for (const table of RESTORABLE_TABLES as readonly string[]) {
+        for (const row of backup.tables[table] ?? []) {
+          for (const key of Object.keys(row)) {
+            if (SECRET_KEY_RE.test(key)) {
+              throw new Error(
+                `This backup is refused: table "${table}" contains a secret-looking field ("${key}"). Backups must never contain secrets — export a fresh backup from the panel instead.`,
+              );
+            }
+          }
+        }
       }
       // Tables that are never imported (admin users, sessions, login
       // history, audit logs — secrets and audit trails) are skipped
@@ -3861,7 +4360,7 @@ export const opsAdminActions = {
 
   getSiteSettings: definePortalAction({
     description:
-      "Public settings for the reader site: the site name, the active site mode (normal / maintenance / under_attack / freeze), the site-wide SEO defaults (empty means the built-in front-page title/description apply), and the admin-set logo, social links and homepage config (featured/breaking story ids, section order, hero count) — so a change saved in Admin → Settings / Homepage actually shows on the public site. No token required; nothing else is exposed.",
+      "Public settings for the reader site: the site name, the active site mode (normal / maintenance / under_attack / freeze), the site-wide SEO defaults (empty means the built-in front-page title/description apply), the admin-set logo, social links and homepage config (featured/breaking story ids, section order, hero count), and the GA4 Measurement ID when a valid one is saved (null otherwise — the public site loads the GA4 script only for that value) — so a change saved in Admin → Settings / Homepage actually shows on the public site. No token required; nothing else is exposed.",
     request: z.object({}),
     response: z.object({
       siteName: z.string(),
@@ -3890,6 +4389,10 @@ export const opsAdminActions = {
           }),
         ),
       }),
+      // H21: the GA4 Measurement ID, only when a valid G-… ID is
+      // saved in Settings. The public site loads the GA4 script for
+      // exactly this value; null means no GA4 script loads at all.
+      ga4MeasurementId: z.string().nullable(),
     }),
     async handler(ctx) {
       const settings = await getAllSettings(ctx);
@@ -3928,6 +4431,7 @@ export const opsAdminActions = {
             settings["homepage.sections"] ?? null,
           ),
         },
+        ga4MeasurementId: validGa4IdFromSettings(settings),
       };
     },
   }),
@@ -3996,6 +4500,7 @@ const SETTING_KEYS = [
   "seo_default_description",
   "seo_og_image",
   "resend_confirmed_at",
+  "briefing_enabled",
 ] as const;
 
 const originalArticleRowSchema = z.object({

@@ -23,6 +23,24 @@ export interface SitemapStatus {
   error?: string | null;
   publishedOriginals?: number;
   originalsIncluded?: boolean;
+  // H19: the live check — what the served sitemap files actually contain.
+  checkedAt?: string | null;
+  httpStatus?: number | null;
+  liveUrlCount?: number | null;
+  expectedUrlCount?: number | null;
+  matchesExpected?: boolean;
+  hiddenExcluded?: number | null;
+  junkExcluded?: number | null;
+  rssArticles?: number | null;
+  files?: {
+    name: string;
+    url: string;
+    httpStatus: number | null;
+    urlCount: number | null;
+    expectedUrlCount: number;
+    ok: boolean;
+    error: string | null;
+  }[];
 }
 
 interface SiteSeo {
@@ -285,14 +303,40 @@ export default function Seo() {
           <dl className="mt-2 grid gap-2 text-sm sm:grid-cols-3">
             <div>
               <dt className="text-xs font-semibold text-[#6b675e] dark:text-[#a09a8e]">
-                Status
+                Live sitemap
               </dt>
               <dd className="font-semibold">
                 {sitemap.error
                   ? `Error: ${sitemap.error}`
                   : sitemap.ok === false
                     ? "Not OK"
-                    : "OK"}
+                    : "OK — fetched live"}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs font-semibold text-[#6b675e] dark:text-[#a09a8e]">
+                URLs served (live, all files)
+              </dt>
+              <dd className="font-semibold">
+                {sitemap.liveUrlCount ?? "—"}
+                {sitemap.expectedUrlCount !== undefined &&
+                sitemap.expectedUrlCount !== null &&
+                sitemap.liveUrlCount !== null &&
+                sitemap.liveUrlCount !== sitemap.expectedUrlCount
+                  ? ` — expected ${sitemap.expectedUrlCount}`
+                  : ""}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs font-semibold text-[#6b675e] dark:text-[#a09a8e]">
+                Count matches database
+              </dt>
+              <dd className="font-semibold">
+                {sitemap.liveUrlCount === null
+                  ? "Not checked"
+                  : sitemap.matchesExpected
+                    ? "Yes"
+                    : "No — see files below"}
               </dd>
             </div>
             <div>
@@ -303,11 +347,21 @@ export default function Seo() {
             </div>
             <div>
               <dt className="text-xs font-semibold text-[#6b675e] dark:text-[#a09a8e]">
-                Last generated
+                Last feed refresh
               </dt>
               <dd className="font-semibold">
                 {sitemap.lastGeneratedAt
                   ? new Date(sitemap.lastGeneratedAt).toLocaleString()
+                  : "—"}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs font-semibold text-[#6b675e] dark:text-[#a09a8e]">
+                Checked at
+              </dt>
+              <dd className="font-semibold">
+                {sitemap.checkedAt
+                  ? new Date(sitemap.checkedAt).toLocaleString()
                   : "—"}
               </dd>
             </div>
@@ -322,7 +376,69 @@ export default function Seo() {
                   : " (not included)"}
               </dd>
             </div>
+            <div>
+              <dt className="text-xs font-semibold text-[#6b675e] dark:text-[#a09a8e]">
+                Hidden / archived excluded
+              </dt>
+              <dd className="font-semibold">
+                {sitemap.hiddenExcluded ?? "—"}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs font-semibold text-[#6b675e] dark:text-[#a09a8e]">
+                Junk excluded
+              </dt>
+              <dd className="font-semibold">
+                {sitemap.junkExcluded ?? "—"}
+              </dd>
+            </div>
           </dl>
+        )}
+        {sitemap && sitemap.files && sitemap.files.length > 0 && (
+          <table className="mt-3 w-full min-w-[480px] text-left text-sm">
+            <thead>
+              <tr className="border-b border-[#d8d5cc] text-xs uppercase tracking-wide text-[#6b675e] dark:border-[#38352f] dark:text-[#a09a8e]">
+                <th className="py-2 pr-3">File</th>
+                <th className="py-2 pr-3">Live URLs</th>
+                <th className="py-2 pr-3">Expected</th>
+                <th className="py-2">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sitemap.files.map((f) => (
+                <tr
+                  key={f.name}
+                  className="border-b border-[#d8d5cc] last:border-0 dark:border-[#38352f]"
+                >
+                  <td className="py-2 pr-3 font-mono text-xs">{f.name}</td>
+                  <td className="py-2 pr-3 font-semibold">
+                    {f.urlCount ?? "—"}
+                  </td>
+                  <td className="py-2 pr-3">{f.expectedUrlCount}</td>
+                  <td className="py-2 text-xs">
+                    {f.ok && f.urlCount === f.expectedUrlCount ? (
+                      <span className="font-bold text-[#095220] dark:text-[#2f9e5f]">
+                        OK
+                      </span>
+                    ) : (
+                      <span className="font-bold text-[#dd080c]">
+                        {f.error ?? "Count mismatch"}
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {sitemap && sitemap.liveUrlCount !== null && sitemap.liveUrlCount !== undefined && !sitemap.matchesExpected && (
+          <p className="mt-2 text-xs font-semibold text-[#b45309] dark:text-[#f0b429]">
+            The live sitemap serves {sitemap.liveUrlCount} URLs but the
+            database says it should contain {sitemap.expectedUrlCount}.
+            The difference is usually a feed refresh still in flight or
+            stories hidden/archived since the last check — reload this
+            page after the next refresh to re-check.
+          </p>
         )}
         {sitemap?.url && (
           <a

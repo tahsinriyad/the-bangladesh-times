@@ -291,6 +291,20 @@ export default function MaintenancePage({ token: tokenProp }: { token?: string }
     health?.status === undefined
       ? null
       : ["ok", "healthy", "up"].includes(String(health.status).toLowerCase());
+  // H20 / M2: adminSystemHealth now returns structured health — use
+  // it. The old code read health.database (an object) as a string,
+  // which rendered "[object Object]", and health.status was never
+  // sent, so this panel always said "Unknown".
+  const healthDb = (
+    health as unknown as {
+      db?: { ok?: boolean; latencyMs?: number | null; error?: string | null };
+      feedStale?: boolean;
+      uptimeNote?: string | null;
+    } | null
+  )?.db;
+  const healthUptimeNote = (
+    health as unknown as { uptimeNote?: string | null } | null
+  )?.uptimeNote;
 
   return (
     <div className="space-y-4">
@@ -504,14 +518,30 @@ export default function MaintenancePage({ token: tokenProp }: { token?: string }
                   ? health.uptime
                   : fmtUptime(health.uptimeSeconds)}
               </p>
+              {healthUptimeNote && (
+                <p className="mt-1 text-xs text-[var(--dim)]">
+                  {healthUptimeNote}
+                </p>
+              )}
             </div>
             <div className="rounded-xl border border-[var(--border)] p-3">
               <p className="text-xs font-bold uppercase tracking-wide text-[var(--dim)]">
                 Database
               </p>
               <p className="mt-1 text-lg font-black text-[var(--text)]">
-                {health.database ? String(health.database) : "—"}
+                {healthDb
+                  ? healthDb.ok
+                    ? `OK${typeof healthDb.latencyMs === "number" ? ` (${healthDb.latencyMs} ms)` : ""}`
+                    : "ERROR"
+                  : health.database
+                    ? String(health.database)
+                    : "—"}
               </p>
+              {healthDb?.error && (
+                <p className="mt-1 text-xs font-semibold text-[#dd080c]">
+                  {healthDb.error}
+                </p>
+              )}
             </div>
             <div className="rounded-xl border border-[var(--border)] p-3">
               <p className="text-xs font-bold uppercase tracking-wide text-[var(--dim)]">

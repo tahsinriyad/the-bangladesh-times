@@ -240,8 +240,11 @@ const adminDashboardFallback = defineAdminAction({
       .orderBy(desc(schema.adminAuditLogs.createdAt))
       .limit(10);
     // Reads per day, last 7 days, Asia/Dhaka calendar days. The
-    // read_history table holds one row per story read, so the daily
-    // count is the number of story opens that day.
+    // read_history table holds one row per article (its LAST read),
+    // so the daily count is the number of DISTINCT articles whose
+    // last read fell on that day — not total views and not visits.
+    // The Dashboard / Traffic pages label it "articles read" for
+    // exactly that reason.
     const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
     const readRows = await db
       .select({ readAt: schema.readHistory.readAt })
@@ -267,7 +270,13 @@ const adminDashboardFallback = defineAdminAction({
         total: sql<number>`coalesce(sum(${schema.originalArticles.views}), 0)`,
       })
       .from(schema.originalArticles);
-    const ga4Id = await getSetting(ctx, "ga4_id");
+    // H21: only a real Measurement ID (G-…) counts as configured —
+    // a mistyped value must not report ga4Configured=true while the
+    // public site loads no GA4 script for it.
+    const ga4a = await getSetting(ctx, "ga4_id");
+    const ga4b = ga4a ? null : await getSetting(ctx, "analytics.ga4_id");
+    const ga4Id = (ga4a ?? ga4b ?? "").trim();
+    const ga4Configured = /^G-[A-Z0-9]{4,}$/.test(ga4Id);
     return {
       counts: {
         rssArticles,
@@ -299,7 +308,7 @@ const adminDashboardFallback = defineAdminAction({
       })),
       totalViews:
         (rssViews[0]?.total ?? 0) + (originalViews[0]?.total ?? 0),
-      ga4Configured: Boolean(ga4Id && ga4Id.trim().length > 0),
+      ga4Configured,
     };
   },
 });
