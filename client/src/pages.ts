@@ -46,6 +46,12 @@ const en: Record<PageKey, PageDoc> = {
           "Corrections, tips and questions are welcome through the form on the Contact page. If a story summary misstates something, tell us which story it is and what should change, and we will look at it against the publisher's original.",
         ],
       },
+      {
+        heading: "Developed by",
+        paragraphs: [
+          "The Bangladesh Times was developed by Tahsinullah Riyad, a full-stack developer (MERN). You can reach him at tahsinullahriyad@gmail.com.",
+        ],
+      },
     ],
   },
   privacy: {
@@ -236,6 +242,12 @@ const bn: Record<PageKey, PageDoc> = {
         heading: "যোগাযোগ",
         paragraphs: [
           "সংশোধনী, সংবাদ-সূত্র ও প্রশ্নের জন্য যোগাযোগ পেজের ফর্মটি ব্যবহার করুন। কোনো খবরের সারাংশে ভুল থাকলে কোন খবরটি ও কী বদলাতে হবে জানালে আমরা প্রকাশকের মূল প্রতিবেদনের সঙ্গে মিলিয়ে দেখব।",
+        ],
+      },
+      {
+        heading: "তৈরি করেছেন",
+        paragraphs: [
+          "দ্য বাংলাদেশ টাইমস তৈরি করেছেন তাহসিনুল্লাহ রিয়াদ, একজন ফুল-স্ট্যাক ডেভেলপার (MERN)। তাঁর সঙ্গে যোগাযোগ করা যাবে tahsinullahriyad@gmail.com ঠিকানায়।",
         ],
       },
     ],

@@ -2086,6 +2086,123 @@ function PhotoLightbox({
   );
 }
 
+/* ------------------------- developer card (footer) ------------------------- */
+
+// Developer card shown when the "Developed by Tahsinullah Riyad"
+// credit in the footer is tapped.
+//
+// Contents are only verified facts: name, role (Full-Stack Developer,
+// MERN), email, and links to his other live projects. No photo, bio,
+// phone or social links are invented.
+//
+// PHOTO: no photo of the developer has been supplied yet, so the card
+// shows a clean "TR" initials avatar. To swap in his real photo once
+// he sends one, set DEVELOPER_PHOTO_URL below to the photo's URL
+// (e.g. an asset in client/src/assets/) — the card will render the
+// photo in the same round frame, with no other change needed.
+const DEVELOPER_PHOTO_URL: string | null = null;
+
+const DEVELOPER_PROJECTS: { label: string; url: string }[] = [
+  { label: "Rainya Tugun Eco Resort", url: "https://rainyatugun.vercel.app/" },
+  { label: "ZS Vibez", url: "https://zsvibez-mu.vercel.app/" },
+  { label: "SECRET SERVER", url: "https://riyad.nav.bd/" },
+];
+
+function DeveloperCard({ onClose }: { onClose: () => void }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = "";
+    };
+  }, [onClose]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Developed by Tahsinullah Riyad"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-sm overflow-hidden rounded-xl bg-[var(--surface)] text-[var(--text)] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex h-1.5" aria-hidden="true">
+          <span className="flex-1 bg-[var(--accent-2)]" />
+          <span className="flex-[2] bg-[var(--accent)]" />
+          <span className="flex-1 bg-[var(--accent-2)]" />
+        </div>
+        <div className="relative px-6 pb-6 pt-5">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="absolute right-3 top-3 inline-flex h-9 w-9 items-center justify-center rounded-full text-[var(--dim)] transition-colors hover:bg-[var(--space-surface-alt)] hover:text-[var(--text)]"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <path d="M18 6L6 18" />
+              <path d="M6 6l12 12" />
+            </svg>
+          </button>
+          <div className="flex flex-col items-center text-center">
+            {DEVELOPER_PHOTO_URL ? (
+              <img
+                src={DEVELOPER_PHOTO_URL}
+                alt="Tahsinullah Riyad"
+                className="h-20 w-20 rounded-full object-cover ring-2 ring-[var(--accent-2)]"
+              />
+            ) : (
+              <span
+                aria-hidden="true"
+                className="flex h-20 w-20 items-center justify-center rounded-full bg-[var(--accent-2)] text-2xl font-black text-white ring-2 ring-[var(--accent-2)]"
+              >
+                TR
+              </span>
+            )}
+            <h2 className="mt-4 text-xl font-bold leading-tight">
+              Tahsinullah Riyad
+            </h2>
+            <p className="mt-1 text-sm font-semibold text-[var(--accent-2)]">
+              Full-Stack Developer (MERN)
+            </p>
+            <a
+              href="mailto:tahsinullahriyad@gmail.com"
+              className="mt-3 break-all text-sm font-semibold text-[var(--text)] underline underline-offset-2 hover:text-[var(--accent)]"
+            >
+              tahsinullahriyad@gmail.com
+            </a>
+          </div>
+          <div className="mt-5 border-t border-[var(--border)] pt-4">
+            <p className="text-center text-[11px] font-bold uppercase tracking-[0.18em] text-[var(--dim)]">
+              Other projects
+            </p>
+            <ul className="mt-2 space-y-1.5 text-center">
+              {DEVELOPER_PROJECTS.map((p) => (
+                <li key={p.url}>
+                  <a
+                    href={p.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-sm font-semibold text-[var(--accent-2)] hover:underline"
+                  >
+                    {p.label}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /* ----------------------------------- app ----------------------------------- */
 
 export function App() {
@@ -2143,6 +2260,9 @@ export function App() {
   // A trust page (About, Privacy, …) opened from the footer replaces
   // the news body until the reader goes back or picks a section.
   const [page, setPage] = useState<PageKey | null>(() => initialPage());
+  // The developer card opened from the "Developed by" credit in the
+  // footer. Content lives in DeveloperCard (verified facts only).
+  const [developerOpen, setDeveloperOpen] = useState(false);
   // The sitemap & robots.txt viewer, opened from the footer like a
   // trust page but fed by the getSitemap / getRobotsTxt actions.
   const [seoOpen, setSeoOpen] = useState<boolean>(
@@ -3763,6 +3883,17 @@ export function App() {
           <p className="mt-3 text-center text-xs text-[var(--dim)]">
             © {new Date().getFullYear()} The Bangladesh Times
           </p>
+          <p className="mt-2 text-center text-xs text-[var(--dim)]">
+            Developed by{" "}
+            <button
+              type="button"
+              onClick={() => setDeveloperOpen(true)}
+              aria-haspopup="dialog"
+              className="font-semibold text-[var(--accent-2)] underline underline-offset-2 hover:text-[var(--accent)]"
+            >
+              Tahsinullah Riyad
+            </button>
+          </p>
         </div>
       </footer>
 
@@ -3790,6 +3921,10 @@ export function App() {
             openArticle(a);
           }}
         />
+      ) : null}
+
+      {developerOpen ? (
+        <DeveloperCard onClose={() => setDeveloperOpen(false)} />
       ) : null}
     </div>
     </UiContext.Provider>
