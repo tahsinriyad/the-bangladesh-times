@@ -1939,6 +1939,12 @@ export type ExtraStrings = {
   seoCopied: string;
   seoDownload: string;
   seoUrls: string;
+  pushTitle: string;
+  pushBody: string;
+  pushAllow: string;
+  pushDismiss: string;
+  pushOn: string;
+  pushOff: string;
 };
 
 export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
@@ -1981,6 +1987,12 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     seoCopied: "Copied",
     seoDownload: "Download",
     seoUrls: "{count} URLs in the sitemap",
+    pushTitle: "Breaking news, straight to you",
+    pushBody: "Allow notifications and we will let you know when a big story breaks. Alerts arrive through our push partner Monetag \u2014 one tap turns them off, anytime.",
+    pushAllow: "Allow notifications",
+    pushDismiss: "Not now",
+    pushOn: "Push notifications: on",
+    pushOff: "Push notifications: off",
   },
   bn: {
     marketsUnavailable: "বাজারের তথ্য এখন পাওয়া যাচ্ছে না — কিছুক্ষণ পরে আবার দেখুন",
@@ -2021,6 +2033,12 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     seoCopied: "কপি হয়েছে",
     seoDownload: "ডাউনলোড",
     seoUrls: "সাইটম্যাপে {count}টি URL",
+    pushTitle: "ব্রেকিং নিউজ, সরাসরি আপনার কাছে",
+    pushBody: "নোটিফিকেশন চালু করলে বড় খবর এলেই জানিয়ে দেব। সতর্কবার্তা আসে আমাদের পুশ-সহযোগী Monetag-এর মাধ্যমে — এক ছোঁয়ায় যেকোনো সময় বন্ধ করা যায়।",
+    pushAllow: "নোটিফিকেশন চালু করুন",
+    pushDismiss: "এখন নয়",
+    pushOn: "পুশ নোটিফিকেশন: চালু",
+    pushOff: "পুশ নোটিফিকেশন: বন্ধ",
   },
   hi: {
     marketsUnavailable: "बाज़ार डेटा उपलब्ध नहीं है — थोड़ी देर बाद फिर देखें",
@@ -2061,6 +2079,12 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     seoCopied: "कॉपी हो गया",
     seoDownload: "डाउनलोड",
     seoUrls: "साइटमैप में {count} URL",
+    pushTitle: "ब्रेकिंग न्यूज़, सीधे आप तक",
+    pushBody: "नोटिफिकेशन चालू करें — बड़ी खबर आते ही हम बता देंगे। अलर्ट हमारे पुश पार्टनर Monetag से आते हैं — एक टैप से कभी भी बंद करें।",
+    pushAllow: "नोटिफिकेशन चालू करें",
+    pushDismiss: "अभी नहीं",
+    pushOn: "पुश नोटिफिकेशन: चालू",
+    pushOff: "पुश नोटिफिकेशन: बंद",
   },
   ur: {
     marketsUnavailable: "مارکیٹ ڈیٹا دستیاب نہیں — تھوڑی دیر بعد دوبارہ دیکھیں",
@@ -2101,6 +2125,12 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     seoCopied: "کاپی ہو گیا",
     seoDownload: "ڈاؤن لوڈ",
     seoUrls: "سائٹ میپ میں {count} یو آر ایل",
+    pushTitle: "بریکنگ نیوز، براہ راست آپ تک",
+    pushBody: "اطلاعات آن کریں — بڑی خبر آتے ہی ہم بتا دیں گے۔ الرٹس ہمارے پش پارٹنر Monetag سے آتے ہیں — ایک ٹیپ سے کسی بھی وقت بند کریں۔",
+    pushAllow: "اطلاعات آن کریں",
+    pushDismiss: "ابھی نہیں",
+    pushOn: "پش اطلاعات: آن",
+    pushOff: "پش اطلاعات: آف",
   },
   ar: {
     marketsUnavailable: "بيانات الأسواق غير متاحة — تحقق مرة أخرى قريبًا",
@@ -2140,6 +2170,12 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     seoCopied: "تم النسخ",
     seoDownload: "تنزيل",
     seoUrls: "{count} رابط في خريطة الموقع",
+    pushTitle: "الأخبار العاجلة، مباشرة إليك",
+    pushBody: "اسمح بالإشعارات وسنخبرك فور وقوع خبر مهم. تصل التنبيهات عبر شريكنا Monetag — ويمكنك إيقافها بنقرة واحدة في أي وقت.",
+    pushAllow: "السماح بالإشعارات",
+    pushDismiss: "ليس الآن",
+    pushOn: "الإشعارات: مفعّلة",
+    pushOff: "الإشعارات: متوقفة",
   },
   es: {
     marketsUnavailable: "Datos de mercados no disponibles: vuelve a comprobarlo en breve",
@@ -2180,6 +2216,12 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     seoCopied: "Copiado",
     seoDownload: "Descargar",
     seoUrls: "{count} URL en el mapa del sitio",
+    pushTitle: "Última hora, directamente para ti",
+    pushBody: "Activa las notificaciones y te avisaremos cuando haya una gran noticia. Las alertas llegan a través de nuestro socio Monetag: se apagan con un toque, cuando quieras.",
+    pushAllow: "Activar notificaciones",
+    pushDismiss: "Ahora no",
+    pushOn: "Notificaciones: activadas",
+    pushOff: "Notificaciones: desactivadas",
   },
   fr: {
     marketsUnavailable: "Données de marché indisponibles — réessayez bientôt",
@@ -2220,6 +2262,12 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     seoCopied: "Copié",
     seoDownload: "Télécharger",
     seoUrls: "{count} URL dans le plan du site",
+    pushTitle: "Les dernières infos, directement pour vous",
+    pushBody: "Activez les notifications et nous vous préviendrons dès qu'une grande nouvelle tombe. Les alertes arrivent via notre partenaire Monetag : un geste suffit pour les couper, à tout moment.",
+    pushAllow: "Activer les notifications",
+    pushDismiss: "Pas maintenant",
+    pushOn: "Notifications : activées",
+    pushOff: "Notifications : désactivées",
   },
   de: {
     marketsUnavailable: "Marktdaten nicht verfügbar — bitte später erneut prüfen",
@@ -2261,6 +2309,12 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     seoCopied: "Kopiert",
     seoDownload: "Herunterladen",
     seoUrls: "{count} URLs in der Sitemap",
+    pushTitle: "Eilmeldungen direkt zu dir",
+    pushBody: "Aktiviere Benachrichtigungen und wir melden uns, sobald eine große Nachricht eintrifft. Die Hinweise kommen über unseren Push-Partner Monetag — mit einem Tipp jederzeit wieder aus.",
+    pushAllow: "Benachrichtigungen aktivieren",
+    pushDismiss: "Jetzt nicht",
+    pushOn: "Push-Mitteilungen: ein",
+    pushOff: "Push-Mitteilungen: aus",
   },
   ru: {
     marketsUnavailable: "Данные рынков недоступны — проверьте чуть позже",
@@ -2301,6 +2355,12 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     seoCopied: "Скопировано",
     seoDownload: "Скачать",
     seoUrls: "URL в карте сайта: {count}",
+    pushTitle: "Срочные новости — сразу вам",
+    pushBody: "Включите уведомления, и мы сообщим, когда произойдёт что-то важное. Оповещения приходят через нашего партнёра Monetag — отключаются одним касанием в любой момент.",
+    pushAllow: "Включить уведомления",
+    pushDismiss: "Не сейчас",
+    pushOn: "Уведомления: включены",
+    pushOff: "Уведомления: выключены",
   },
   zh: {
     marketsUnavailable: "市场数据暂不可用——请稍后再查看",
@@ -2340,6 +2400,12 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     seoCopied: "已复制",
     seoDownload: "下载",
     seoUrls: "站点地图共 {count} 个网址",
+    pushTitle: "突发新闻，直接送达",
+    pushBody: "开启通知，有重大新闻时我们会第一时间告诉你。提醒由我们的推送合作伙伴 Monetag 发送，随时一点即可关闭。",
+    pushAllow: "开启通知",
+    pushDismiss: "暂不",
+    pushOn: "推送通知：已开启",
+    pushOff: "推送通知：已关闭",
   },
 };
 

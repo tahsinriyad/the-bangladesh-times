@@ -151,7 +151,27 @@ async function main() {
   await writeFile(join(DIST, "index.html"), built);
   console.log(`html index.html`);
 
-  // 4. Sanity: the bundle must not reference the Muse SDK at all.
+  // 4. Static root files: everything in client/public/ is copied
+  //    verbatim to the site root (favicon.png, apple-touch-icon.png,
+  //    favicon.ico, and — once placed — sw.js for push ads). These files
+  //    must live at the domain root, outside the hashed assets, and the
+  //    build wipes dist/ first, so copying here is what makes them
+  //    survive every rebuild. Files are copied as-is: no hashing, no
+  //    renaming, no minifying (a service worker must keep its exact
+  //    name and content).
+  const pubDir = join(CLIENT, "public");
+  try {
+    const pubFiles = (await readdir(pubDir)).sort();
+    for (const file of pubFiles) {
+      await copyFile(join(pubDir, file), join(DIST, file));
+      console.log(`root ${file}`);
+    }
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err;
+    console.log("root (no client/public/ — nothing to copy)");
+  }
+
+  // 5. Sanity: the bundle must not reference the Muse SDK at all.
   if (jsBytes.toString("utf8").includes("space-sdk")) {
     throw new Error("built bundle still references @hatch/space-sdk");
   }

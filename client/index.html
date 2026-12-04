@@ -110,10 +110,14 @@
     <link rel="preconnect" href="https://media.prothomalo.com" crossorigin />
     <link rel="preconnect" href="https://ecdn.dhakatribune.net" crossorigin />
     <link rel="dns-prefetch" href="https://i.guim.co.uk" />
-    <!-- Empty inline icon: stops the browser fetching /favicon.ico, which
-         lives outside the space's routes and fails auth. The app sets
-         the real TBT monogram as the icon at runtime. -->
-    <link rel="icon" href="data:," />
+    <!-- The tab / app icon is the reader's own TBT monogram, served as
+         a real file from the site root (client/public/favicon.png,
+         copied to the root by the build, so it survives rebuilds).
+         An earlier data:, placeholder meant anything reading the icon
+         without running the app's JavaScript — crawlers, fresh tabs,
+         /favicon.ico requests — got nothing. -->
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <!-- Apply the reader's saved theme before first paint (no flash). -->
     <script>
       try {
