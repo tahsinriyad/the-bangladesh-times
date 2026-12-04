@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type ReactNode,
 } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
@@ -469,6 +470,585 @@ function ShareButton({ article }: { article: Article }) {
         </svg>
       </button>
     </span>
+  );
+}
+
+/* ------------------------- comments & reactions ------------------------- */
+
+// Guest comments and the four story reactions (Like, Love, Care,
+// Angry). There is no login: a commenter types a name and an email
+// once, the browser saves both in localStorage, and next time the
+// form is already filled in — they just type the comment. The email
+// is only for identifying/remembering the commenter; it is never
+// shown anywhere, only the name is. Reactions are deduped per
+// browser by a localStorage client id, and the server enforces the
+// same rule, so counts come from the database and survive reloads.
+
+type ReactionKind = "like" | "love" | "care" | "angry";
+
+const REACTION_META: { kind: ReactionKind; emoji: string }[] = [
+  { kind: "like", emoji: "👍" },
+  { kind: "love", emoji: "❤️" },
+  { kind: "care", emoji: "🤗" },
+  { kind: "angry", emoji: "😠" },
+];
+
+const COMMENT_TEXT = {
+  en: {
+    reactionsTitle: "How does this story make you feel?",
+    like: "Like",
+    love: "Love",
+    care: "Care",
+    angry: "Angry",
+    commentsTitle: "Comments",
+    noComments: "No comments yet — be the first to share your thoughts.",
+    newest: "Newest",
+    oldest: "Oldest",
+    yourName: "Your name",
+    yourEmail: "Your email",
+    optionalLabel: "optional",
+    emailNote: "Your email is optional and only used to remember you — it is never shown.",
+    writeComment: "Write a comment…",
+    post: "Post comment",
+    posting: "Posting…",
+    reply: "Reply",
+    replyingTo: "Replying to {name}",
+    cancel: "Cancel",
+    delete: "Delete",
+    deleteConfirm: "Delete this comment?",
+    deleteFailed: "That comment could not be deleted.",
+    postFailed: "Your comment could not be posted. Please try again.",
+  },
+  bn: {
+    reactionsTitle: "এই খবরটি আপনার কেমন লাগল?",
+    like: "লাইক",
+    love: "লাভ",
+    care: "কেয়ার",
+    angry: "অ্যাংরি",
+    commentsTitle: "মন্তব্য",
+    noComments: "এখনো কোনো মন্তব্য নেই — প্রথম মন্তব্যটি আপনিই করুন।",
+    newest: "নতুন আগে",
+    oldest: "পুরনো আগে",
+    yourName: "আপনার নাম",
+    yourEmail: "আপনার ইমেইল",
+    optionalLabel: "ঐচ্ছিক",
+    emailNote: "ইমেইল ঐচ্ছিক, শুধু আপনাকে মনে রাখার জন্য — এটি কখনো দেখানো হয় না।",
+    writeComment: "মন্তব্য লিখুন…",
+    post: "মন্তব্য করুন",
+    posting: "পোস্ট হচ্ছে…",
+    reply: "উত্তর",
+    replyingTo: "{name}-কে উত্তর দিচ্ছেন",
+    cancel: "বাতিল",
+    delete: "মুছুন",
+    deleteConfirm: "এই মন্তব্যটি মুছে ফেলবেন?",
+    deleteFailed: "মন্তব্যটি মোছা যায়নি।",
+    postFailed: "মন্তব্যটি পোস্ট করা যায়নি। আবার চেষ্টা করুন।",
+  },
+} as const;
+
+type CommentStrings = { [K in keyof (typeof COMMENT_TEXT)["en"]]: string };
+
+function getClientId(): string {
+  try {
+    const saved = localStorage.getItem("tbt-client-id");
+    if (saved && /^[A-Za-z0-9_-]{8,128}$/.test(saved)) return saved;
+    const id =
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `c-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem("tbt-client-id", id);
+    return id;
+  } catch {
+    return `c-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+}
+
+function loadCommenter(): { name: string; email: string } {
+  try {
+    const raw = localStorage.getItem("tbt-commenter");
+    if (!raw) return { name: "", email: "" };
+    const parsed = JSON.parse(raw) as { name?: unknown; email?: unknown };
+    return {
+      name: typeof parsed.name === "string" ? parsed.name : "",
+      email: typeof parsed.email === "string" ? parsed.email : "",
+    };
+  } catch {
+    return { name: "", email: "" };
+  }
+}
+
+function saveCommenter(name: string, email: string): void {
+  try {
+    localStorage.setItem("tbt-commenter", JSON.stringify({ name, email }));
+  } catch {
+    /* private mode: the name lasts for this visit only */
+  }
+}
+
+function loadMyCommentIds(): Set<number> {
+  try {
+    const raw = localStorage.getItem("tbt-my-comment-ids");
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw) as unknown;
+    return new Set(Array.isArray(parsed) ? parsed.filter((n) => typeof n === "number") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function addMyCommentId(id: number): void {
+  try {
+    const ids = loadMyCommentIds();
+    ids.add(id);
+    localStorage.setItem(
+      "tbt-my-comment-ids",
+      JSON.stringify([...ids].slice(-200)),
+    );
+  } catch {
+    /* private mode: ownership is forgotten on reload */
+  }
+}
+
+type Engagement = ApiResponse<typeof api, "getStoryEngagement">;
+type EngagementComment = Engagement["comments"][number];
+type ReactionCounts = Engagement["storyReactions"];
+
+function ReactionRow({
+  counts,
+  myReaction,
+  onReact,
+  small,
+}: {
+  counts: ReactionCounts;
+  myReaction: ReactionKind | null;
+  onReact: (kind: ReactionKind) => void;
+  small?: boolean;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5" role="group">
+      {REACTION_META.map(({ kind, emoji }) => {
+        const active = myReaction === kind;
+        return (
+          <button
+            key={kind}
+            type="button"
+            aria-pressed={active}
+            aria-label={`${kind} (${counts[kind]})`}
+            onClick={() => onReact(kind)}
+            className={`inline-flex min-h-8 items-center gap-1 border px-2 text-xs font-semibold transition-all active:scale-95 ${
+              small ? "py-0.5" : "py-1.5"
+            } ${
+              active
+                ? "border-[var(--accent)] bg-[var(--accent)] text-white"
+                : "border-[var(--border)] text-[var(--text)] hover:border-[var(--accent)]"
+            }`}
+          >
+            <span aria-hidden="true">{emoji}</span>
+            <span>{counts[kind]}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function CommentForm({
+  articleId,
+  parentId,
+  replyToName,
+  strings,
+  onPosted,
+  onCancel,
+}: {
+  articleId: number;
+  parentId?: number;
+  replyToName?: string;
+  strings: CommentStrings;
+  onPosted: () => void;
+  onCancel?: () => void;
+}) {
+  const clientId = useMemo(getClientId, []);
+  const [saved] = useState(loadCommenter);
+  const [name, setName] = useState(saved.name);
+  const [email, setEmail] = useState(saved.email);
+  const [body, setBody] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const post = useMutation({
+    mutationFn: () =>
+      api.postComment({
+        articleId,
+        parentId,
+        authorName: name.trim(),
+        authorEmail: email.trim(),
+        body: body.trim(),
+        clientId,
+      }),
+    onSuccess: (data) => {
+      saveCommenter(name.trim(), email.trim());
+      addMyCommentId(data.comment.id);
+      setBody("");
+      setError(null);
+      void queryClient.invalidateQueries({
+        queryKey: ["story-engagement", articleId],
+      });
+      onPosted();
+    },
+    onError: (err) => {
+      setError(err instanceof Error ? err.message : strings.postFailed);
+    },
+  });
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!name.trim() || !body.trim()) return;
+        setError(null);
+        post.mutate();
+      }}
+      className="border border-[var(--border)] bg-[var(--surface)] p-3"
+    >
+      {replyToName ? (
+        <p className="mb-2 flex items-center justify-between text-xs font-semibold text-[var(--accent-2)]">
+          <span>{fill(strings.replyingTo, { name: replyToName })}</span>
+          {onCancel ? (
+            <button type="button" onClick={onCancel} className="underline">
+              {strings.cancel}
+            </button>
+          ) : null}
+        </p>
+      ) : null}
+      <div className="grid gap-2 sm:grid-cols-2">
+        <label className="block">
+          <span className="sr-only">{strings.yourName}</span>
+          <input
+            type="text"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder={strings.yourName}
+            maxLength={50}
+            required
+            className="w-full border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] outline-none focus:border-[var(--accent)]"
+          />
+        </label>
+        <label className="block">
+          <span className="sr-only">{strings.yourEmail}</span>
+          <input
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder={`${strings.yourEmail} (${strings.optionalLabel})`}
+            maxLength={254}
+            className="w-full border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] outline-none focus:border-[var(--accent)]"
+          />
+        </label>
+      </div>
+      <label className="mt-2 block">
+        <span className="sr-only">{strings.writeComment}</span>
+        <textarea
+          value={body}
+          onChange={(e) => setBody(e.target.value)}
+          placeholder={strings.writeComment}
+          maxLength={1000}
+          rows={3}
+          required
+          className="w-full resize-y border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm text-[var(--text)] outline-none focus:border-[var(--accent)]"
+        />
+      </label>
+      <p className="mt-1 text-[11px] text-[var(--dim)]">{strings.emailNote}</p>
+      {error ? (
+        <p className="mt-2 text-xs font-semibold text-red-700" role="alert">
+          {error}
+        </p>
+      ) : null}
+      <div className="mt-2 flex items-center justify-between gap-2">
+        <span className="text-[11px] text-[var(--dim)]">
+          {body.length}/1000
+        </span>
+        <button
+          type="submit"
+          disabled={post.isPending || !name.trim() || !body.trim()}
+          className="min-h-10 bg-[var(--text)] px-5 text-xs font-bold uppercase tracking-wider text-[var(--bg)] disabled:opacity-40"
+        >
+          {post.isPending ? strings.posting : strings.post}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function CommentNode({
+  comment,
+  articleId,
+  clientId,
+  strings,
+  replyingTo,
+  onReply,
+  onPosted,
+  depth,
+}: {
+  comment: EngagementComment;
+  articleId: number;
+  clientId: string;
+  strings: CommentStrings;
+  replyingTo: number | null;
+  onReply: (id: number | null) => void;
+  onPosted: () => void;
+  depth: number;
+}) {
+  const queryClient = useQueryClient();
+  const { t } = useUi();
+  const react = useMutation({
+    mutationFn: (kind: ReactionKind) =>
+      api.setCommentReaction({
+        commentId: comment.id,
+        reaction: kind,
+        clientId,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: ["story-engagement", articleId],
+      });
+    },
+  });
+  const remove = useMutation({
+    mutationFn: () =>
+      api.deleteComment({ commentId: comment.id, clientId }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: ["story-engagement", articleId],
+      });
+    },
+    onError: () => {
+      window.alert(strings.deleteFailed);
+    },
+  });
+  const isMine = loadMyCommentIds().has(comment.id);
+  return (
+    <article className={depth > 0 ? "border-l-2 border-[var(--accent-2)] pl-3" : ""}>
+      <div className="flex items-start gap-2.5">
+        <span
+          aria-hidden="true"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-sm font-bold text-white"
+        >
+          {(comment.authorName.trim()[0] ?? "?").toUpperCase()}
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="flex flex-wrap items-baseline gap-x-2 text-sm">
+            <span className="font-bold text-[var(--text)]">
+              {comment.authorName}
+            </span>
+            <span className="text-xs text-[var(--dim)]">
+              {timeAgo(comment.createdAt, t)}
+            </span>
+          </p>
+          {comment.replyToName ? (
+            <p className="mt-0.5 text-xs italic text-[var(--dim)]">
+              {fill(strings.replyingTo, { name: comment.replyToName })}
+            </p>
+          ) : null}
+          <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--text)]">
+            {comment.body}
+          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-3">
+            <ReactionRow
+              counts={comment.reactions}
+              myReaction={comment.myReaction}
+              small
+              onReact={(kind) => react.mutate(kind)}
+            />
+            <button
+              type="button"
+              onClick={() =>
+                onReply(replyingTo === comment.id ? null : comment.id)
+              }
+              className="text-xs font-bold uppercase tracking-wider text-[var(--accent-2)]"
+            >
+              {strings.reply}
+            </button>
+            {isMine ? (
+              <button
+                type="button"
+                disabled={remove.isPending}
+                onClick={() => {
+                  if (window.confirm(strings.deleteConfirm)) {
+                    remove.mutate();
+                  }
+                }}
+                className="text-xs font-bold uppercase tracking-wider text-[var(--dim)] disabled:opacity-40"
+              >
+                {strings.delete}
+              </button>
+            ) : null}
+          </div>
+          {replyingTo === comment.id ? (
+            <div className="mt-3">
+              <CommentForm
+                articleId={articleId}
+                parentId={comment.id}
+                replyToName={comment.authorName}
+                strings={strings}
+                onPosted={() => {
+                  onReply(null);
+                  onPosted();
+                }}
+                onCancel={() => onReply(null)}
+              />
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </article>
+  );
+}
+
+function CommentsSection({ articleId }: { articleId: number }) {
+  const { lang } = useUi();
+  const strings: CommentStrings =
+    COMMENT_TEXT[lang === "bn" ? "bn" : "en"];
+  const clientId = useMemo(getClientId, []);
+  const queryClient = useQueryClient();
+  const [sort, setSort] = useState<"newest" | "oldest">("newest");
+  const [replyingTo, setReplyingTo] = useState<number | null>(null);
+  // The engagement query is keyed by story, so opening another story
+  // (including from a shared ?story= link) loads that story's own
+  // comments and reactions, never the previous story's.
+  const engagement = useQuery({
+    queryKey: ["story-engagement", articleId],
+    queryFn: () => api.getStoryEngagement({ articleId, clientId }),
+    staleTime: 30 * 1000,
+    retry: false,
+  });
+  const refresh = () => {
+    void queryClient.invalidateQueries({
+      queryKey: ["story-engagement", articleId],
+    });
+  };
+  const storyReact = useMutation({
+    mutationFn: (kind: ReactionKind) =>
+      api.setStoryReaction({ articleId, reaction: kind, clientId }),
+    onSuccess: refresh,
+  });
+  const data = engagement.data;
+  const comments = data?.comments ?? [];
+  // Threading: top-level comments follow the chosen sort; replies
+  // under each comment always run oldest-first, so a conversation
+  // reads in order. "Replying to <name>" on each reply (and on the
+  // reply form) makes clear who answered whom.
+  const byParent = useMemo(() => {
+    const map = new Map<number | null, EngagementComment[]>();
+    for (const c of comments) {
+      const list = map.get(c.parentId) ?? [];
+      list.push(c);
+      map.set(c.parentId, list);
+    }
+    return map;
+  }, [comments]);
+  const topLevel = useMemo(() => {
+    const list = [...(byParent.get(null) ?? [])];
+    list.sort((a, b) =>
+      sort === "newest"
+        ? b.createdAt.localeCompare(a.createdAt)
+        : a.createdAt.localeCompare(b.createdAt),
+    );
+    return list;
+  }, [byParent, sort]);
+  const renderTree = (list: EngagementComment[], depth: number): ReactNode =>
+    list.map((c) => (
+      <div key={c.id} className={depth === 0 ? "border-t border-[var(--border)] pt-4" : "mt-4"}>
+        <CommentNode
+          comment={c}
+          articleId={articleId}
+          clientId={clientId}
+          strings={strings}
+          replyingTo={replyingTo}
+          onReply={setReplyingTo}
+          onPosted={refresh}
+          depth={depth}
+        />
+        {(byParent.get(c.id) ?? []).length > 0 ? (
+          <div className="ml-3 mt-1 sm:ml-6">
+            {renderTree(
+              [...(byParent.get(c.id) ?? [])].sort((a, b) =>
+                a.createdAt.localeCompare(b.createdAt),
+              ),
+              depth + 1,
+            )}
+          </div>
+        ) : null}
+      </div>
+    ));
+
+  return (
+    <section className="mt-10 border-t-2 border-[var(--text)] pt-4" aria-label={strings.commentsTitle}>
+      <h2 className="text-xs font-bold uppercase tracking-[0.2em] text-[var(--text)]">
+        {strings.reactionsTitle}
+      </h2>
+      <div className="mt-3">
+        {data ? (
+          <ReactionRow
+            counts={data.storyReactions}
+            myReaction={data.myStoryReaction}
+            onReact={(kind) => storyReact.mutate(kind)}
+          />
+        ) : (
+          <p className="text-sm text-[var(--dim)]" role="status">
+            …
+          </p>
+        )}
+      </div>
+
+      <h2 className="mt-8 text-xs font-bold uppercase tracking-[0.2em] text-[var(--text)]">
+        {strings.commentsTitle}
+        {data ? ` (${data.totalComments})` : ""}
+      </h2>
+      <div className="mt-3 flex items-center gap-2">
+        <button
+          type="button"
+          aria-pressed={sort === "newest"}
+          onClick={() => setSort("newest")}
+          className={`min-h-8 border px-3 text-xs font-semibold ${
+            sort === "newest"
+              ? "border-[var(--text)] bg-[var(--text)] text-[var(--bg)]"
+              : "border-[var(--border)] text-[var(--text)]"
+          }`}
+        >
+          {strings.newest}
+        </button>
+        <button
+          type="button"
+          aria-pressed={sort === "oldest"}
+          onClick={() => setSort("oldest")}
+          className={`min-h-8 border px-3 text-xs font-semibold ${
+            sort === "oldest"
+              ? "border-[var(--text)] bg-[var(--text)] text-[var(--bg)]"
+              : "border-[var(--border)] text-[var(--text)]"
+          }`}
+        >
+          {strings.oldest}
+        </button>
+      </div>
+      <div className="mt-3">
+        <CommentForm
+          articleId={articleId}
+          strings={strings}
+          onPosted={refresh}
+        />
+      </div>
+      <div className="mt-2 space-y-4">
+        {engagement.isPending ? (
+          <p className="py-4 text-sm text-[var(--dim)]" role="status">
+            …
+          </p>
+        ) : topLevel.length === 0 ? (
+          <p className="py-4 text-sm text-[var(--dim)]">
+            {strings.noComments}
+          </p>
+        ) : (
+          renderTree(topLevel, 0)
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -1935,6 +2515,8 @@ function Reader({
         >
           {fill(t.readFullAt, { source: sourceLabel(article.source, lang) })}
         </a>
+
+        <CommentsSection articleId={article.id} />
 
         {related.length > 0 ? (
           <section className="mt-10 border-t-2 border-[var(--text)] pt-4" aria-label={relatedHeading}>

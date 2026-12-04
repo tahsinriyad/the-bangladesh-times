@@ -3438,4 +3438,434 @@ export const Actions = {
       return { ok: true };
     },
   }),
+
+  /* --------------------- comments & reactions --------------------- */
+
+  // Guest comments and reactions. There is no login on the portal, so
+  // a commenter is identified only by the browser-generated client_id
+  // (kept in localStorage) plus the name/email they type once, which
+  // the browser remembers for next time. The email is stored so the
+  // commenter can be recognised, but it is NEVER returned by any
+  // action — only the display name is shown. One reaction per client
+  // per story or comment; tapping the same reaction again removes it,
+  // tapping another changes it. Counts come from the tables, never
+  // invented.
+  getStoryEngagement: defineAction({
+    description:
+      "Returns one story's reactions and its guest comments: the four reaction counts (Like, Love, Care, Angry), the requesting browser's own reaction, and every comment with its author name, text, reply link, reaction counts and the browser's own comment reaction. Emails and client ids are never returned.",
+    request: z.object({
+      articleId: z.number().int().positive(),
+      clientId: z.string().trim().min(8).max(128).optional(),
+    }),
+    response: z.object({
+      storyReactions: z.object({
+        like: z.number(),
+        love: z.number(),
+        care: z.number(),
+        angry: z.number(),
+        total: z.number(),
+      }),
+      myStoryReaction: z
+        .enum(["like", "love", "care", "angry"])
+        .nullable(),
+      totalComments: z.number(),
+      comments: z.array(
+        z.object({
+          id: z.number(),
+          parentId: z.number().nullable(),
+          authorName: z.string(),
+          replyToName: z.string().nullable(),
+          body: z.string(),
+          createdAt: z.string(),
+          reactions: z.object({
+            like: z.number(),
+            love: z.number(),
+            care: z.number(),
+            angry: z.number(),
+            total: z.number(),
+          }),
+          myReaction: z
+            .enum(["like", "love", "care", "angry"])
+            .nullable(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const article = await db
+        .select({ id: schema.articles.id })
+        .from(schema.articles)
+        .where(eq(schema.articles.id, args.articleId))
+        .limit(1);
+      if (!article[0]) throw new Error("That story is no longer available.");
+
+      const empty = { like: 0, love: 0, care: 0, angry: 0, total: 0 };
+      const count = (
+        rows: { reaction: string }[],
+      ): typeof empty => {
+        const out = { ...empty };
+        for (const r of rows) {
+          if (r.reaction === "like") out.like++;
+          else if (r.reaction === "love") out.love++;
+          else if (r.reaction === "care") out.care++;
+          else if (r.reaction === "angry") out.angry++;
+          out.total++;
+        }
+        return out;
+      };
+
+      const storyRows = await db
+        .select({ reaction: schema.storyReactions.reaction })
+        .from(schema.storyReactions)
+        .where(eq(schema.storyReactions.articleId, args.articleId));
+      let myStoryReaction: "like" | "love" | "care" | "angry" | null =
+        null;
+      if (args.clientId) {
+        const mine = await db
+          .select({ reaction: schema.storyReactions.reaction })
+          .from(schema.storyReactions)
+          .where(
+            and(
+              eq(schema.storyReactions.articleId, args.articleId),
+              eq(schema.storyReactions.clientId, args.clientId),
+            ),
+          )
+          .limit(1);
+        myStoryReaction = mine[0]?.reaction ?? null;
+      }
+
+      const commentRows = await db
+        .select()
+        .from(schema.storyComments)
+        .where(eq(schema.storyComments.articleId, args.articleId))
+        .orderBy(schema.storyComments.createdAt)
+        .limit(500);
+      const commentIds = commentRows.map((c) => c.id);
+      const reactionRows =
+        commentIds.length > 0
+          ? await db
+              .select({
+                commentId: schema.commentReactions.commentId,
+                reaction: schema.commentReactions.reaction,
+                clientId: schema.commentReactions.clientId,
+              })
+              .from(schema.commentReactions)
+              .where(inArray(schema.commentReactions.commentId, commentIds))
+          : [];
+      const byName = new Map(commentRows.map((c) => [c.id, c.authorName]));
+      const comments = commentRows.map((c) => {
+        const mine = reactionRows.filter((r) => r.commentId === c.id);
+        return {
+          id: c.id,
+          parentId: c.parentId,
+          authorName: c.authorName,
+          replyToName: c.parentId ? (byName.get(c.parentId) ?? null) : null,
+          body: c.body,
+          createdAt: c.createdAt.toISOString(),
+          reactions: count(mine),
+          myReaction:
+            args.clientId
+              ? (mine.find((r) => r.clientId === args.clientId)
+                  ?.reaction ?? null)
+              : null,
+        };
+      });
+      return {
+        storyReactions: count(storyRows),
+        myStoryReaction,
+        totalComments: commentRows.length,
+        comments,
+      };
+    },
+  }),
+
+  postComment: defineAction({
+    description:
+      "Posts a guest comment (or a reply, when parentId names another comment on the same story). The commenter gives a display name once and an email only if they want to; the email is stored only to identify the commenter and is never shown. Throttled per browser so one script cannot flood a story.",
+    request: z.object({
+      articleId: z.number().int().positive(),
+      parentId: z.number().int().positive().optional(),
+      authorName: z.string().trim().min(1).max(50),
+      authorEmail: z
+        .string()
+        .trim()
+        .max(254)
+        .email("Please enter a valid email address.")
+        .optional()
+        .or(z.literal("")),
+      body: z.string().trim().min(1).max(1000),
+      clientId: z.string().trim().min(8).max(128),
+    }),
+    response: z.object({
+      comment: z.object({
+        id: z.number(),
+        parentId: z.number().nullable(),
+        authorName: z.string(),
+        replyToName: z.string().nullable(),
+        body: z.string(),
+        createdAt: z.string(),
+      }),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const article = await db
+        .select({ id: schema.articles.id })
+        .from(schema.articles)
+        .where(eq(schema.articles.id, args.articleId))
+        .limit(1);
+      if (!article[0]) throw new Error("That story is no longer available.");
+      let replyToName: string | null = null;
+      if (args.parentId) {
+        const parent = await db
+          .select()
+          .from(schema.storyComments)
+          .where(eq(schema.storyComments.id, args.parentId))
+          .limit(1);
+        if (!parent[0] || parent[0].articleId !== args.articleId) {
+          throw new Error("The comment you are replying to is gone.");
+        }
+        replyToName = parent[0].authorName;
+      }
+      const recent = await db
+        .select({ n: sql<number>`count(*)` })
+        .from(schema.storyComments)
+        .where(
+          and(
+            eq(schema.storyComments.clientId, args.clientId),
+            gte(
+              schema.storyComments.createdAt,
+              new Date(Date.now() - 10 * 60 * 1000),
+            ),
+          ),
+        );
+      if ((recent[0]?.n ?? 0) >= 10) {
+        throw new Error(
+          "You have posted too many comments in the last few minutes — please wait a little.",
+        );
+      }
+      const inserted = await db
+        .insert(schema.storyComments)
+        .values({
+          articleId: args.articleId,
+          parentId: args.parentId ?? null,
+          authorName: args.authorName,
+          authorEmail: args.authorEmail
+            ? args.authorEmail.toLowerCase()
+            : null,
+          body: args.body,
+          clientId: args.clientId,
+        })
+        .returning();
+      const row = inserted[0];
+      if (!row) throw new Error("Your comment could not be saved.");
+      ctx.invalidateQueries();
+      return {
+        comment: {
+          id: row.id,
+          parentId: row.parentId,
+          authorName: row.authorName,
+          replyToName,
+          body: row.body,
+          createdAt: row.createdAt.toISOString(),
+        },
+      };
+    },
+  }),
+
+  setStoryReaction: defineAction({
+    description:
+      "Sets the browser's reaction (Like, Love, Care or Angry) on a story, changes it, or removes it when the same reaction is sent again. Returns the true counts from the database.",
+    request: z.object({
+      articleId: z.number().int().positive(),
+      reaction: z.enum(["like", "love", "care", "angry"]).nullable(),
+      clientId: z.string().trim().min(8).max(128),
+    }),
+    response: z.object({
+      reactions: z.object({
+        like: z.number(),
+        love: z.number(),
+        care: z.number(),
+        angry: z.number(),
+        total: z.number(),
+      }),
+      myReaction: z.enum(["like", "love", "care", "angry"]).nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const article = await db
+        .select({ id: schema.articles.id })
+        .from(schema.articles)
+        .where(eq(schema.articles.id, args.articleId))
+        .limit(1);
+      if (!article[0]) throw new Error("That story is no longer available.");
+      const existing = await db
+        .select()
+        .from(schema.storyReactions)
+        .where(
+          and(
+            eq(schema.storyReactions.articleId, args.articleId),
+            eq(schema.storyReactions.clientId, args.clientId),
+          ),
+        )
+        .limit(1);
+      if (!args.reaction || existing[0]?.reaction === args.reaction) {
+        if (existing[0]) {
+          await db
+            .delete(schema.storyReactions)
+            .where(eq(schema.storyReactions.id, existing[0].id));
+        }
+      } else if (existing[0]) {
+        await db
+          .update(schema.storyReactions)
+          .set({ reaction: args.reaction, updatedAt: new Date() })
+          .where(eq(schema.storyReactions.id, existing[0].id));
+      } else {
+        await db.insert(schema.storyReactions).values({
+          articleId: args.articleId,
+          clientId: args.clientId,
+          reaction: args.reaction,
+        });
+      }
+      const rows = await db
+        .select({ reaction: schema.storyReactions.reaction })
+        .from(schema.storyReactions)
+        .where(eq(schema.storyReactions.articleId, args.articleId));
+      const reactions = { like: 0, love: 0, care: 0, angry: 0, total: 0 };
+      for (const r of rows) {
+        if (r.reaction === "like") reactions.like++;
+        else if (r.reaction === "love") reactions.love++;
+        else if (r.reaction === "care") reactions.care++;
+        else if (r.reaction === "angry") reactions.angry++;
+        reactions.total++;
+      }
+      ctx.invalidateQueries();
+      return {
+        reactions,
+        myReaction:
+          args.reaction && existing[0]?.reaction === args.reaction
+            ? null
+            : args.reaction,
+      };
+    },
+  }),
+
+  setCommentReaction: defineAction({
+    description:
+      "Sets the browser's reaction (Like, Love, Care or Angry) on one comment, changes it, or removes it when the same reaction is sent again. Returns the true counts from the database.",
+    request: z.object({
+      commentId: z.number().int().positive(),
+      reaction: z.enum(["like", "love", "care", "angry"]).nullable(),
+      clientId: z.string().trim().min(8).max(128),
+    }),
+    response: z.object({
+      reactions: z.object({
+        like: z.number(),
+        love: z.number(),
+        care: z.number(),
+        angry: z.number(),
+        total: z.number(),
+      }),
+      myReaction: z.enum(["like", "love", "care", "angry"]).nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db();
+      const comment = await db
+        .select({ id: schema.storyComments.id })
+        .from(schema.storyComments)
+        .where(eq(schema.storyComments.id, args.commentId))
+        .limit(1);
+      if (!comment[0]) throw new Error("That comment is no longer available.");
+      const existing = await db
+        .select()
+        .from(schema.commentReactions)
+        .where(
+          and(
+            eq(schema.commentReactions.commentId, args.commentId),
+            eq(schema.commentReactions.clientId, args.clientId),
+          ),
+        )
+        .limit(1);
+      if (!args.reaction || existing[0]?.reaction === args.reaction) {
+        if (existing[0]) {
+          await db
+            .delete(schema.commentReactions)
+            .where(eq(schema.commentReactions.id, existing[0].id));
+        }
+      } else if (existing[0]) {
+        await db
+          .update(schema.commentReactions)
+          .set({ reaction: args.reaction, updatedAt: new Date() })
+          .where(eq(schema.commentReactions.id, existing[0].id));
+      } else {
+        await db.insert(schema.commentReactions).values({
+          commentId: args.commentId,
+          clientId: args.clientId,
+          reaction: args.reaction,
+        });
+      }
+      const rows = await db
+        .select({ reaction: schema.commentReactions.reaction })
+        .from(schema.commentReactions)
+        .where(eq(schema.commentReactions.commentId, args.commentId));
+      const reactions = { like: 0, love: 0, care: 0, angry: 0, total: 0 };
+      for (const r of rows) {
+        if (r.reaction === "like") reactions.like++;
+        else if (r.reaction === "love") reactions.love++;
+        else if (r.reaction === "care") reactions.care++;
+        else if (r.reaction === "angry") reactions.angry++;
+        reactions.total++;
+      }
+      ctx.invalidateQueries();
+      return {
+        reactions,
+        myReaction:
+          args.reaction && existing[0]?.reaction === args.reaction
+            ? null
+            : args.reaction,
+      };
+    },
+  }),
+
+  deleteComment: defineAction({
+    description:
+      "Deletes one of the browser's own comments (and any replies to it) — only the browser that posted it can delete it.",
+    request: z.object({
+      commentId: z.number().int().positive(),
+      clientId: z.string().trim().min(8).max(128),
+    }),
+    response: z.object({ ok: z.literal(true), deleted: z.number() }),
+    async handler(ctx, args): Promise<{ ok: true; deleted: number }> {
+      const db = ctx.db();
+      const comment = await db
+        .select()
+        .from(schema.storyComments)
+        .where(eq(schema.storyComments.id, args.commentId))
+        .limit(1);
+      if (!comment[0] || comment[0].clientId !== args.clientId) {
+        throw new Error("You can only delete your own comments.");
+      }
+      // Collect the comment and every reply under it, however deep.
+      const ids = new Set<number>([args.commentId]);
+      let frontier = [args.commentId];
+      while (frontier.length > 0) {
+        const children = await db
+          .select({ id: schema.storyComments.id })
+          .from(schema.storyComments)
+          .where(inArray(schema.storyComments.parentId, frontier));
+        frontier = children
+          .map((c) => c.id)
+          .filter((id) => !ids.has(id));
+        for (const id of frontier) ids.add(id);
+      }
+      const idList = [...ids];
+      await db
+        .delete(schema.commentReactions)
+        .where(inArray(schema.commentReactions.commentId, idList));
+      await db
+        .delete(schema.storyComments)
+        .where(inArray(schema.storyComments.id, idList));
+      ctx.invalidateQueries();
+      return { ok: true, deleted: idList.length };
+    },
+  }),
 };

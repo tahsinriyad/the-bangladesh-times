@@ -78,6 +78,13 @@
       "when": 1796393534070,
       "tag": "0011_add_article_bodies",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1796407200000,
+      "tag": "0012_add_comments_and_reactions",
+      "breakpoints": true
     }
   ]
 }

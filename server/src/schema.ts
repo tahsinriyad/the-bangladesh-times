@@ -110,6 +110,84 @@ export const contactMessages = sqliteTable("contact_messages", {
     .$defaultFn(() => new Date()),
 });
 
+// story_comments: guest comments on a story. No login exists on the
+// portal, so a commenter gives a display name and an email once; the
+// email is stored only to identify/remember the commenter and is
+// never returned by any action — only the name is shown. client_id is
+// the browser-generated id (localStorage) used to dedupe reactions
+// and to let a commenter delete their own comment. parent_id links a
+// reply to the comment it answers; top-level comments have null.
+export const storyComments = sqliteTable("story_comments", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  articleId: integer("article_id")
+    .notNull()
+    .references(() => articles.id),
+  parentId: integer("parent_id"),
+  authorName: text("author_name").notNull(),
+  authorEmail: text("author_email"),
+  body: text("body").notNull(),
+  clientId: text("client_id").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// One reaction per browser (client_id) per story; changing it updates
+// the row, tapping the same one again removes it.
+export const storyReactions = sqliteTable(
+  "story_reactions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    articleId: integer("article_id")
+      .notNull()
+      .references(() => articles.id),
+    clientId: text("client_id").notNull(),
+    reaction: text("reaction", {
+      enum: ["like", "love", "care", "angry"],
+    }).notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("story_reactions_article_client_unique").on(
+      table.articleId,
+      table.clientId,
+    ),
+  ],
+);
+
+// One reaction per browser (client_id) per comment, same rules as
+// story reactions.
+export const commentReactions = sqliteTable(
+  "comment_reactions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    commentId: integer("comment_id")
+      .notNull()
+      .references(() => storyComments.id),
+    clientId: text("client_id").notNull(),
+    reaction: text("reaction", {
+      enum: ["like", "love", "care", "angry"],
+    }).notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("comment_reactions_comment_client_unique").on(
+      table.commentId,
+      table.clientId,
+    ),
+  ],
+);
+
 export const articleBodies = sqliteTable(
   "article_bodies",
   {

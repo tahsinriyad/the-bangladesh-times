@@ -54,7 +54,7 @@ the deployment pass — check first. Settings:
 | Project name | `the-bangladesh-times` |
 | Framework Preset | **Other** |
 | Root Directory | `./` (repository root) |
-| Build Command | *(empty — `vercel.json` sets it; the static bundle is committed under `client/dist`)* |
+| Build Command | `if [ -n "$TURSO_DATABASE_URL" ]; then node deploy/migrate.mjs; else echo "no Turso URL in this environment, skipping migrations"; fi` *(set in `vercel.json`; applies pending `drizzle/*.sql` migrations to Turso on every production deploy — the script is idempotent, applied files are skipped; preview deploys without the Turso variables skip it instead of failing)* |
 | Output Directory | `client/dist` *(set in `vercel.json`)* |
 | Install Command | default (`npm install`) — installs the `api/` functions' dependencies (`@libsql/client`, `drizzle-orm`, `zod`) |
 | Node.js Version | 20.x or newer |
