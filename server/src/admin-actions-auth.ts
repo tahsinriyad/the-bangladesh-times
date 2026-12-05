@@ -274,7 +274,12 @@ export const authAdminActions: Record<string, PortalActionDef> = {
       // Bot check + IP lockout first: no setup attempt is accepted
       // without a passed challenge, even the first-admin one.
       const gate = await enforceBotCheck(ctx, args, email, ip, device);
-      if (!gate.ok) {
+      // NOTE: `gate.ok === false`, not `!gate.ok`: Vercel's function
+      // typecheck runs without strictNullChecks, where negated-
+      // discriminant narrowing fails and every access below errors
+      // TS2339 (the build still succeeds, but the log fills with
+      // phantom errors). `=== false` narrows under both modes.
+      if (gate.ok === false) {
         return {
           ok: false,
           error: gate.error,
@@ -395,7 +400,7 @@ export const authAdminActions: Record<string, PortalActionDef> = {
       });
       // Bot check + IP lockout before any password is checked.
       const gate = await enforceBotCheck(ctx, args, email, ip, device);
-      if (!gate.ok) {
+      if (gate.ok === false) {
         return fail(gate.error, gate.retryAfterSeconds);
       }
       const user = await findUserByEmail(ctx, email);
@@ -464,7 +469,7 @@ export const authAdminActions: Record<string, PortalActionDef> = {
       });
       // Fresh bot check + IP lockout before the password/code are checked.
       const gate = await enforceBotCheck(ctx, args, email, ip, device);
-      if (!gate.ok) {
+      if (gate.ok === false) {
         return fail(gate.error, gate.retryAfterSeconds);
       }
       const user = await findUserByEmail(ctx, email);
@@ -857,7 +862,7 @@ export const authAdminActions: Record<string, PortalActionDef> = {
       // Bot check + IP lockout before anything else. The gate's
       // errors are the same for every email, so they leak nothing.
       const gate = await enforceBotCheck(ctx, args, email, ip, device);
-      if (!gate.ok) {
+      if (gate.ok === false) {
         return { ok: false, error: gate.error };
       }
       // Per-email / per-IP throttle for reset requests.
@@ -965,7 +970,7 @@ export const authAdminActions: Record<string, PortalActionDef> = {
       const ip = requestIp(ctx, args.ip);
       const device = ctx.userAgent ?? "";
       const gate = await enforceBotCheck(ctx, args, email, ip, device);
-      if (!gate.ok) {
+      if (gate.ok === false) {
         return { ok: false, error: gate.error, totpSecret: null, otpauthUrl: null, recoveryCodes: [] };
       }
       const user = await findUserByEmail(ctx, email);
