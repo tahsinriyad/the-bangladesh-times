@@ -49,6 +49,24 @@ for (const file of files) {
     .split("--> statement-breakpoint")
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
+  // Batch C: a chunk with two statements used to reach Turso as one
+  // string and fail the whole Vercel build with a cryptic
+  // SQL_MANY_STATEMENTS (0022_push_deliveries.sql shipped two
+  // statements with no breakpoint between them, which silently
+  // killed the Batch B and Batch C1 production deploys). Fail here,
+  // naming the file, instead of letting libSQL fail the build.
+  for (const [i, statement] of statements.entries()) {
+    const withoutComments = statement
+      .split("\n")
+      .filter((line) => !line.trim().startsWith("--"))
+      .join("\n");
+    if ((withoutComments.match(/;/g) ?? []).length !== 1) {
+      throw new Error(
+        `Migration ${file} chunk ${i + 1} does not hold exactly one statement — ` +
+          `split statements with a "--> statement-breakpoint" line.`,
+      );
+    }
+  }
   for (const statement of statements) {
     await client.execute(statement);
   }

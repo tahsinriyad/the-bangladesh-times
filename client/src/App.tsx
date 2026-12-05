@@ -3259,7 +3259,8 @@ function Reader({
   // summary stays, with a note and the link to the story at its source.
   const body = useQuery({
     queryKey: ["article-body", article.id, lang],
-    queryFn: () => api.getArticleBody({ articleId: article.id, lang }),
+    queryFn: () =>
+      api.getArticleBody({ articleId: article.id, lang, clientId: getClientId() }),
     staleTime: 30 * 60 * 1000,
     retry: false,
   });
@@ -4157,6 +4158,11 @@ function DeveloperCard({ onClose }: { onClose: () => void }) {
 
 export function App() {
   const queryClient = useQueryClient();
+  // C4 (Batch C): this browser's reader id — Saved stories and
+  // Recently Read are per-reader now, so every list/bookmark/
+  // history call carries it (same id reactions and comments
+  // already use).
+  const clientId = useMemo(getClientId, []);
   // Interface language: a ?lang= in the shared URL wins on arrival,
   // then the remembered choice, then English on a first visit.
   const [lang, setLang] = useState<LangCode>(() => {
@@ -4393,7 +4399,7 @@ export function App() {
 
   const headlines = useQuery({
     queryKey: ["headlines"],
-    queryFn: () => api.listArticles({ section: "front", limit: 12 }),
+    queryFn: () => api.listArticles({ section: "front", limit: 12, clientId }),
     // Re-read every minute so new stories reach an open front page
     // without a reload (reads the cache only — the feed fetch itself
     // still runs on the 15-minute schedule; see the note on refresh).
@@ -4402,7 +4408,7 @@ export function App() {
 
   const trending = useQuery({
     queryKey: ["trending"],
-    queryFn: () => api.listTrending({ limit: 10 }),
+    queryFn: () => api.listTrending({ limit: 10, clientId }),
     refetchInterval: 60_000,
   });
 
@@ -4414,7 +4420,7 @@ export function App() {
     // most-read stories are still being translated. In any other
     // language every candidate prints (in its original words until
     // translated).
-    queryFn: () => api.listTopStories({ limit: 10 }),
+    queryFn: () => api.listTopStories({ limit: 10, clientId }),
     refetchInterval: 60_000,
   });
 
@@ -4435,18 +4441,21 @@ export function App() {
           limit: 40,
           source: sourceFilter ?? undefined,
           topic: topicFilter ?? undefined,
+          clientId,
         });
       }
-      if (isSaved) return api.listBookmarks({});
-      if (isHistory) return api.listRecentlyRead({ limit: 30 });
-      if (isPhotos) return api.listPhotos({ limit: 18 });
-      if (isLive) return api.listLiveUpdates({ limit: liveLimit });
-      if (isArchive) return api.listArticlesByDate({ date: archiveDate, limit: 120 });
+      if (isSaved) return api.listBookmarks({ clientId });
+      if (isHistory) return api.listRecentlyRead({ limit: 30, clientId });
+      if (isPhotos) return api.listPhotos({ limit: 18, clientId });
+      if (isLive) return api.listLiveUpdates({ limit: liveLimit, clientId });
+      if (isArchive)
+        return api.listArticlesByDate({ date: archiveDate, limit: 120, clientId });
       return api.listArticles({
         section: tab as SectionKey,
         limit: tab === "front" ? 80 : 60,
         source: sourceFilter ?? undefined,
         topic: topicFilter ?? undefined,
+        clientId,
       });
     },
     // The live blog polls the wire cache while it is on screen, so new
@@ -4507,7 +4516,7 @@ export function App() {
 
   const photosFront = useQuery({
     queryKey: ["photos", "front"],
-    queryFn: () => api.listPhotos({ limit: 6 }),
+    queryFn: () => api.listPhotos({ limit: 6, clientId }),
     staleTime: 5 * 60 * 1000,
     refetchInterval: 60_000,
   });
@@ -4529,7 +4538,7 @@ export function App() {
 
   const bookmark = useMutation({
     mutationFn: async (article: Article) =>
-      api.toggleBookmark({ articleId: article.id }),
+      api.toggleBookmark({ articleId: article.id, clientId }),
     // Flip the icon instantly: the server round-trip used to be the
     // only thing that moved the bookmark, so a tap felt dead until
     // the refetch landed. Optimistically flip `bookmarked` in every
@@ -4604,7 +4613,8 @@ export function App() {
   });
 
   const recordView = useMutation({
-    mutationFn: async (articleId: number) => api.recordView({ articleId }),
+    mutationFn: async (articleId: number) =>
+      api.recordView({ articleId, clientId }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["trending"] });
       queryClient.invalidateQueries({ queryKey: ["top5"] });
@@ -4618,7 +4628,7 @@ export function App() {
   });
 
   const clearHistory = useMutation({
-    mutationFn: async () => api.clearReadHistory({}),
+    mutationFn: async () => api.clearReadHistory({ clientId }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["articles"] });
     },
@@ -4678,7 +4688,8 @@ export function App() {
   const deepLinkId = initialStoryId();
   const deepLink = useQuery({
     queryKey: ["article-by-id", deepLinkId],
-    queryFn: () => api.getArticleById({ articleId: deepLinkId ?? 0 }),
+    queryFn: () =>
+      api.getArticleById({ articleId: deepLinkId ?? 0, clientId }),
     enabled: deepLinkId != null,
     staleTime: 5 * 60 * 1000,
     retry: false,

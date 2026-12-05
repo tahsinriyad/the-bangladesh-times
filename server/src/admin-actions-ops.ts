@@ -4035,16 +4035,25 @@ export const opsAdminActions = {
           continue;
         }
         const createdAt = toDate(v.createdAt);
-        // No unique constraint guards bookmarks, so check first: a
-        // re-restore must not save the same story twice.
+        // C4 (Batch C): restores are per-reader too — the dupe
+        // check and the insert both scope to the row's clientId
+        // (old backups carry none, so they restore under the
+        // legacy sentinel and are never served to any reader).
+        const rowClientId = v.clientId ?? schema.LEGACY_CLIENT_ID;
         const dupe = await db
           .select({ id: schema.bookmarks.id })
           .from(schema.bookmarks)
-          .where(eq(schema.bookmarks.articleId, liveArticle))
+          .where(
+            and(
+              eq(schema.bookmarks.articleId, liveArticle),
+              eq(schema.bookmarks.clientId, rowClientId),
+            ),
+          )
           .limit(1);
         if (dupe[0]) continue;
         await db.insert(schema.bookmarks).values({
           articleId: liveArticle,
+          clientId: rowClientId,
           ...(createdAt ? { createdAt } : {}),
         });
         bump("bookmarks");
@@ -4069,10 +4078,17 @@ export const opsAdminActions = {
           .insert(schema.readHistory)
           .values({
             articleId: liveArticle,
+            // C4 (Batch C): per-reader history — old backups carry
+            // no clientId, so they restore under the legacy sentinel
+            // and are never served to any reader.
+            clientId: v.clientId ?? schema.LEGACY_CLIENT_ID,
             readAt: readAt ?? new Date(),
           })
           .onConflictDoUpdate({
-            target: schema.readHistory.articleId,
+            target: [
+              schema.readHistory.clientId,
+              schema.readHistory.articleId,
+            ],
             set: { readAt: readAt ?? new Date() },
           });
         bump("read_history");
@@ -4847,11 +4863,13 @@ const originalArticleTagRowSchema = z.object({
 
 const bookmarkRowSchema = z.object({
   articleId: z.number().int(),
+  clientId: z.string().optional(),
   createdAt: z.string().nullable().optional(),
 });
 
 const readHistoryRowSchema = z.object({
   articleId: z.number().int(),
+  clientId: z.string().optional(),
   readAt: z.string().nullable().optional(),
 });
 

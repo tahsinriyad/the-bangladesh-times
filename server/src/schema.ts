@@ -30,6 +30,13 @@ import {
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 
+// C4 (Batch C): the client_id stamped on bookmarks / read_history
+// rows stored before those tables were per-reader (migration
+// 0025). No browser ever sends this value, so legacy rows are
+// never served to anyone — they were global state that belonged
+// to no reader in particular.
+export const LEGACY_CLIENT_ID = "legacy-global";
+
 export const articles = sqliteTable("articles", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   url: text("url").notNull().unique(),
@@ -57,26 +64,61 @@ export const articles = sqliteTable("articles", {
     .$defaultFn(() => new Date()),
 });
 
-export const bookmarks = sqliteTable("bookmarks", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  articleId: integer("article_id")
-    .notNull()
-    .references(() => articles.id),
-  createdAt: integer("created_at", { mode: "timestamp_ms" })
-    .notNull()
-    .$defaultFn(() => new Date()),
-});
+export const bookmarks = sqliteTable(
+  "bookmarks",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    // C4 (Batch C): whose save this is — the reader's browser id
+    // (localStorage `tbt-client-id`, same id reactions and comments
+    // already use). Before this, saves were global: every reader
+    // saw everyone else's saved stories, and the saved flag in
+    // lists was true when ANY reader had saved the story. Rows
+    // stored before this column existed carry the sentinel
+    // LEGACY_CLIENT_ID (migration 0025) and are never served to
+    // any reader — they belonged to no one in particular.
+    clientId: text("client_id").notNull(),
+    articleId: integer("article_id")
+      .notNull()
+      .references(() => articles.id),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("bookmarks_client_article_unique").on(
+      table.clientId,
+      table.articleId,
+    ),
+  ],
+);
 
-export const readHistory = sqliteTable("read_history", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  articleId: integer("article_id")
-    .notNull()
-    .unique()
-    .references(() => articles.id),
-  readAt: integer("read_at", { mode: "timestamp_ms" })
-    .notNull()
-    .$defaultFn(() => new Date()),
-});
+export const readHistory = sqliteTable(
+  "read_history",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    // C4 (Batch C): whose history this is — same browser id as
+    // bookmarks. Before this, history was global: every reader saw
+    // everyone else's Recently Read, and "Clear history" wiped
+    // every reader's history. Pre-existing rows carry the
+    // LEGACY_CLIENT_ID sentinel (migration 0025) and are never
+    // served. The old global unique on article_id alone is replaced
+    // by (client_id, article_id): the same story can now sit in
+    // many readers' histories.
+    clientId: text("client_id").notNull(),
+    articleId: integer("article_id")
+      .notNull()
+      .references(() => articles.id),
+    readAt: integer("read_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("read_history_client_article_unique").on(
+      table.clientId,
+      table.articleId,
+    ),
+  ],
+);
 
 export const feedState = sqliteTable("feed_state", {
   id: integer("id").primaryKey(),

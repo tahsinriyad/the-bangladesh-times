@@ -773,11 +773,25 @@ async function publishedOriginals(
   }
 }
 
-async function bookmarkedIdSet(ctx: Ctx): Promise<Set<number>> {
+// C4 (Batch C): the reader's browser id (localStorage
+// `tbt-client-id`, the same id reactions and comments already
+// send). Saved stories and reading history are per-reader; a
+// request that carries no id gets no saved flags at all, never
+// another reader's.
+const clientIdSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]{8,128}$/, "Invalid reader id");
+
+async function bookmarkedIdSet(
+  ctx: Ctx,
+  clientId?: string,
+): Promise<Set<number>> {
+  if (!clientId) return new Set();
   const db = ctx.db();
   const rows = await db
     .select({ articleId: schema.bookmarks.articleId })
-    .from(schema.bookmarks);
+    .from(schema.bookmarks)
+    .where(eq(schema.bookmarks.clientId, clientId));
   return new Set(rows.map((r) => r.articleId));
 }
 
@@ -3031,7 +3045,10 @@ export const Actions = {
   getArticleById: defineAction({
     description:
       "Returns one cached story by its id, or null when it has left the cache. Used to open a story from a shared or indexed link (the ?story= URL) when the story is not part of any list currently on the page.",
-    request: z.object({ articleId: z.number().int().positive() }),
+    request: z.object({
+      articleId: z.number().int().positive(),
+      clientId: clientIdSchema.optional(),
+    }),
     response: z.object({ article: articleShape.nullable() }),
     async handler(ctx, args): Promise<{ article: ArticleOut | null }> {
       const db = ctx.db();
@@ -3058,7 +3075,7 @@ export const Actions = {
       // ?story= link either — it is gone for readers, not just lists.
       const { hiddenIds } = await loadPublicOverrides(ctx);
       if (hiddenIds.has(row.id)) return { article: null };
-      const bookmarkedIds = await bookmarkedIdSet(ctx);
+      const bookmarkedIds = await bookmarkedIdSet(ctx, args.clientId);
       return { article: toArticle(row, bookmarkedIds) };
     },
   }),
@@ -3257,11 +3274,12 @@ export const Actions = {
       limit: z.number().int().positive().max(120).default(60),
       source: z.string().trim().min(1).max(120).optional(),
       topic: z.string().trim().min(1).max(120).optional(),
+      clientId: clientIdSchema.optional(),
     }),
     response: listResponse,
     async handler(ctx, args) {
       const db = ctx.db();
-      const bookmarkedIds = await bookmarkedIdSet(ctx);
+      const bookmarkedIds = await bookmarkedIdSet(ctx, args.clientId);
       const { hiddenIds, featuredIds } = await loadPublicOverrides(ctx);
       const conditions: SQL[] = [];
       if (args.section !== "front") {
@@ -3355,11 +3373,12 @@ export const Actions = {
       limit: z.number().int().positive().max(60).default(40),
       source: z.string().trim().min(1).max(120).optional(),
       topic: z.string().trim().min(1).max(120).optional(),
+      clientId: clientIdSchema.optional(),
     }),
     response: listResponse,
     async handler(ctx, args) {
       const db = ctx.db();
-      const bookmarkedIds = await bookmarkedIdSet(ctx);
+      const bookmarkedIds = await bookmarkedIdSet(ctx, args.clientId);
       const pattern = `%${args.query.replace(/[%_]/g, "")}%`;
       const textMatch = or(
         like(schema.articles.title, pattern),
@@ -3450,8 +3469,12 @@ export const Actions = {
   }),
 
   toggleBookmark: defineAction({
-    description: "Saves or unsaves one article in the reader's saved list.",
-    request: z.object({ articleId: z.number().int().positive() }),
+    description:
+      "Saves or unsaves one article in the reader's saved list. C4 (Batch C): saves are per-reader — the caller's clientId scopes the save, so one reader's bookmark never appears in another reader's list.",
+    request: z.object({
+      articleId: z.number().int().positive(),
+      clientId: clientIdSchema,
+    }),
     response: z.object({ bookmarked: z.boolean() }),
     async handler(ctx, args) {
       // Freeze/Maintenance stop writes even by direct API call —
@@ -3471,12 +3494,22 @@ export const Actions = {
       const existing = await db
         .select({ id: schema.bookmarks.id })
         .from(schema.bookmarks)
-        .where(eq(schema.bookmarks.articleId, args.articleId))
+        .where(
+          and(
+            eq(schema.bookmarks.articleId, args.articleId),
+            eq(schema.bookmarks.clientId, args.clientId),
+          ),
+        )
         .limit(1);
       if (existing[0]) {
         await db
           .delete(schema.bookmarks)
-          .where(eq(schema.bookmarks.articleId, args.articleId));
+          .where(
+            and(
+              eq(schema.bookmarks.articleId, args.articleId),
+              eq(schema.bookmarks.clientId, args.clientId),
+            ),
+          );
         ctx.invalidateQueries();
         return { bookmarked: false };
       }
@@ -3488,7 +3521,7 @@ export const Actions = {
       if (!article[0]) throw new Error("That story is no longer available.");
       await db
         .insert(schema.bookmarks)
-        .values({ articleId: args.articleId })
+        .values({ articleId: args.articleId, clientId: args.clientId })
         .onConflictDoNothing();
       ctx.invalidateQueries();
       return { bookmarked: true };
@@ -3497,8 +3530,11 @@ export const Actions = {
 
   recordView: defineAction({
     description:
-      "Counts one reader opening a story (feeding the Most Read ranking) and records it in the Recently Read history.",
-    request: z.object({ articleId: z.number().int().positive() }),
+      "Counts one reader opening a story (feeding the Most Read ranking) and records it in the Recently Read history. C4 (Batch C): history is per-reader — the caller's clientId scopes the row.",
+    request: z.object({
+      articleId: z.number().int().positive(),
+      clientId: clientIdSchema,
+    }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
       // A view is a write (read_history + view count): frozen and
@@ -3539,9 +3575,20 @@ export const Actions = {
           .where(eq(schema.articles.id, args.articleId)),
         db
           .insert(schema.readHistory)
-          .values({ articleId: args.articleId, readAt: now })
+          .values({
+            articleId: args.articleId,
+            clientId: args.clientId,
+            readAt: now,
+          })
           .onConflictDoUpdate({
-            target: schema.readHistory.articleId,
+            // C4 (Batch C): the conflict target is (client_id,
+            // article_id) — the same story can now sit in many
+            // readers' histories, and re-reading bumps only the
+            // caller's row.
+            target: [
+              schema.readHistory.clientId,
+              schema.readHistory.articleId,
+            ],
             set: { readAt: now },
           }),
       ];
@@ -3553,14 +3600,15 @@ export const Actions = {
 
   listRecentlyRead: defineAction({
     description:
-      "Lists the stories the reader has opened, most recently read first (the Recently Read history).",
+      "Lists the stories the reader has opened, most recently read first (the Recently Read history). C4 (Batch C): per-reader — only the caller's own history is returned.",
     request: z.object({
       limit: z.number().int().positive().max(60).default(30),
+      clientId: clientIdSchema,
     }),
     response: listResponse,
     async handler(ctx, args) {
       const db = ctx.db();
-      const bookmarkedIds = await bookmarkedIdSet(ctx);
+      const bookmarkedIds = await bookmarkedIdSet(ctx, args.clientId);
       const { hiddenIds } = await loadPublicOverrides(ctx);
       const rows = await db
         .select({ article: schema.articles })
@@ -3569,6 +3617,7 @@ export const Actions = {
           schema.articles,
           eq(schema.readHistory.articleId, schema.articles.id),
         )
+        .where(eq(schema.readHistory.clientId, args.clientId))
         .orderBy(desc(schema.readHistory.readAt))
         .limit(args.limit);
       const visible = rows.filter((r) => !hiddenIds.has(r.article.id));
@@ -3581,13 +3630,16 @@ export const Actions = {
   }),
 
   clearReadHistory: defineAction({
-    description: "Clears the reader's Recently Read history.",
-    request: z.object({}),
+    description:
+      "Clears the reader's Recently Read history. C4 (Batch C): only the caller's own rows are deleted — before this, one reader's clear wiped every reader's history.",
+    request: z.object({ clientId: clientIdSchema }),
     response: z.object({ ok: z.literal(true) }),
-    async handler(ctx): Promise<{ ok: true }> {
+    async handler(ctx, args): Promise<{ ok: true }> {
       await requireWritableSite(ctx);
       const db = ctx.db();
-      await db.delete(schema.readHistory);
+      await db
+        .delete(schema.readHistory)
+        .where(eq(schema.readHistory.clientId, args.clientId));
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -3598,11 +3650,12 @@ export const Actions = {
       "Lists the day's Top 5 digest: the most-read stories published in the last 24 hours, ranked by reads then recency.",
     request: z.object({
       limit: z.number().int().positive().max(10).default(5),
+      clientId: clientIdSchema.optional(),
     }),
     response: listResponse,
     async handler(ctx, args) {
       const db = ctx.db();
-      const bookmarkedIds = await bookmarkedIdSet(ctx);
+      const bookmarkedIds = await bookmarkedIdSet(ctx, args.clientId);
       const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
       const { hiddenIds } = await loadPublicOverrides(ctx);
       const hidden = hiddenExclusion(hiddenIds);
@@ -3644,11 +3697,12 @@ export const Actions = {
       "Lists the most-read stories of the last 48 hours, ranked by how many times readers opened them (ties broken by recency).",
     request: z.object({
       limit: z.number().int().positive().max(20).default(10),
+      clientId: clientIdSchema.optional(),
     }),
     response: listResponse,
     async handler(ctx, args) {
       const db = ctx.db();
-      const bookmarkedIds = await bookmarkedIdSet(ctx);
+      const bookmarkedIds = await bookmarkedIdSet(ctx, args.clientId);
       const since = new Date(Date.now() - 48 * 60 * 60 * 1000);
       const { hiddenIds } = await loadPublicOverrides(ctx);
       const hidden = hiddenExclusion(hiddenIds);
@@ -3753,11 +3807,12 @@ export const Actions = {
       "Lists the Photo of the Day gallery: the most-read photo stories of the last 48 hours that carry a picture, ranked by reads then recency.",
     request: z.object({
       limit: z.number().int().positive().max(30).default(18),
+      clientId: clientIdSchema.optional(),
     }),
     response: listResponse,
     async handler(ctx, args) {
       const db = ctx.db();
-      const bookmarkedIds = await bookmarkedIdSet(ctx);
+      const bookmarkedIds = await bookmarkedIdSet(ctx, args.clientId);
       const since = new Date(Date.now() - 48 * 60 * 60 * 1000);
       const { hiddenIds } = await loadPublicOverrides(ctx);
       const hidden = hiddenExclusion(hiddenIds);
@@ -3802,11 +3857,12 @@ export const Actions = {
         .string()
         .regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be YYYY-MM-DD"),
       limit: z.number().int().positive().max(120).default(80),
+      clientId: clientIdSchema.optional(),
     }),
     response: listResponse,
     async handler(ctx, args) {
       const db = ctx.db();
-      const bookmarkedIds = await bookmarkedIdSet(ctx);
+      const bookmarkedIds = await bookmarkedIdSet(ctx, args.clientId);
       // Dhaka is UTC+6 year-round (no daylight saving).
       const start = new Date(`${args.date}T00:00:00+06:00`);
       if (Number.isNaN(start.getTime())) {
@@ -3870,11 +3926,12 @@ export const Actions = {
       "Lists the live blog stream: every story published in the last 12 hours across all wires, newest first, so the page reads as one rolling timeline of updates. The total is the true count of stories inside the 12-hour window, so the client can page ('show older updates') until nothing in the window is hidden.",
     request: z.object({
       limit: z.number().int().positive().max(240).default(60),
+      clientId: clientIdSchema.optional(),
     }),
     response: listResponse,
     async handler(ctx, args) {
       const db = ctx.db();
-      const bookmarkedIds = await bookmarkedIdSet(ctx);
+      const bookmarkedIds = await bookmarkedIdSet(ctx, args.clientId);
       const since = new Date(Date.now() - 12 * 60 * 60 * 1000);
       const { hiddenIds } = await loadPublicOverrides(ctx);
       const hidden = hiddenExclusion(hiddenIds);
@@ -4726,11 +4783,12 @@ export const Actions = {
       "Lists the stories the admin marked as breaking (article_overrides breaking flag for wire stories, the breaking flag on published originals), newest first, plus the homepage's chosen breaking story first when one is set (homepage.breaking_article_id — a wire story id or an original's real id). The breaking banner reads this first and falls back to the freshest wires when nothing is flagged — so a breaking flag set in the panel actually leads the banner.",
     request: z.object({
       limit: z.number().int().positive().max(10).default(10),
+      clientId: clientIdSchema.optional(),
     }),
     response: listResponse,
     async handler(ctx, args) {
       const db = ctx.db();
-      const bookmarkedIds = await bookmarkedIdSet(ctx);
+      const bookmarkedIds = await bookmarkedIdSet(ctx, args.clientId);
       const { hiddenIds, breakingIds } = await loadPublicOverrides(ctx);
       // The homepage's chosen breaking story, if one is set. The id
       // is a real id: a wire story's id, or an original's real id.
@@ -4883,6 +4941,7 @@ export const Actions = {
     request: z.object({
       articleId: z.number().int().positive(),
       lang: z.enum(["en", "bn", "hi", "ur", "ar", "es", "fr", "de", "ru", "zh"]),
+      clientId: clientIdSchema.optional(),
     }),
     response: articleBodyResponse,
     async handler(
@@ -4913,7 +4972,7 @@ export const Actions = {
           .split(/\n\s*\n/)
           .map((p) => p.trim())
           .filter((p) => p.length > 0);
-        const bookmarkedIds = await bookmarkedIdSet(ctx);
+        const bookmarkedIds = await bookmarkedIdSet(ctx, args.clientId);
         const related: ArticleOut[] = [];
         for (const other of await publishedOriginals(ctx, orig.section)) {
           if (other.id === orig.id || related.length >= 4) continue;
@@ -4948,7 +5007,7 @@ export const Actions = {
       // Related coverage from the cache itself: the same publisher
       // first, then the same topic, then the same section — newest
       // first, never the story itself.
-      const bookmarkedIds = await bookmarkedIdSet(ctx);
+      const bookmarkedIds = await bookmarkedIdSet(ctx, args.clientId);
       const related: ArticleRow[] = [];
       const relatedSeen = new Set<number>([article.id]);
       const addRelated = (pool: ArticleRow[]) => {
@@ -5073,15 +5132,17 @@ export const Actions = {
   }),
 
   listBookmarks: defineAction({
-    description: "Lists the reader's saved articles, most recently saved first.",
-    request: z.object({}),
+    description:
+      "Lists the reader's saved articles, most recently saved first. C4 (Batch C): per-reader — only the caller's own saves are returned.",
+    request: z.object({ clientId: clientIdSchema }),
     response: listResponse,
-    async handler(ctx) {
+    async handler(ctx, args) {
       const db = ctx.db();
       const rows = await db
         .select({ article: schema.articles })
         .from(schema.bookmarks)
         .innerJoin(schema.articles, eq(schema.bookmarks.articleId, schema.articles.id))
+        .where(eq(schema.bookmarks.clientId, args.clientId))
         .orderBy(desc(schema.bookmarks.createdAt));
       const { hiddenIds } = await loadPublicOverrides(ctx);
       const visible = rows.filter((r) => !hiddenIds.has(r.article.id));

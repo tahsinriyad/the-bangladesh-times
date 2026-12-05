@@ -9,5 +9,6 @@ CREATE TABLE IF NOT EXISTS `push_deliveries` (
   `status` text NOT NULL,
   `attempted_at` integer NOT NULL
 );
+--> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS `push_deliveries_notification_subscription_unique`
   ON `push_deliveries` (`notification_id`, `subscription_id`);
