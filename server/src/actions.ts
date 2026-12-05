@@ -3135,6 +3135,39 @@ export const Actions = {
     },
   }),
 
+  listRecentSupporters: defineAction({
+    description:
+      "Returns the newest real supporters (SupportKori tips) for the small top-of-page toast — name and time only, never the amount, never the email. Only supporters from the last 7 days are returned, newest first; with no real supporters yet the list is empty and the toast stays hidden (no fake names are ever shown).",
+    request: z.object({}),
+    response: z.object({
+      supporters: z.array(
+        z.object({
+          name: z.string(),
+          supportedAt: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx) {
+      const db = ctx.db();
+      const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+      const rows = await db
+        .select({
+          name: schema.supporters.name,
+          createdAt: schema.supporters.createdAt,
+        })
+        .from(schema.supporters)
+        .where(gte(schema.supporters.createdAt, since))
+        .orderBy(desc(schema.supporters.createdAt))
+        .limit(10);
+      return {
+        supporters: rows.map((r) => ({
+          name: r.name,
+          supportedAt: r.createdAt.toISOString(),
+        })),
+      };
+    },
+  }),
+
   getArticleById: defineAction({
     description:
       "Returns one cached story by its id, or null when it has left the cache. Used to open a story from a shared or indexed link (the ?story= URL) when the story is not part of any list currently on the page.",

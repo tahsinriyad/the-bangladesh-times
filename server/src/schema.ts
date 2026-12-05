@@ -848,3 +848,27 @@ export const verifiedEmails = sqliteTable(
     uniqueIndex("verified_emails_email_unique").on(table.email),
   ],
 );
+
+// Supporters (SupportKori tips) — migration 0027. The webhook at
+// /api/webhooks/supportkori stores ONLY the supporter's name here
+// (never amount, never email) after verifying SupportKori's
+// HMAC-SHA256 signature; the public listRecentSupporters action
+// reads the newest rows for the top-of-page supporter toast.
+// deliveryId is SupportKori's unique delivery id — the unique index
+// means a retried delivery can never store the same supporter twice.
+export const supporters = sqliteTable(
+  "supporters",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    name: text("name").notNull(),
+    deliveryId: text("delivery_id").notNull(),
+    event: text("event").notNull().default("support.created"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("supporters_delivery_id_unique").on(table.deliveryId),
+    index("supporters_created_at_idx").on(table.createdAt),
+  ],
+);

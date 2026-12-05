@@ -1807,6 +1807,114 @@ function LanguageMenu({
   );
 }
 
+// Supporter toast (SupportKori): a small pill at the top of the page
+// that names the newest real supporter — "<name> just supported The
+// Bangladesh Times" — for a few seconds, then goes away on its own.
+// Name only: never the amount, never the email. The names come from
+// the public listRecentSupporters action, which reads the supporters
+// table that the verified SupportKori webhook fills; with no real
+// supporters yet the list is empty and nothing renders. One supporter
+// is shown per poll cycle (60s), newest unshown first, so several
+// recent supporters cycle quietly instead of stacking. The sentence
+// is intentionally plain English — the toast's content is the
+// supporter's own name, and adding an interface string would need
+// all ten languages. Fixed positioning, pointer events only on the
+// pill itself, so it never blocks reading or covers headlines.
+function SupporterToast() {
+  const [current, setCurrent] = useState<{
+    name: string;
+    supportedAt: string;
+  } | null>(null);
+  const shownKeys = useRef(new Set<string>());
+  const hideTimer = useRef<number | null>(null);
+
+  const recent = useQuery({
+    queryKey: ["recent-supporters"],
+    queryFn: () =>
+      (
+        api as unknown as {
+          listRecentSupporters: (args: Record<string, never>) => Promise<{
+            supporters: { name: string; supportedAt: string }[];
+          }>;
+        }
+      ).listRecentSupporters({}),
+    staleTime: 30 * 1000,
+    refetchInterval: 60 * 1000,
+    retry: false,
+  });
+
+  useEffect(() => {
+    const list = recent.data?.supporters ?? [];
+    if (list.length === 0 || current) return;
+    const cutoff = Date.now() - 48 * 60 * 60 * 1000;
+    const next = list.find((s) => {
+      const key = `${s.name}|${s.supportedAt}`;
+      return (
+        !shownKeys.current.has(key) &&
+        Date.parse(s.supportedAt) >= cutoff
+      );
+    });
+    if (!next) return;
+    shownKeys.current.add(`${next.name}|${next.supportedAt}`);
+    setCurrent(next);
+  }, [recent.data, current]);
+
+  useEffect(() => {
+    if (!current) return;
+    hideTimer.current = window.setTimeout(() => setCurrent(null), 8000);
+    return () => {
+      if (hideTimer.current !== null) {
+        window.clearTimeout(hideTimer.current);
+      }
+    };
+  }, [current]);
+
+  if (!current) return null;
+  return (
+    <div
+      className="pointer-events-none fixed inset-x-0 top-3 z-[70] flex justify-center px-4"
+      role="status"
+      aria-live="polite"
+    >
+      <div className="pointer-events-auto flex max-w-full items-center gap-2 rounded-full bg-[#095220] py-2 pl-3 pr-2 text-sm font-medium text-white shadow-[0_8px_24px_-8px_rgba(0,0,0,0.45)]">
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="currentColor"
+          aria-hidden="true"
+          className="shrink-0 text-[#ff5a5a]"
+        >
+          <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+        </svg>
+        <span className="min-w-0 truncate">
+          <span className="font-bold">{current.name}</span> just supported
+          The Bangladesh Times
+        </span>
+        <button
+          type="button"
+          onClick={() => setCurrent(null)}
+          aria-label="Dismiss"
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/15 hover:text-white"
+        >
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="3"
+            strokeLinecap="round"
+            aria-hidden="true"
+          >
+            <path d="M6 6l12 12M18 6L6 18" />
+          </svg>
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function BreakingBanner({
   items,
   onOpen,
@@ -5203,6 +5311,9 @@ export function App() {
       {/* Site-mode banner: red, names the active mode (Under Attack /
           Frozen). Maintenance never reaches here — see above. */}
       <SiteModeBanner mode={siteMode} lang={lang} />
+      {/* Supporter toast: names the newest real SupportKori supporter
+          for a few seconds, then dismisses itself. */}
+      <SupporterToast />
       {/* Breaking news banner */}
       {breakingItems.length > 0 ? (
         <BreakingBanner items={breakingItems} onOpen={openArticle} />

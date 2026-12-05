@@ -3,14 +3,6 @@
   <head>
     <!-- Google Tag Manager -->
     <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-K4LH4MZH"></script>
-    <!-- SupportKori donation widget (floating button, bottom-right, yellow). -->
-    <script
-      src="https://www.supportkori.com/widget.js"
-      data-id="thebangladeshtimes"
-      data-message="Support thebangladeshtimes"
-      data-color="#FFDD00"
-      data-position="right"
-    ></script>
     <script>
       window.dataLayer = window.dataLayer || [];
       function gtag(){dataLayer.push(arguments);}
@@ -210,7 +202,7 @@
       } catch (e) {}
     </script>
     
-  <link rel="stylesheet" crossorigin href="/assets/index-3969d819.css"><script type="module" crossorigin src="/assets/index-HK6W5JN7.js"></script></head>
+  <link rel="stylesheet" crossorigin href="/assets/index-634428cb.css"><script type="module" crossorigin src="/assets/index-ENXCCKBB.js"></script></head>
   <body>
     <div
       data-generated-space-root=""
@@ -259,5 +251,19 @@
       <h3>Can I save or share a story?</h3>
       <p>Yes. Every story can be saved to read later and shared from the reader, and you can comment on stories and react to them.</p>
     </noscript>
+    <!-- SupportKori donation widget (floating button, bottom-right, yellow).
+         Placed at the END of <body> on purpose: widget.js calls
+         document.body.appendChild(...) the moment it runs, and in <head>
+         document.body is still null, so the script threw and the button
+         never rendered (verified live 2026-12-05: script loaded HTTP 200,
+         no button on homepage or story page). The snippet itself is
+         unchanged — same src, data-id, message, colour and position. -->
+    <script
+      src="https://www.supportkori.com/widget.js"
+      data-id="thebangladeshtimes"
+      data-message="Support thebangladeshtimes"
+      data-color="#FFDD00"
+      data-position="right"
+    ></script>
   </body>
 </html>
