@@ -217,17 +217,17 @@ export const SEO_VIEWS: Record<string, SeoView> = {
   archive: {
     title: "News Archive — Past Editions by Date",
     description:
-      "Browse The Bangladesh Times archive by date: every story the portal has gathered, day by day, from more than fifty publishers.",
+      "Browse The Bangladesh Times archive by date: every story the portal has gathered, day by day, from 24 named publishers (50 configured feeds).",
   },
   search: {
     title: "Search the News",
     description:
-      "Search the headlines and summaries gathered by The Bangladesh Times from more than fifty publishers, in English and Bangla.",
+      "Search the headlines and summaries gathered by The Bangladesh Times from 24 named publishers (50 configured feeds), in English and Bangla.",
   },
   about: {
     title: "About The Bangladesh Times",
     description:
-      "What The Bangladesh Times is: an online news portal bringing the day's reporting from more than fifty publishers together in one calm, readable front page, in ten languages. Developed by Tahsinullah Riyad. News refreshed every 15 minutes.",
+      "What The Bangladesh Times is: an online news portal bringing the day's reporting from 24 named publishers (50 configured feeds) together in one calm, readable front page, in ten languages. Developed by Tahsinullah Riyad. News refreshed every 15 minutes.",
   },
   faq: {
     title: "FAQ — Frequently Asked Questions | The Bangladesh Times",
@@ -256,7 +256,7 @@ export const SEO_VIEWS: Record<string, SeoView> = {
   cookies: {
     title: "Cookie Policy",
     description:
-      "The Bangladesh Times cookie policy: the portal sets no advertising or tracking cookies; language and theme preferences stay in the reader's own browser.",
+      "The Bangladesh Times cookie policy: the portal itself sets no advertising or tracking cookies, but it loads Google Tag Manager (GTM-K4LH4MZH); language and theme preferences stay in the reader's own browser.",
   },
   sitemap: {
     title: "Sitemap — Every Page on The Bangladesh Times",

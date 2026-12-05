@@ -1,7 +1,7 @@
 # The Bangladesh Times
 
 > The Bangladesh Times is an online news portal that gathers the day's
-> reporting from more than fifty publishers on one front page, with full
+> reporting from 24 named publishers (50 configured feeds) on one front page, with full
 > attribution and a link to the full report at each publisher. News is
 > refreshed every 15 minutes and the live blog updates every minute.
 
@@ -22,8 +22,8 @@
 ## What this site is
 
 The Bangladesh Times is an online news portal bringing the day's
-reporting together in one calm, readable front page. It follows more
-than fifty news wires and publisher feeds — among them the BBC,
+reporting together in one calm, readable front page. It follows 50
+configured feeds from 24 named publishers — among them the BBC,
 Al Jazeera, The New York Times, The Guardian, Prothom Alo, the Dhaka
 Tribune, The Daily Star, BBC Bangla and Reuters — and refreshes them
 every 15 minutes. Every headline and summary belongs to the publisher
@@ -67,16 +67,17 @@ unsubscribe from the same box at any time.
 
 ## Who made this site
 
-The Bangladesh Times was developed by Tahsinullah Riyad, a full-stack
-developer (MERN — MongoDB, Express, React, Node.js). Contact the
-portal at info@thebangladeshtimes.asf.run, or the developer at
+The Bangladesh Times was founded and is run by Tahsinullah Riyad,
+Founder & Editor, a full-stack developer (MERN — MongoDB, Express,
+React, Node.js). Contact the portal at
+info@thebangladeshtimes.asf.run, or the founder at
 tahsinullahriyad@gmail.com.
 
 ## Frequently asked questions
 
 - What is The Bangladesh Times? An online news portal gathering
-  reporting from more than fifty publishers on one front page.
-- Who developed it? Tahsinullah Riyad, full-stack developer (MERN).
+  reporting from 24 named publishers (50 configured feeds) on one front page.
+- Who runs it? Tahsinullah Riyad, Founder & Editor and full-stack developer (MERN).
 - How often is news updated? Every 15 minutes; the live blog every
   minute; the briefing daily at 07:00 Dhaka time.
 - Which languages? English, Bangla, Hindi, Urdu, Arabic, Spanish,
@@ -105,5 +106,9 @@ tahsinullahriyad@gmail.com.
   or your browser's site settings at any time.
 - What data does the portal keep about me? See the Privacy Policy:
   newsletter email, comment name and email, saved stories, reading
-  history and push subscriptions; no advertising or tracking
-  cookies, no reader accounts, no data sold to anyone.
+  history and push subscriptions. The portal itself sets no
+  advertising or tracking cookies; Google Tag Manager (GTM-K4LH4MZH)
+  is loaded from Google's servers — it sends page-view data to
+  Google, no Google Analytics or advertising tag is configured, and
+  readers can block it (see the Privacy Policy). No reader accounts,
+  no data sold to anyone.

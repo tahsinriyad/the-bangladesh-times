@@ -33,7 +33,7 @@ const en: Record<PageKey, PageDoc> = {
       {
         heading: "What The Bangladesh Times is",
         paragraphs: [
-          "The Bangladesh Times is an independent online news portal that brings the day's reporting together in one calm, readable front page. It follows more than fifty news wires and publisher feeds — among them the BBC, Al Jazeera, The New York Times, The Guardian, Prothom Alo, the Dhaka Tribune, The Daily Star, BBC Bangla and Reuters — and refreshes them every 15 minutes, while the live blog updates every minute, so the edition you open is always the latest news.",
+          "The Bangladesh Times is an independent online news portal that brings the day's reporting together in one calm, readable front page. It follows 50 configured feeds from 24 named publishers — among them the BBC, Al Jazeera, The New York Times, The Guardian, Prothom Alo, the Dhaka Tribune, The Daily Star, BBC Bangla and Reuters — and refreshes them every 15 minutes, while the live blog updates every minute, so the edition you open is always the latest news.",
           "The portal is a news aggregator and a reader. Most of what you see here is headlines and summaries produced by independent publishers and news agencies, shown with the publisher's name and a link to the full report on the publisher's own website. The portal also publishes its own original articles, written by its own newsroom; those are labelled as original articles, so you can always tell the two apart.",
           "The Bangladesh Times is not a print newspaper, and it is not affiliated with any other organisation that uses a similar name. It is an online-only portal, run by one person, and it is free to read.",
         ],
@@ -55,7 +55,7 @@ const en: Record<PageKey, PageDoc> = {
       {
         heading: "How stories are gathered",
         paragraphs: [
-          "The portal reads the public news feeds (RSS) of more than fifty publishers, every 15 minutes, automatically. When a publisher posts a story, its headline, summary, photograph and publication time arrive in the portal's cache, and the story appears on the front page, in the live blog, in its section and in search. Nothing is added by hand to make a story look more important than the publisher made it, and nothing is removed from a story's summary to change its meaning.",
+          "The portal reads the public news feeds (RSS) of 24 named publishers (50 configured feeds), every 15 minutes, automatically. When a publisher posts a story, its headline, summary, photograph and publication time arrive in the portal's cache, and the story appears on the front page, in the live blog, in its section and in search. Nothing is added by hand to make a story look more important than the publisher made it, and nothing is removed from a story's summary to change its meaning.",
           "Every aggregated story carries the name of the publisher that produced it, and every aggregated story links onward to the full report on the publisher's own website. The Bangladesh Times does not rewrite wire copy and does not present other newsrooms' reporting as its own. Photographs belong to the publishers that supplied them, and each photograph is credited to its publisher.",
           "The portal's own original articles are different: they are written and published by The Bangladesh Times newsroom itself, they are bylined to the newsroom and to the founder and editor, Tahsinullah Riyad, and they carry no other publisher's name anywhere on them. If a story on this portal has no publisher named on it, it is one of ours.",
         ],
@@ -104,7 +104,7 @@ const en: Record<PageKey, PageDoc> = {
       {
         heading: "What is The Bangladesh Times?",
         paragraphs: [
-          "The Bangladesh Times is an independent online news portal that gathers the day's reporting from more than fifty publishers — including the BBC, Al Jazeera, The New York Times, The Guardian, Prothom Alo, the Dhaka Tribune, The Daily Star, BBC Bangla and Reuters — on one front page, in ten languages, refreshed every 15 minutes. Every headline and summary belongs to the publisher that produced it, and every story links to the full report on the publisher's own website. The portal also publishes its own original articles, labelled as its own.",
+          "The Bangladesh Times is an independent online news portal that gathers the day's reporting from 24 named publishers (50 configured feeds) — including the BBC, Al Jazeera, The New York Times, The Guardian, Prothom Alo, the Dhaka Tribune, The Daily Star, BBC Bangla and Reuters — on one front page, in ten languages, refreshed every 15 minutes. Every headline and summary belongs to the publisher that produced it, and every story links to the full report on the publisher's own website. The portal also publishes its own original articles, labelled as its own.",
         ],
       },
       {
@@ -146,7 +146,7 @@ const en: Record<PageKey, PageDoc> = {
       {
         heading: "Where do the stories come from?",
         paragraphs: [
-          "From the public news feeds (RSS) of more than fifty publishers, among them the BBC, Al Jazeera, The New York Times, The Guardian, Prothom Alo, the Dhaka Tribune, The Daily Star, BBC Bangla and Reuters. Each story shows the name of the publisher that produced it, and links to the full report on that publisher's own website.",
+          "From the public news feeds (RSS) of 24 named publishers (50 configured feeds), among them the BBC, Al Jazeera, The New York Times, The Guardian, Prothom Alo, the Dhaka Tribune, The Daily Star, BBC Bangla and Reuters. Each story shows the name of the publisher that produced it, and links to the full report on that publisher's own website.",
         ],
       },
       {
@@ -251,7 +251,7 @@ const en: Record<PageKey, PageDoc> = {
       {
         heading: "Comments and reactions",
         paragraphs: [
-          "When you comment on a story, we store the name you give and the words of your comment, so that the comment can be shown under the story. Your email address is optional; if you give it, it is stored with the comment so we can identify your own comments and contact you if needed, but it is never shown to other readers. A comment posted with the portal's own contact address is shown with a verification mark, because it was posted by the portal itself.",
+          "When you comment on a story, we store the name you give and the words of your comment, so that the comment can be shown under the story. Your email address is optional; if you give it, it is stored with the comment so we can identify your own comments and contact you if needed, but it is never shown to other readers. A comment posted with an email address approved by the portal's administrators is shown with a verification mark and the owner's profile photo. Only approved addresses — the founder's, for example — ever show the mark; any other email shows no mark and no profile photo.",
           "Your name and comment are public: anyone who opens that story can read them. Do not put an address, phone number, password or anything else you would not want the public to see in a comment. A comment that breaks the comment rules can be hidden or removed by a moderator. You can ask for your own comment to be removed by writing to info@thebangladeshtimes.asf.run and identifying the story and the name you used.",
           "Reactions — Like, Love, Care and Angry — are counted only. No list of who reacted is kept for display, and no reaction is linked to your name anywhere on the site.",
         ],
@@ -280,13 +280,13 @@ const en: Record<PageKey, PageDoc> = {
         heading: "Cookies and similar technology",
         paragraphs: [
           "The portal sets no advertising cookies and no third-party tracking cookies. The choices you make on the site — your language and your theme — are remembered in your own browser's local storage, not in a cookie, and they never leave your device.",
-          "The portal does load Google Tag Manager (container GTM-K4LH4MZH), which is the tag manager the site uses. Google Tag Manager itself does not set advertising cookies, and no Google Analytics property is connected to the portal. If a tag is added through Tag Manager in future, this policy will be updated before it is relied on. Photographs and other content loaded from publishers' own servers follow those publishers' own cookie rules. See the Cookie Policy page for the full list.",
+          "The portal does load Google Tag Manager (container GTM-K4LH4MZH) from Google's servers on every page. When your browser loads it, Google receives the same technical information any web server receives for that request: your IP address, browser and device details, the page you opened and the time — Google's own privacy policy governs what Google does with it. Tag Manager itself sets no advertising cookies and collects no name or email address from you, and no Google Analytics property and no advertising tag is configured in the container: the portal's own settings hold no Google Analytics measurement ID. If a tag is ever added through Tag Manager, this policy will be updated before it is relied on. You can stop Tag Manager entirely by blocking googletagmanager.com in your browser or with a content blocker; the news still loads without it. Photographs and other content loaded from publishers' own servers follow those publishers' own cookie rules. See the Cookie Policy page for the full list.",
         ],
       },
       {
         heading: "Who else sees your information",
         paragraphs: [
-          "No one outside the portal sees your information, except for the service providers the portal needs in order to run: the host that serves the website (Vercel), the database that stores the stories, subscriptions and comments (Turso), and the email service that delivers The Morning Briefing (Resend). Each of those receives only the data it needs for its own job — the host sees the technical request, the database holds the portal's records, and the email service receives the address and the message to deliver.",
+          "No one outside the portal sees your information, except for the service providers the portal needs in order to run: the host that serves the website (Vercel), the database that stores the stories, subscriptions and comments (Turso), the email service that delivers The Morning Briefing (Resend), and Google Tag Manager (container GTM-K4LH4MZH), which your browser loads directly from Google's servers — Google receives your IP address, browser and device details, and the pages you open, as described in the Cookies section above. Each of those receives only the data it needs for its own job — the host sees the technical request, the database holds the portal's records, the email service receives the address and the message to deliver, and Google receives the page-load request for Tag Manager.",
           "Your information is never sold, never rented and never given to advertisers. It is not combined with data from any other service to build a profile of you. It is disclosed to anyone else only if the law requires it, or if that is necessary to protect the portal, its readers or the public from harm.",
         ],
       },
@@ -431,7 +431,7 @@ const en: Record<PageKey, PageDoc> = {
       {
         heading: "The short version",
         paragraphs: [
-          "The Bangladesh Times sets no advertising cookies and no third-party tracking cookies. The only choices the portal remembers about you — your language and your light or dark theme — are stored in your own browser and never leave your device. The portal does load Google Tag Manager, which is the site's tag manager; it does not itself set advertising cookies, and no Google Analytics property is connected to the portal.",
+          "The Bangladesh Times itself sets no advertising cookies and no third-party tracking cookies. The only choices the portal remembers about you — your language and your light or dark theme — are stored in your own browser and never leave your device. The portal does load Google Tag Manager (container GTM-K4LH4MZH) from Google's servers: Google receives your IP address, browser and device details and the pages you open, but Tag Manager itself sets no advertising cookies and no Google Analytics property is connected to the portal. You can block it — see the Google Tag Manager section below.",
         ],
       },
       {
@@ -450,13 +450,13 @@ const en: Record<PageKey, PageDoc> = {
       {
         heading: "What this portal does not use",
         paragraphs: [
-          "No advertising cookies. No third-party tracking cookies. No analytics cookies, because no analytics service is connected to the portal. No cookie that follows you across other websites. If any of this changes, this page will be updated before the change is relied on.",
+          "No advertising cookies set by the portal. No third-party tracking cookies set by the portal. No analytics cookies, because no analytics service is connected to the portal — no Google Analytics property, and the portal's own settings hold no GA4 measurement ID. No cookie that follows you across other websites. The one exception to 'nothing third-party loads' is Google Tag Manager, covered in its own section below: it is a script, not a cookie, and it sends page-load data to Google. If any of this changes, this page will be updated before the change is relied on.",
         ],
       },
       {
         heading: "Google Tag Manager",
         paragraphs: [
-          "The portal loads Google Tag Manager (container GTM-K4LH4MZH). Tag Manager is a tool that loads other small pieces of code — tags — that the site owner configures. Google Tag Manager itself does not set advertising cookies and does not collect your name or email address. The only tags configured in the portal's container are the ones needed to run the site; no advertising or analytics tag is configured. If a tag is ever added, this page and the Privacy Policy will be updated to say so.",
+          "The portal loads Google Tag Manager (container GTM-K4LH4MZH) from Google's servers on every page. Tag Manager is a tool that loads other small pieces of code — tags — that the site owner configures. Loading it sends Google your IP address, browser and device details, the page you opened and the time; Google's own privacy policy governs what Google does with that. Google Tag Manager itself does not set advertising cookies and does not collect your name or email address, and no advertising or analytics tag is configured in the portal's container. If a tag is ever added, this page and the Privacy Policy will be updated to say so. To stop Tag Manager: block googletagmanager.com in your browser settings or with a content blocker, or use your browser's tracking protection. The news still loads without it.",
         ],
       },
       {
@@ -537,7 +537,7 @@ const bn: Record<PageKey, PageDoc> = {
       {
         heading: "দ্য বাংলাদেশ টাইমস কী",
         paragraphs: [
-          "দ্য বাংলাদেশ টাইমস একটি স্বাধীন অনলাইন সংবাদ পোর্টাল, যেখানে দিনের সংবাদ এক শান্ত, সহজে পড়ার মতো প্রথম পাতায় একসাথে পাওয়া যায়। এটি পঞ্চাশটিরও বেশি সংবাদ সংস্থা ও প্রকাশকের ফিড অনুসরণ করে — যার মধ্যে আছে বিবিসি, আল জাজিরা, দ্য নিউ ইয়র্ক টাইমস, দ্য গার্ডিয়ান, প্রথম আলো, ঢাকা ট্রিবিউন, দ্য ডেইলি স্টার, বিবিসি বাংলা ও রয়টার্স — এবং প্রতি ১৫ মিনিটে সেগুলো হালনাগাদ করে, আর লাইভ ব্লগ প্রতি মিনিটে হালনাগাদ হয়, তাই আপনি যে সংস্করণটি খুলছেন সেটিই সর্বশেষ সংবাদ।",
+          "দ্য বাংলাদেশ টাইমস একটি স্বাধীন অনলাইন সংবাদ পোর্টাল, যেখানে দিনের সংবাদ এক শান্ত, সহজে পড়ার মতো প্রথম পাতায় একসাথে পাওয়া যায়। এটি ২৪টি প্রকাশকের ৫০টি ফিড অনুসরণ করে — যার মধ্যে আছে বিবিসি, আল জাজিরা, দ্য নিউ ইয়র্ক টাইমস, দ্য গার্ডিয়ান, প্রথম আলো, ঢাকা ট্রিবিউন, দ্য ডেইলি স্টার, বিবিসি বাংলা ও রয়টার্স — এবং প্রতি ১৫ মিনিটে সেগুলো হালনাগাদ করে, আর লাইভ ব্লগ প্রতি মিনিটে হালনাগাদ হয়, তাই আপনি যে সংস্করণটি খুলছেন সেটিই সর্বশেষ সংবাদ।",
           "এই পোর্টাল একটি সংবাদ সংগ্রাহক ও পাঠক। এখানে যা দেখছেন তার বেশিরভাগই স্বাধীন প্রকাশক ও সংবাদ সংস্থার তৈরি শিরোনাম ও সারাংশ, যা প্রকাশকের নামসহ দেখানো হয় এবং পূর্ণ প্রতিবেদন পড়ার জন্য প্রকাশকের নিজস্ব ওয়েবসাইটে একটি লিঙ্ক দেওয়া থাকে। পোর্টালটি নিজের সংবাদ কক্ষের লেখা নিজস্ব মৌলিক নিবন্ধও প্রকাশ করে; সেগুলোকে মৌলিক নিবন্ধ হিসেবে চিহ্নিত করা হয়, তাই দুটোর পার্থক্য আপনি সবসময় বুঝতে পারবেন।",
           "দ্য বাংলাদেশ টাইমস কোনো ছাপা সংবাদপত্র নয়, এবং একই ধরনের নাম ব্যবহার করে এমন কোনো সংস্থার সঙ্গে এর কোনো সম্পর্ক নেই। এটি একটি অনলাইন-মাত্র পোর্টাল, একজন মানুষের চালানো, এবং এটি পড়া সম্পূর্ণ বিনামূল্যে।",
         ],
@@ -559,7 +559,7 @@ const bn: Record<PageKey, PageDoc> = {
       {
         heading: "সংবাদ কীভাবে সংগ্রহ করা হয়",
         paragraphs: [
-          "পোর্টালটি প্রতি ১৫ মিনিটে, স্বয়ংক্রিয়ভাবে, পঞ্চাশটিরও বেশি প্রকাশকের প্রকাশ্য সংবাদ ফিড (আরএসএস) পড়ে। কোনো প্রকাশক কোনো সংবাদ পোস্ট করলেই তার শিরোনাম, সারাংশ, ছবি ও প্রকাশের সময় পোর্টালের ক্যাশে চলে আসে, এবং সংবাদটি প্রথম পাতায়, লাইভ ব্লগে, নিজের বিভাগে ও অনুসন্ধানে দেখা যায়। কোনো সংবাদকে প্রকাশক যা করেছে তার চেয়ে বেশি গুরুত্বপূর্ণ দেখাতে হাতে কিছু যোগ করা হয় না, আর অর্থ বদলে দিতে সংবাদের সারাংশ থেকে কিছু বাদ দেওয়া হয় না।",
+          "পোর্টালটি প্রতি ১৫ মিনিটে, স্বয়ংক্রিয়ভাবে, ২৪টি প্রকাশকের ৫০টি প্রকাশ্য সংবাদ ফিড (আরএসএস) পড়ে। কোনো প্রকাশক কোনো সংবাদ পোস্ট করলেই তার শিরোনাম, সারাংশ, ছবি ও প্রকাশের সময় পোর্টালের ক্যাশে চলে আসে, এবং সংবাদটি প্রথম পাতায়, লাইভ ব্লগে, নিজের বিভাগে ও অনুসন্ধানে দেখা যায়। কোনো সংবাদকে প্রকাশক যা করেছে তার চেয়ে বেশি গুরুত্বপূর্ণ দেখাতে হাতে কিছু যোগ করা হয় না, আর অর্থ বদলে দিতে সংবাদের সারাংশ থেকে কিছু বাদ দেওয়া হয় না।",
           "প্রতিটি সংগৃহীত সংবাদের সঙ্গে সেই প্রকাশকের নাম থাকে, যিনি এটি তৈরি করেছেন, এবং প্রতিটি সংগৃহীত সংবাদের সঙ্গে পূর্ণ প্রতিবেদন পড়ার জন্য প্রকাশকের নিজস্ব ওয়েবসাইটে একটি লিঙ্ক থাকে। দ্য বাংলাদেশ টাইমস সংস্থার লেখা হুবহু নকল করে নিজের বলে চালায় না। ছবি সেই প্রকাশকদের, যাঁরা সেগুলো দিয়েছেন, এবং প্রতিটি ছবির কৃতিত্ব তাঁদেরই দেওয়া হয়।",
           "পোর্টালের নিজস্ব মৌলিক নিবন্ধ আলাদা: সেগুলো দ্য বাংলাদেশ টাইমস সংবাদ কক্ষ নিজে লিখে ও প্রকাশ করে, সেগুলোতে সংবাদ কক্ষ ও প্রতিষ্ঠাতা ও সম্পাদক তাহসিনুল্লাহ রিয়াদের বাইলাইন থাকে, এবং সেগুলোতে অন্য কোনো প্রকাশকের নাম কোথাও থাকে না। এই পোর্টালে কোনো সংবাদের সঙ্গে কোনো প্রকাশকের নাম না থাকলে, সেটি আমাদের নিজের সংবাদ।",
         ],
@@ -608,7 +608,7 @@ const bn: Record<PageKey, PageDoc> = {
       {
         heading: "দ্য বাংলাদেশ টাইমস কী?",
         paragraphs: [
-          "দ্য বাংলাদেশ টাইমস একটি স্বাধীন অনলাইন সংবাদ পোর্টাল, যেখানে পঞ্চাশটিরও বেশি প্রকাশকের দিনের প্রতিবেদন — বিবিসি, আল জাজিরা, দ্য নিউ ইয়র্ক টাইমস, দ্য গার্ডিয়ান, প্রথম আলো, ঢাকা ট্রিবিউন, দ্য ডেইলি স্টার, বিবিসি বাংলা ও রয়টার্সসহ — একটি প্রথম পাতায়, দশটি ভাষায়, প্রতি ১৫ মিনিটে হালনাগাদ হয়ে দেখা যায়। প্রতিটি শিরোনাম ও সারাংশ সেই প্রকাশকের, যিনি এটি তৈরি করেছেন, এবং প্রতিটি সংবাদের সঙ্গে প্রকাশকের নিজস্ব ওয়েবসাইটে পূর্ণ প্রতিবেদনের লিঙ্ক থাকে। পোর্টালটি নিজের মৌলিক নিবন্ধও প্রকাশ করে, যা নিজের বলে চিহ্নিত থাকে।",
+          "দ্য বাংলাদেশ টাইমস একটি স্বাধীন অনলাইন সংবাদ পোর্টাল, যেখানে ২৪টি প্রকাশকের দিনের প্রতিবেদন — বিবিসি, আল জাজিরা, দ্য নিউ ইয়র্ক টাইমস, দ্য গার্ডিয়ান, প্রথম আলো, ঢাকা ট্রিবিউন, দ্য ডেইলি স্টার, বিবিসি বাংলা ও রয়টার্সসহ — একটি প্রথম পাতায়, দশটি ভাষায়, প্রতি ১৫ মিনিটে হালনাগাদ হয়ে দেখা যায়। প্রতিটি শিরোনাম ও সারাংশ সেই প্রকাশকের, যিনি এটি তৈরি করেছেন, এবং প্রতিটি সংবাদের সঙ্গে প্রকাশকের নিজস্ব ওয়েবসাইটে পূর্ণ প্রতিবেদনের লিঙ্ক থাকে। পোর্টালটি নিজের মৌলিক নিবন্ধও প্রকাশ করে, যা নিজের বলে চিহ্নিত থাকে।",
         ],
       },
       {
@@ -650,7 +650,7 @@ const bn: Record<PageKey, PageDoc> = {
       {
         heading: "সংবাদগুলো কোথা থেকে আসে?",
         paragraphs: [
-          "পঞ্চাশটিরও বেশি প্রকাশকের প্রকাশ্য সংবাদ ফিড (আরএসএস) থেকে, যার মধ্যে আছে বিবিসি, আল জাজিরা, দ্য নিউ ইয়র্ক টাইমস, দ্য গার্ডিয়ান, প্রথম আলো, ঢাকা ট্রিবিউন, দ্য ডেইলি স্টার, বিবিসি বাংলা ও রয়টার্স। প্রতিটি সংবাদের সঙ্গে সেই প্রকাশকের নাম থাকে, যিনি এটি তৈরি করেছেন, এবং প্রকাশকের নিজস্ব ওয়েবসাইটে পূর্ণ প্রতিবেদনের লিঙ্ক থাকে।",
+          "২৪টি প্রকাশকের ৫০টি প্রকাশ্য সংবাদ ফিড (আরএসএস) থেকে, যার মধ্যে আছে বিবিসি, আল জাজিরা, দ্য নিউ ইয়র্ক টাইমস, দ্য গার্ডিয়ান, প্রথম আলো, ঢাকা ট্রিবিউন, দ্য ডেইলি স্টার, বিবিসি বাংলা ও রয়টার্স। প্রতিটি সংবাদের সঙ্গে সেই প্রকাশকের নাম থাকে, যিনি এটি তৈরি করেছেন, এবং প্রকাশকের নিজস্ব ওয়েবসাইটে পূর্ণ প্রতিবেদনের লিঙ্ক থাকে।",
         ],
       },
       {
@@ -755,7 +755,7 @@ const bn: Record<PageKey, PageDoc> = {
       {
         heading: "মন্তব্য ও প্রতিক্রিয়া",
         paragraphs: [
-          "আপনি কোনো সংবাদে মন্তব্য করলে, আমরা আপনার দেওয়া নাম ও মন্তব্যের কথা সংরক্ষণ করি, যাতে মন্তব্যটি সংবাদের নিচে দেখানো যায়। আপনার ইমেইল ঠিকানা ঐচ্ছিক; দিলে সেটি মন্তব্যের সঙ্গে সংরক্ষণ করা হয়, যাতে আপনার নিজের মন্তব্য শনাক্ত করা যায় এবং প্রয়োজনে আপনার সঙ্গে যোগাযোগ করা যায়, কিন্তু সেটি অন্য পাঠকদের কাছে কখনো দেখানো হয় না। পোর্টালের নিজের যোগাযোগ ঠিকানা দিয়ে করা মন্তব্যে একটি যাচাই চিহ্ন দেখানো হয়, কারণ সেটি পোর্টাল নিজে পোস্ট করেছে।",
+          "আপনি কোনো সংবাদে মন্তব্য করলে, আমরা আপনার দেওয়া নাম ও মন্তব্যের কথা সংরক্ষণ করি, যাতে মন্তব্যটি সংবাদের নিচে দেখানো যায়। আপনার ইমেইল ঠিকানা ঐচ্ছিক; দিলে সেটি মন্তব্যের সঙ্গে সংরক্ষণ করা হয়, যাতে আপনার নিজের মন্তব্য শনাক্ত করা যায় এবং প্রয়োজনে আপনার সঙ্গে যোগাযোগ করা যায়, কিন্তু সেটি অন্য পাঠকদের কাছে কখনো দেখানো হয় না। পোর্টালের প্রশাসকদের অনুমোদিত ইমেইল ঠিকানা দিয়ে করা মন্তব্যে একটি যাচাই চিহ্ন ও মালিকের প্রোফাইল ছবি দেখানো হয়। শুধু অনুমোদিত ঠিকানাগুলোই — যেমন প্রতিষ্ঠাতার ঠিকানা — এই চিহ্ন পায়; অন্য কোনো ইমেইলে চিহ্ন বা প্রোফাইল ছবি দেখানো হয় না।",
           "আপনার নাম ও মন্তব্য প্রকাশ্য: সংবাদটি খুললে যে কেউ সেগুলো পড়তে পারে। মন্তব্যে ঠিকানা, ফোন নম্বর, পাসওয়ার্ড বা এমন কিছু লিখবেন না, যা আপনি জনসমক্ষে দেখাতে চান না। নিয়ম ভাঙা মন্তব্য মডারেটর লুকিয়ে রাখতে বা সরিয়ে দিতে পারেন। নিজের মন্তব্য সরাতে চাইলে, info@thebangladeshtimes.asf.run ঠিকানায় লিখুন এবং সংবাদটি ও আপনার ব্যবহৃত নামটি জানান।",
           "প্রতিক্রিয়া — লাইক, লাভ, কেয়ার ও অ্যাংরি — শুধু গণনা করা হয়। কে প্রতিক্রিয়া জানিয়েছে তার কোনো তালিকা দেখানোর জন্য রাখা হয় না, এবং কোনো প্রতিক্রিয়া সাইটের কোথাও আপনার নামের সঙ্গে যুক্ত করা হয় না।",
         ],
@@ -784,13 +784,13 @@ const bn: Record<PageKey, PageDoc> = {
         heading: "কুকি ও একই ধরনের প্রযুক্তি",
         paragraphs: [
           "পোর্টাল কোনো বিজ্ঞাপন কুকি ও কোনো বাইরের ট্র্যাকিং কুকি সেট করে না। সাইটে আপনার করা পছন্দগুলো — আপনার ভাষা ও থিম — আপনার নিজের ব্রাউজারের লোকাল স্টোরেজে মনে রাখা হয়, কুকিতে নয়, এবং সেগুলো কখনো আপনার ডিভাইস ছাড়ে না।",
-          "পোর্টাল গুগল ট্যাগ ম্যানেজার লোড করে (কনটেইনার GTM-K4LH4MZH), যা সাইটের ট্যাগ ম্যানেজার। গুগল ট্যাগ ম্যানেজার নিজে বিজ্ঞাপন কুকি সেট করে না, এবং পোর্টালের সঙ্গে কোনো গুগল অ্যানালিটিক্স প্রপার্টি যুক্ত নেই। ভবিষ্যতে ট্যাগ ম্যানেজারের ভেতরে কোনো ট্যাগ যোগ করা হলে, তা ব্যবহারের আগেই এই নীতি হালনাগাদ করা হবে। প্রকাশকদের নিজস্ব সার্ভার থেকে আসা ছবিগুলো সেই প্রকাশকদের নিজস্ব কুকি নিয়ম অনুসরণ করে। সম্পূর্ণ তালিকা কুকি নীতি পাতায় দেখুন।",
+          "পোর্টাল প্রতিটি পাতায় গুগলের সার্ভার থেকে গুগল ট্যাগ ম্যানেজার (কনটেইনার GTM-K4LH4MZH) লোড করে। এটি লোড হলে গুগল সেই অনুরোধের প্রযুক্তিগত তথ্য পায় — আপনার আইপি ঠিকানা, ব্রাউজার ও ডিভাইসের বিবরণ, আপনি যে পাতাটি খুলেছেন এবং সময় — এবং গুগল সেটি দিয়ে কী করে তা গুগলের নিজের গোপনীয়তা নীতি ঠিক করে। ট্যাগ ম্যানেজার নিজে কোনো বিজ্ঞাপন কুকি সেট করে না এবং আপনার নাম বা ইমেইল ঠিকানা সংগ্রহ করে না, এবং কনটেইনারে কোনো গুগল অ্যানালিটিক্স প্রপার্টি বা বিজ্ঞাপন ট্যাগ কনফিগার করা নেই: পোর্টালের নিজের সেটিংসে কোনো গুগল অ্যানালিটিক্স মেজারমেন্ট আইডি নেই। কখনো ট্যাগ ম্যানেজারে কোনো ট্যাগ যোগ করা হলে, তা ব্যবহারের আগেই এই নীতি হালনাগাদ করা হবে। আপনার ব্রাউজারে googletagmanager.com ব্লক করে বা কনটেন্ট ব্লকার দিয়ে ট্যাগ ম্যানেজার সম্পূর্ণ বন্ধ করা যায়; এটি বন্ধ থাকলেও সংবাদ পড়া যায়। প্রকাশকদের নিজস্ব সার্ভার থেকে আসা ছবিগুলো সেই প্রকাশকদের নিজস্ব কুকি নিয়ম অনুসরণ করে। সম্পূর্ণ তালিকা কুকি নীতি পাতায় দেখুন।",
         ],
       },
       {
         heading: "আপনার তথ্য আর কে দেখে",
         paragraphs: [
-          "পোর্টালের বাইরে কেউ আপনার তথ্য দেখে না, শুধু পোর্টাল চালাতে প্রয়োজনীয় সেবা সরবরাহকারীরা ছাড়া: ওয়েবসাইটটি পরিবেশনকারী হোস্ট (Vercel), সংবাদ, সাবস্ক্রিপশন ও মন্তব্য সংরক্ষণকারী ডেটাবেস (Turso), এবং দ্য মর্নিং ব্রিফিং পাঠানো ইমেইল সেবা (Resend)। এদের প্রত্যেককে শুধু তার নিজের কাজের জন্য প্রয়োজনীয় তথ্যটুকুই দেওয়া হয় — হোস্ট প্রযুক্তিগত অনুরোধটি দেখে, ডেটাবেস পোর্টালের রেকর্ডগুলো রাখে, এবং ইমেইল সেবা ঠিকানা ও পাঠানোর বার্তাটি পায়।",
+          "পোর্টালের বাইরে কেউ আপনার তথ্য দেখে না, শুধু পোর্টাল চালাতে প্রয়োজনীয় সেবা সরবরাহকারীরা ছাড়া: ওয়েবসাইটটি পরিবেশনকারী হোস্ট (Vercel), সংবাদ, সাবস্ক্রিপশন ও মন্তব্য সংরক্ষণকারী ডেটাবেস (Turso), দ্য মর্নিং ব্রিফিং পাঠানো ইমেইল সেবা (Resend), এবং গুগল ট্যাগ ম্যানেজার (কনটেইনার GTM-K4LH4MZH), যা আপনার ব্রাউজার গুগলের সার্ভার থেকে সরাসরি লোড করে — গুগল আপনার আইপি ঠিকানা, ব্রাউজার ও ডিভাইসের বিবরণ এবং আপনি যে পাতাগুলো খুলেছেন তা পায়, যেমনটা কুকি বিভাগে লেখা আছে। এদের প্রত্যেককে শুধু তার নিজের কাজের জন্য প্রয়োজনীয় তথ্যটুকুই দেওয়া হয় — হোস্ট প্রযুক্তিগত অনুরোধটি দেখে, ডেটাবেস পোর্টালের রেকর্ডগুলো রাখে, ইমেইল সেবা ঠিকানা ও পাঠানোর বার্তাটি পায়, এবং গুগল ট্যাগ ম্যানেজারের পাতা-লোডের অনুরোধটি পায়।",
           "আপনার তথ্য কখনো বিক্রি করা হয় না, ভাড়া দেওয়া হয় না এবং বিজ্ঞাপনদাতাদের দেওয়া হয় না। আপনার প্রোফাইল তৈরি করতে অন্য কোনো সেবার তথ্যের সঙ্গে এটি মেলানো হয় না। আইন চাইলে, অথবা পোর্টাল, এর পাঠক বা জনসাধারণকে ক্ষতি থেকে রক্ষা করতে প্রয়োজন হলে ছাড়া, অন্য কাউকে এটি দেওয়া হয় না।",
         ],
       },
@@ -935,7 +935,7 @@ const bn: Record<PageKey, PageDoc> = {
       {
         heading: "সংক্ষেপে",
         paragraphs: [
-          "দ্য বাংলাদেশ টাইমস কোনো বিজ্ঞাপন কুকি ও কোনো বাইরের ট্র্যাকিং কুকি সেট করে না। আপনার সম্পর্কে পোর্টাল যা মনে রাখে — আপনার ভাষা ও আপনার আলো বা অন্ধকার থিম — তা আপনার নিজের ব্রাউজারে সংরক্ষণ করা হয় এবং কখনো আপনার ডিভাইস ছাড়ে না। পোর্টাল গুগল ট্যাগ ম্যানেজার লোড করে, যা সাইটের ট্যাগ ম্যানেজার; এটি নিজে বিজ্ঞাপন কুকি সেট করে না, এবং পোর্টালের সঙ্গে কোনো গুগল অ্যানালিটিক্স প্রপার্টি যুক্ত নেই।",
+          "দ্য বাংলাদেশ টাইমস নিজে কোনো বিজ্ঞাপন কুকি ও কোনো বাইরের ট্র্যাকিং কুকি সেট করে না। আপনার সম্পর্কে পোর্টাল যা মনে রাখে — আপনার ভাষা ও আপনার আলো বা অন্ধকার থিম — তা আপনার নিজের ব্রাউজারে সংরক্ষণ করা হয় এবং কখনো আপনার ডিভাইস ছাড়ে না। পোর্টাল গুগলের সার্ভার থেকে গুগল ট্যাগ ম্যানেজার (কনটেইনার GTM-K4LH4MZH) লোড করে: গুগল আপনার আইপি ঠিকানা, ব্রাউজার ও ডিভাইসের বিবরণ এবং আপনি যে পাতাগুলো খুলেছেন তা পায়, তবে ট্যাগ ম্যানেজার নিজে কোনো বিজ্ঞাপন কুকি সেট করে না এবং পোর্টালের সঙ্গে কোনো গুগল অ্যানালিটিক্স প্রপার্টি যুক্ত নেই। আপনি চাইলে এটি ব্লক করতে পারেন — নিচে গুগল ট্যাগ ম্যানেজার বিভাগটি দেখুন।",
         ],
       },
       {
@@ -954,13 +954,13 @@ const bn: Record<PageKey, PageDoc> = {
       {
         heading: "এই পোর্টাল যা ব্যবহার করে না",
         paragraphs: [
-          "কোনো বিজ্ঞাপন কুকি নয়। কোনো বাইরের ট্র্যাকিং কুকি নয়। কোনো অ্যানালিটিক্স কুকি নয়, কারণ পোর্টালের সঙ্গে কোনো অ্যানালিটিক্স সেবা যুক্ত নেই। অন্য ওয়েবসাইটে আপনাকে অনুসরণ করে এমন কোনো কুকি নয়। এর কোনো কিছু বদলালে, এই পাতাটি সেই পরিবর্তন কার্যকর হওয়ার আগেই হালনাগাদ করা হবে।",
+          "পোর্টালের নিজের সেট করা কোনো বিজ্ঞাপন কুকি নয়। পোর্টালের নিজের সেট করা কোনো বাইরের ট্র্যাকিং কুকি নয়। কোনো অ্যানালিটিক্স কুকি নয়, কারণ পোর্টালের সঙ্গে কোনো অ্যানালিটিক্স সেবা যুক্ত নেই — কোনো গুগল অ্যানালিটিক্স প্রপার্টি নেই, এবং পোর্টালের নিজের সেটিংসে কোনো GA4 মেজারমেন্ট আইডি নেই। অন্য ওয়েবসাইটে আপনাকে অনুসরণ করে এমন কোনো কুকি নয়। 'বাইরের কিছুই লোড হয় না' — এই কথার একটিই ব্যতিক্রম, গুগল ট্যাগ ম্যানেজার, যা নিচে নিজের বিভাগে লেখা আছে: এটি কুকি নয়, একটি স্ক্রিপ্ট, এবং এটি গুগলকে পাতা-লোডের তথ্য পাঠায়। এর কোনো কিছু বদলালে, এই পাতাটি সেই পরিবর্তন কার্যকর হওয়ার আগেই হালনাগাদ করা হবে।",
         ],
       },
       {
         heading: "গুগল ট্যাগ ম্যানেজার",
         paragraphs: [
-          "পোর্টাল গুগল ট্যাগ ম্যানেজার লোড করে (কনটেইনার GTM-K4LH4MZH)। ট্যাগ ম্যানেজার এমন একটি টুল, যা অন্য ছোট ছোট কোড — ট্যাগ — লোড করে, যেগুলো সাইটের মালিক কনফিগার করেন। গুগল ট্যাগ ম্যানেজার নিজে বিজ্ঞাপন কুকি সেট করে না এবং আপনার নাম বা ইমেইল ঠিকানা সংগ্রহ করে না। পোর্টালের কনটেইনারে কনফিগার করা একমাত্র ট্যাগগুলো সাইট চালানোর জন্য প্রয়োজনীয়; কোনো বিজ্ঞাপন বা অ্যানালিটিক্স ট্যাগ কনফিগার করা নেই। কখনো ট্যাগ যোগ করা হলে, এই পাতা ও গোপনীয়তা নীতি হালনাগাদ করে তা জানানো হবে।",
+          "পোর্টাল প্রতিটি পাতায় গুগলের সার্ভার থেকে গুগল ট্যাগ ম্যানেজার (কনটেইনার GTM-K4LH4MZH) লোড করে। ট্যাগ ম্যানেজার এমন একটি টুল, যা অন্য ছোট ছোট কোড — ট্যাগ — লোড করে, যেগুলো সাইটের মালিক কনফিগার করেন। এটি লোড হলে গুগল আপনার আইপি ঠিকানা, ব্রাউজার ও ডিভাইসের বিবরণ, আপনি যে পাতাটি খুলেছেন এবং সময় পায়; গুগল সেটি দিয়ে কী করে তা গুগলের নিজের গোপনীয়তা নীতি ঠিক করে। গুগল ট্যাগ ম্যানেজার নিজে বিজ্ঞাপন কুকি সেট করে না এবং আপনার নাম বা ইমেইল ঠিকানা সংগ্রহ করে না, এবং পোর্টালের কনটেইনারে কোনো বিজ্ঞাপন বা অ্যানালিটিক্স ট্যাগ কনফিগার করা নেই। কখনো ট্যাগ যোগ করা হলে, এই পাতা ও গোপনীয়তা নীতি হালনাগাদ করে তা জানানো হবে। ট্যাগ ম্যানেজার বন্ধ করতে: আপনার ব্রাউজার সেটিংসে বা কনটেন্ট ব্লকার দিয়ে googletagmanager.com ব্লক করুন, অথবা আপনার ব্রাউজারের ট্র্যাকিং সুরক্ষা ব্যবহার করুন। এটি বন্ধ থাকলেও সংবাদ পড়া যায়।",
         ],
       },
       {
