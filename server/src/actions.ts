@@ -1540,10 +1540,11 @@ async function translateAndCache(
 //
 // C5 (Batch C): this used to be unbounded — up to 1,000 passes of 96
 // stories per direction per 15-minute refresh, in 4 parallel chunks,
-// with split-and-retry on failure. On Groq's free tier that stampeded
-// straight into HTTP 429, and every retry/split multiplied the calls
-// exactly when the provider was rate-limiting, so almost nothing got
-// translated (93/3,076 English cached) while the quota burned. Now:
+// with split-and-retry on failure. On the previous provider's free
+// tier that stampeded straight into HTTP 429, and every retry/split
+// multiplied the calls exactly when the provider was rate-limiting,
+// so almost nothing got translated (93/3,076 English cached) while
+// the quota burned. Now:
 // one bounded pass per direction per refresh (96 stories), chunks of
 // 12 sent sequentially with a pause between them, no split-or-retry
 // on a rate-limit — a 429 stops ALL translation work for this

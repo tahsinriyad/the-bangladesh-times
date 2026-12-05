@@ -205,21 +205,14 @@ serve in their original language — and the Vercel-side briefing
 needs `RESEND_API_KEY` before it can send; until then the Muse-side
 briefing keeps sending.)
 
-## 7a. Translation provider flip: Groq → OpenRouter (CODE-READY, not live)
+## 7a. Translation provider: OpenRouter (LIVE since 2026-12-05)
 
-The code switch is in place (`api/_ctx.ts`: `TRANSLATION_PROVIDER`).
-Groq stays the live provider until ALL of these are done in the
-Vercel project (Settings → Environment Variables, Production):
-
-1. Create the OpenRouter key (a separate browser task is doing this)
-   and confirm it is set in Vercel as the `OPENAI_API_KEY` value —
-   the env NAME does not change, only the value.
-2. Set `TRANSLATION_PROVIDER=openrouter` (Production).
-3. Set `OPENAI_BASE_URL=https://openrouter.ai/api/v1` (Production).
-4. Set `OPENAI_MODEL=nvidia/nemotron-3.5-super-vl:free` (Production).
-5. Redeploy, then verify: `getFeedStatus` shows
-   `translationConfigured: true` and `translatedEn` starts climbing
-   from its Groq-starved count; a translated story opens in Bangla.
+OpenRouter is the live translation provider. Vercel Production
+holds the OpenRouter key as `OPENAI_API_KEY` (the env NAME did not
+change) and `OPENAI_BASE_URL=https://openrouter.ai/api/v1`. The
+code default (`api/_ctx.ts`) is the same base URL with model
+`nvidia/nemotron-3.5-super-vl:free`; `OPENAI_MODEL` still overrides
+it, so the model stays env-configurable.
 
 The model was verified free on 2026-12-05 against OpenRouter's live
 `GET /api/v1/models`: prompt $0 + completion $0, supports
@@ -228,8 +221,16 @@ The model was verified free on 2026-12-05 against OpenRouter's live
 Free-tier limits apply (20 req/min, 50 req/day on a fresh key;
 1,000/day once $10 of credits is bought), so pre-translation will
 still throttle under the free tier; the 429 backoff already handles
-that. To flip back to Groq: delete `TRANSLATION_PROVIDER` (or set it
-to `groq`) and restore the Groq base URL, model and key in Vercel.
+that. Live verification after the flip: a real `translateArticles`
+EN→BN call returned Bangla (see the flip report); `getFeedStatus`
+`translatedEn`/`translatedBn` climb from the old starved counts
+(158/19) as refreshes run.
+
+Housekeeping: if Vercel still carries the pre-flip
+`OPENAI_MODEL=openai/gpt-oss-20b`, the code treats it as unset and
+uses the free model — set `OPENAI_MODEL` explicitly to
+`nvidia/nemotron-3.5-super-vl:free` in Vercel to make that guard
+dormant and the live model visible in the dashboard.
 
 ## 8. Deploy checklist
 

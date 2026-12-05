@@ -35,31 +35,37 @@ import {
 
 /* ------------------------------ translations ------------------------------ */
 
-// Translation provider switch (2026-12-05, CODE-READY — Groq stays
-// the live provider until the flip step in DEPLOY-VERCEL.md §7a is
-// done in Vercel; nothing below changes live behaviour while
-// TRANSLATION_PROVIDER is unset):
-//   TRANSLATION_PROVIDER=openrouter → base URL defaults to
-//     https://openrouter.ai/api/v1 and the model defaults to
-//     nvidia/nemotron-3.5-super-vl:free.
-//   anything else / unset → current behaviour (Groq, via the env
-//     vars below).
-// The OpenRouter model was verified 2026-12-05 against OpenRouter's
-// live GET /api/v1/models: prompt $0 + completion $0, supports
-// response_format and structured_outputs, 1,000,000-token context.
-// An independent Nov-2026 benchmark of the free models also found
-// it 20/20 answered with 7/7 JSON replies. (openai/gpt-oss-20b:free
-// was NOT in that live list, so it is not used here — free routes
-// come and go, re-check /api/v1/models before flipping.) OpenRouter
+// Translation provider: OpenRouter (LIVE since the 2026-12-05 flip;
+// the previous provider is removed — see DEPLOY-VERCEL.md §7a).
+// Base URL https://openrouter.ai/api/v1, model
+// nvidia/nemotron-3.5-super-vl:free. The model was verified
+// 2026-12-05 against OpenRouter's live GET /api/v1/models: prompt
+// $0 + completion $0, supports response_format and
+// structured_outputs, 1,000,000-token context. An independent
+// Nov-2026 benchmark of the free models also found it 20/20
+// answered with 7/7 JSON replies. (openai/gpt-oss-20b:free was NOT
+// in that live list, so it is not used here — free routes come and
+// go, re-check /api/v1/models when changing the model.) OpenRouter
 // free-tier limits apply (20 req/min, 50 req/day on a fresh key —
 // 1,000/day once $10 of credits is bought), so pre-translation will
 // still throttle under the free tier; the 429 backoff in
 // server/src/actions.ts already handles that. Explicit
-// OPENAI_BASE_URL / OPENAI_MODEL always win in either mode, and the
-// key keeps the OPENAI_API_KEY name in both modes (its value is the
-// provider's key). No key is ever hardcoded anywhere.
+// OPENAI_BASE_URL / OPENAI_MODEL env vars still override both
+// defaults (the model stays env-configurable), and the key keeps
+// the OPENAI_API_KEY name (its value is the OpenRouter key). No key
+// is ever hardcoded anywhere.
+//
+// Migration guard: the pre-flip deployment carried
+// OPENAI_MODEL=openai/gpt-oss-20b (the old provider's model id).
+// Left in place, that value would point OpenRouter at the PAID
+// gpt-oss-20b route instead of the free model above — so when the
+// base URL is OpenRouter and the model is that legacy id, it is
+// treated as unset and the free model is used. Set OPENAI_MODEL
+// explicitly to the free model id in Vercel to make this guard
+// dormant (and to make the live model visible in the dashboard).
 const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 const OPENROUTER_MODEL = "nvidia/nemotron-3.5-super-vl:free";
+const LEGACY_MODEL_ID = "openai/gpt-oss-20b";
 
 async function completeWithOpenAI<T>(
   prompt: string,
@@ -73,23 +79,19 @@ async function completeWithOpenAI<T>(
         "in their original language.",
     );
   }
-  const provider = (process.env.TRANSLATION_PROVIDER ?? "groq")
-    .trim()
-    .toLowerCase();
-  const isOpenRouter = provider === "openrouter";
   const baseUrl = (
-    process.env.OPENAI_BASE_URL ??
-    (isOpenRouter ? OPENROUTER_BASE_URL : "https://api.openai.com/v1")
+    process.env.OPENAI_BASE_URL ?? OPENROUTER_BASE_URL
   ).replace(/\/+$/, "");
-  const model =
-    process.env.OPENAI_MODEL ??
-    (isOpenRouter ? OPENROUTER_MODEL : "gpt-4o-mini");
+  let model = process.env.OPENAI_MODEL ?? OPENROUTER_MODEL;
+  if (baseUrl === OPENROUTER_BASE_URL && model === LEGACY_MODEL_ID) {
+    model = OPENROUTER_MODEL;
+  }
 
-  // Groq, OpenAI and OpenRouter all reject response_format
-  // json_object unless the prompt itself contains the word "json" —
-  // the zod schema, so the shape must be spelled out too, or it
-  // guesses a different top-level key / field names (it echoed the
-  // prompt's "headline"/"summary" labels and the parse failed).
+  // Providers reject response_format json_object unless the prompt
+  // itself contains the word "json" — and the model never sees the
+  // zod schema, so the shape must be spelled out too, or it guesses
+  // a different top-level key / field names (it echoed the prompt's
+  // "headline"/"summary" labels and the parse failed).
   // Both call sites expect { items: [...] }, so derive the exact
   // item keys from the schema and name them here.
   let itemKeys: string[] | null = null;
@@ -122,14 +124,9 @@ async function completeWithOpenAI<T>(
       headers: {
         "content-type": "application/json",
         authorization: `Bearer ${apiKey}`,
-        // OpenRouter asks callers to identify the app; Groq ignores
-        // these headers, so they are only sent in OpenRouter mode.
-        ...(isOpenRouter
-          ? {
-              "HTTP-Referer": "https://thebangladeshtimes.asf.run",
-              "X-Title": "The Bangladesh Times",
-            }
-          : {}),
+        // OpenRouter asks callers to identify the app.
+        "HTTP-Referer": "https://thebangladeshtimes.asf.run",
+        "X-Title": "The Bangladesh Times",
       },
       body: JSON.stringify({
         model,
@@ -156,8 +153,8 @@ async function completeWithOpenAI<T>(
   // C5 (Batch C): never retry a rate-limit (HTTP 429). Retrying a
   // 429 doubles the calls exactly when the provider is telling us
   // to stop, and preTranslateRecent's split-and-retry did the same —
-  // together they stampeded Groq's free tier until almost nothing
-  // got translated (93/3,076 English cached).
+  // together they stampeded the previous provider's free tier until
+  // almost nothing got translated (93/3,076 English cached).
   try {
     return await callOnce();
   } catch (err) {
