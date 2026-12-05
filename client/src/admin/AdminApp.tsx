@@ -83,6 +83,7 @@ import SessionsPage from "./pages/Sessions";
 import SettingsPage from "./pages/Settings";
 import SubscribersPage from "./pages/Subscribers";
 import UsersPage from "./pages/Users";
+import VerifiedEmailsPage from "./pages/VerifiedEmails";
 
 const THEME_KEY = "admin-theme";
 const INACTIVITY_MS = 60 * 60 * 1000; // 60 minutes
@@ -364,6 +365,8 @@ export default function AdminApp() {
         return <Traffic />;
       case "comments":
         return <CommentsPage token={tok} />;
+      case "verified-emails":
+        return <VerifiedEmailsPage token={tok} />;
       case "contacts":
         return <ContactsPage token={tok} />;
       case "contact-replies":

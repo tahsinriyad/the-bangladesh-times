@@ -42,6 +42,7 @@ export type AdminStringKey =
   | "analytics"
   | "readers"
   | "comments"
+  | "verifiedEmails"
   | "contacts"
   | "contactReplies"
   | "newsletter"
@@ -199,6 +200,7 @@ const BN: AdminStrings = {
   analytics: "অ্যানালিটিক্স",
   readers: "পাঠক",
   comments: "মন্তব্য",
+  verifiedEmails: "যাচাইকৃত ইমেইল",
   contacts: "যোগাযোগ",
   contactReplies: "যোগাযোগের উত্তর",
   newsletter: "নিউজলেটার",
@@ -363,6 +365,7 @@ const EN: AdminStrings = {
   analytics: "Analytics",
   readers: "Readers",
   comments: "Comments",
+  verifiedEmails: "Verified emails",
   contacts: "Contacts",
   contactReplies: "Contact Replies",
   newsletter: "Newsletter",

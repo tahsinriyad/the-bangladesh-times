@@ -2921,13 +2921,26 @@ async function pickBriefingStories(
 }
 
 
-// The site owner's email. A comment whose stored email matches it
-// (case-insensitive) is flagged verified server-side in
-// getStoryEngagement. Email-claim only — there is no login, so anyone
-// who types this address would get the badge too.
-const OWNER_EMAIL = "t.riyad.2k9@gmail.com";
-const isOwnerEmail = (email: string | null | undefined): boolean =>
-  typeof email === "string" && email.trim().toLowerCase() === OWNER_EMAIL;
+// Verified commenter emails live in the `verified_emails` table
+// (migration 0026, seeded with the founder's address), NOT in code:
+// getStoryEngagement loads the approved set and flags a comment
+// verified only when its stored email (case-insensitive) is on it.
+// Only a Super Admin can approve/remove an address, from the admin
+// panel's Verified emails page. Honest limit: guest comments have
+// no login, so the list controls WHICH emails can ever carry the
+// badge — it cannot prove the typist owns the address. Removing an
+// address revokes its badge (and the owner's photo) at once.
+async function loadVerifiedEmails(
+  ctx: Ctx,
+): Promise<Set<string>> {
+  const db = ctx.db();
+  const rows = await db
+    .select({ email: schema.verifiedEmails.email })
+    .from(schema.verifiedEmails);
+  return new Set(
+    rows.map((r) => r.email.trim().toLowerCase()).filter((e) => e),
+  );
+}
 
 // The feed refresh itself, shared by the public refreshFeed action
 // (cron, on-open staleness check, the reader's Refresh button) and
@@ -5331,12 +5344,14 @@ export const Actions = {
   // tapping another changes it. Counts come from the tables, never
   // invented.
   //
-  // Owner verification is email-claim only: a comment whose stored
-  // email matches the owner's address (case-insensitive) is flagged
+  // Owner verification is admin-approved-email only: a comment
+  // whose stored email is in the `verified_emails` table is flagged
   // verified server-side, so the client cannot fake it by editing
-  // local state — but anyone who types that email address would get
-  // the badge too, because there is no login. That is the limit of
-  // this design.
+  // local state — and any email NOT on the approved list gets no
+  // badge and no owner photo, even if it looks official. Limit:
+  // guest comments have no login, so the list cannot prove the
+  // typist owns the address; it only controls which addresses can
+  // ever carry the badge.
   getStoryEngagement: defineAction({
     description:
       "Returns one story's reactions and its guest comments: the four reaction counts (Like, Love, Care, Angry), the requesting browser's own reaction, and every comment with its author name, text, reply link, reaction counts, the browser's own comment reaction, and whether the comment is from the verified owner. Emails and client ids are never returned.",
@@ -5446,13 +5461,20 @@ export const Actions = {
               .where(inArray(schema.commentReactions.commentId, commentIds))
           : [];
       const byName = new Map(commentRows.map((c) => [c.id, c.authorName]));
+      // Admin-approved verified emails only (verified_emails table).
+      const verifiedEmails = await loadVerifiedEmails(ctx);
+      const isVerifiedEmail = (
+        email: string | null | undefined,
+      ): boolean =>
+        typeof email === "string" &&
+        verifiedEmails.has(email.trim().toLowerCase());
       const comments = commentRows.map((c) => {
         const mine = reactionRows.filter((r) => r.commentId === c.id);
         return {
           id: c.id,
           parentId: c.parentId,
           authorName: c.authorName,
-          isVerified: isOwnerEmail(c.authorEmail),
+          isVerified: isVerifiedEmail(c.authorEmail),
           replyToName: c.parentId ? (byName.get(c.parentId) ?? null) : null,
           body: c.body,
           createdAt: c.createdAt.toISOString(),

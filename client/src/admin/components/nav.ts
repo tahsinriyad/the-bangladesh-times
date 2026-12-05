@@ -23,6 +23,7 @@ export type AdminPageKey =
   | "seo"
   | "analytics"
   | "comments"
+  | "verified-emails"
   | "contacts"
   | "contact-replies"
   | "newsletter"
@@ -94,6 +95,7 @@ export const NAV_SECTIONS: NavSection[] = [
     titleKey: "readers",
     items: [
       { key: "comments", labelKey: "comments", owner: "D" },
+      { key: "verified-emails", labelKey: "verifiedEmails", owner: "D" },
       { key: "contacts", labelKey: "contacts", owner: "D" },
       { key: "contact-replies", labelKey: "contactReplies", owner: "D" },
       { key: "newsletter", labelKey: "newsletter", owner: "D" },

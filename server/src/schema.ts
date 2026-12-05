@@ -820,3 +820,31 @@ export const passwordResets = sqliteTable(
   },
   (table) => [index("password_resets_user_idx").on(table.userId)],
 );
+
+// Admin-approved verified commenter emails (Batch B2). A guest
+// comment whose stored email (case-insensitive) is on this list
+// renders with the verified badge + the owner's photo; any other
+// email renders with neither. Only a Super Admin can approve or
+// remove an address (see verifiedEmailAdminActions in
+// server/src/admin-actions-ops.ts). Seeded with the founder's email
+// by migration 0026. Emails are stored lowercased; the unique index
+// is on the stored form, so the approve action lowercases first.
+// Honest limit (same as the old hardcoded check): guest comments
+// have no login, so the list controls WHICH emails can ever carry
+// the badge — it cannot prove the typist owns the address. Removing
+// an address revokes its badge at once.
+export const verifiedEmails = sqliteTable(
+  "verified_emails",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    email: text("email").notNull(),
+    label: text("label").notNull().default(""),
+    approvedBy: integer("approved_by"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("verified_emails_email_unique").on(table.email),
+  ],
+);

@@ -37,6 +37,7 @@ import { z } from "zod";
 import { and, asc, desc, eq, gte, inArray, like, or, sql } from "drizzle-orm";
 import {
   definePortalAction,
+  type PortalActionDef,
   type PortalCtx,
 } from "./portal-context.js";
 import { auditLog, countActiveSuperAdmins, generateRecoveryCodes, generateTotpSecret, getAllSettings, getSiteMode, hashPassword, parseSiteMode, publicAdminUser, requireAdmin, requireNotFrozen, revokeAdminSessions, setSetting, setSiteMode, totpUri, type SiteMode } from "./admin-auth.js";
@@ -4976,3 +4977,134 @@ function dhakaToday(now: Date = new Date()): { key: string; label: string } {
   }).format(now);
   return { key, label };
 }
+
+/* --------------------------- verified emails ------------------------------ */
+
+// Admin-approved verified commenter emails (Batch B2). The public
+// comment list flags a comment verified only when its stored email
+// is in the `verified_emails` table (see loadVerifiedEmails in
+// server/src/actions.ts); approving an address here is what grants
+// the badge + owner photo, removing it revokes both at once. Super
+// Admin only — a moderator who could approve any address could hand
+// the founder's badge to anyone, so `comments.*` is deliberately
+// NOT enough here. Every mutation writes one audit row. Seeded with
+// the founder's address by migration 0026.
+function requireSuperAdminForVerified(
+  actor: { id: number; role: string },
+): void {
+  if (actor.role !== "super_admin") {
+    throw new Error("Only a Super Admin can approve verified emails.");
+  }
+}
+
+const verifiedEmailRow = z.object({
+  id: z.number(),
+  email: z.string(),
+  label: z.string(),
+  approvedBy: z.number().nullable(),
+  createdAt: z.string(),
+});
+
+export const verifiedEmailAdminActions: Record<string, PortalActionDef> = {
+  adminListVerifiedEmails: definePortalAction({
+    description:
+      "Lists every admin-approved verified commenter email: the address, its label (who it belongs to), who approved it and when. Super Admin only.",
+    request: z.object({ ...tokenField }),
+    response: z.object({ emails: z.array(verifiedEmailRow) }),
+    async handler(ctx, args) {
+      const { user: actor } = await requireAdmin(ctx, args.token);
+      requireSuperAdminForVerified(actor);
+      const db = ctx.db();
+      const rows = await db
+        .select()
+        .from(schema.verifiedEmails)
+        .orderBy(desc(schema.verifiedEmails.createdAt));
+      return {
+        emails: rows.map((r) => ({
+          id: r.id,
+          email: r.email,
+          label: r.label,
+          approvedBy: r.approvedBy,
+          createdAt: r.createdAt.toISOString(),
+        })),
+      };
+    },
+  }),
+
+  adminApproveVerifiedEmail: definePortalAction({
+    description:
+      "Approves one email address as verified: from then on, a guest comment posted with that address renders with the verified badge and the owner's photo. Any other email gets neither. Super Admin only; the address is stored lowercased so the check is case-insensitive.",
+    request: z.object({
+      ...tokenField,
+      email: z.string().trim().min(3).max(254).email("Enter a valid email address."),
+      label: z.string().trim().max(120).default(""),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      email: z.string(),
+      alreadyApproved: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      const { user: actor } = await requireAdmin(ctx, args.token);
+      requireSuperAdminForVerified(actor);
+      const db = ctx.db();
+      const email = args.email.trim().toLowerCase();
+      const existing = await db
+        .select()
+        .from(schema.verifiedEmails)
+        .where(eq(schema.verifiedEmails.email, email))
+        .limit(1);
+      if (existing[0]) {
+        if (args.label) {
+          await db
+            .update(schema.verifiedEmails)
+            .set({ label: args.label, approvedBy: actor.id })
+            .where(eq(schema.verifiedEmails.id, existing[0].id));
+        }
+        await writeAudit(ctx, actor.id, "admin_approve_verified_email", "verified_email", existing[0].id, {
+          email,
+          alreadyApproved: true,
+        });
+        return { ok: true, email, alreadyApproved: true };
+      }
+      const inserted = await db
+        .insert(schema.verifiedEmails)
+        .values({ email, label: args.label, approvedBy: actor.id })
+        .returning({ id: schema.verifiedEmails.id });
+      await writeAudit(ctx, actor.id, "admin_approve_verified_email", "verified_email", inserted[0]?.id ?? null, {
+        email,
+        alreadyApproved: false,
+      });
+      return { ok: true, email, alreadyApproved: false };
+    },
+  }),
+
+  adminRemoveVerifiedEmail: definePortalAction({
+    description:
+      "Removes one email address from the verified list: comments posted with it lose the verified badge and the owner's photo at once. Super Admin only.",
+    request: z.object({
+      ...tokenField,
+      email: z.string().trim().min(3).max(254).email("Enter a valid email address."),
+    }),
+    response: z.object({ ok: z.boolean(), removed: z.boolean() }),
+    async handler(ctx, args) {
+      const { user: actor } = await requireAdmin(ctx, args.token);
+      requireSuperAdminForVerified(actor);
+      const db = ctx.db();
+      const email = args.email.trim().toLowerCase();
+      const existing = await db
+        .select()
+        .from(schema.verifiedEmails)
+        .where(eq(schema.verifiedEmails.email, email))
+        .limit(1);
+      if (!existing[0]) return { ok: true, removed: false };
+      await db
+        .delete(schema.verifiedEmails)
+        .where(eq(schema.verifiedEmails.id, existing[0].id));
+      await writeAudit(ctx, actor.id, "admin_remove_verified_email", "verified_email", existing[0].id, {
+        email,
+      });
+      return { ok: true, removed: true };
+    },
+  }),
+};
