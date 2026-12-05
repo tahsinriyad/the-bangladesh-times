@@ -35,6 +35,32 @@ import {
 
 /* ------------------------------ translations ------------------------------ */
 
+// Translation provider switch (2026-12-05, CODE-READY — Groq stays
+// the live provider until the flip step in DEPLOY-VERCEL.md §7a is
+// done in Vercel; nothing below changes live behaviour while
+// TRANSLATION_PROVIDER is unset):
+//   TRANSLATION_PROVIDER=openrouter → base URL defaults to
+//     https://openrouter.ai/api/v1 and the model defaults to
+//     nvidia/nemotron-3.5-super-vl:free.
+//   anything else / unset → current behaviour (Groq, via the env
+//     vars below).
+// The OpenRouter model was verified 2026-12-05 against OpenRouter's
+// live GET /api/v1/models: prompt $0 + completion $0, supports
+// response_format and structured_outputs, 1,000,000-token context.
+// An independent Nov-2026 benchmark of the free models also found
+// it 20/20 answered with 7/7 JSON replies. (openai/gpt-oss-20b:free
+// was NOT in that live list, so it is not used here — free routes
+// come and go, re-check /api/v1/models before flipping.) OpenRouter
+// free-tier limits apply (20 req/min, 50 req/day on a fresh key —
+// 1,000/day once $10 of credits is bought), so pre-translation will
+// still throttle under the free tier; the 429 backoff in
+// server/src/actions.ts already handles that. Explicit
+// OPENAI_BASE_URL / OPENAI_MODEL always win in either mode, and the
+// key keeps the OPENAI_API_KEY name in both modes (its value is the
+// provider's key). No key is ever hardcoded anywhere.
+const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
+const OPENROUTER_MODEL = "nvidia/nemotron-3.5-super-vl:free";
+
 async function completeWithOpenAI<T>(
   prompt: string,
   schema: z.ZodType<T>,
@@ -47,14 +73,20 @@ async function completeWithOpenAI<T>(
         "in their original language.",
     );
   }
-  const baseUrl = (process.env.OPENAI_BASE_URL ?? "https://api.openai.com/v1").replace(
-    /\/+$/,
-    "",
-  );
-  const model = process.env.OPENAI_MODEL ?? "gpt-4o-mini";
+  const provider = (process.env.TRANSLATION_PROVIDER ?? "groq")
+    .trim()
+    .toLowerCase();
+  const isOpenRouter = provider === "openrouter";
+  const baseUrl = (
+    process.env.OPENAI_BASE_URL ??
+    (isOpenRouter ? OPENROUTER_BASE_URL : "https://api.openai.com/v1")
+  ).replace(/\/+$/, "");
+  const model =
+    process.env.OPENAI_MODEL ??
+    (isOpenRouter ? OPENROUTER_MODEL : "gpt-4o-mini");
 
-  // Groq (and OpenAI) reject response_format json_object unless the
-  // prompt itself contains the word "json" — and the model never sees
+  // Groq, OpenAI and OpenRouter all reject response_format
+  // json_object unless the prompt itself contains the word "json" —
   // the zod schema, so the shape must be spelled out too, or it
   // guesses a different top-level key / field names (it echoed the
   // prompt's "headline"/"summary" labels and the parse failed).
@@ -90,6 +122,14 @@ async function completeWithOpenAI<T>(
       headers: {
         "content-type": "application/json",
         authorization: `Bearer ${apiKey}`,
+        // OpenRouter asks callers to identify the app; Groq ignores
+        // these headers, so they are only sent in OpenRouter mode.
+        ...(isOpenRouter
+          ? {
+              "HTTP-Referer": "https://thebangladeshtimes.asf.run",
+              "X-Title": "The Bangladesh Times",
+            }
+          : {}),
       },
       body: JSON.stringify({
         model,

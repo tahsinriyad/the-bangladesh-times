@@ -205,6 +205,32 @@ serve in their original language — and the Vercel-side briefing
 needs `RESEND_API_KEY` before it can send; until then the Muse-side
 briefing keeps sending.)
 
+## 7a. Translation provider flip: Groq → OpenRouter (CODE-READY, not live)
+
+The code switch is in place (`api/_ctx.ts`: `TRANSLATION_PROVIDER`).
+Groq stays the live provider until ALL of these are done in the
+Vercel project (Settings → Environment Variables, Production):
+
+1. Create the OpenRouter key (a separate browser task is doing this)
+   and confirm it is set in Vercel as the `OPENAI_API_KEY` value —
+   the env NAME does not change, only the value.
+2. Set `TRANSLATION_PROVIDER=openrouter` (Production).
+3. Set `OPENAI_BASE_URL=https://openrouter.ai/api/v1` (Production).
+4. Set `OPENAI_MODEL=nvidia/nemotron-3.5-super-vl:free` (Production).
+5. Redeploy, then verify: `getFeedStatus` shows
+   `translationConfigured: true` and `translatedEn` starts climbing
+   from its Groq-starved count; a translated story opens in Bangla.
+
+The model was verified free on 2026-12-05 against OpenRouter's live
+`GET /api/v1/models`: prompt $0 + completion $0, supports
+`response_format` + `structured_outputs`, 1,000,000-token context.
+`openai/gpt-oss-20b:free` was NOT in that live list — do not use it.
+Free-tier limits apply (20 req/min, 50 req/day on a fresh key;
+1,000/day once $10 of credits is bought), so pre-translation will
+still throttle under the free tier; the 429 backoff already handles
+that. To flip back to Groq: delete `TRANSLATION_PROVIDER` (or set it
+to `groq`) and restore the Groq base URL, model and key in Vercel.
+
 ## 8. Deploy checklist
 
 1. ✅ Source published to GitHub (`tahsinriyad/the-bangladesh-times`).

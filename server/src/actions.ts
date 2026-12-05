@@ -147,7 +147,15 @@ const FEEDS: FeedDef[] = [
   { source: "DW", url: "https://rss.dw.com/rdf/rss-en-all", section: "world", language: "en" },
   { source: "The Hindu", url: "https://www.thehindu.com/news/international/feeder/default.rss", section: "world", language: "en" },
   { source: "Times of India", url: "https://timesofindia.indiatimes.com/rssfeedstopstories.cms", section: "top", language: "en" },
-  { source: "Dawn", url: "https://www.dawn.com/feeds/home", section: "world", language: "en" },
+  // Dawn: its own RSS 403s from Vercel (Vercel egress IPs are
+  // blocked by Dawn's CDN), so — like Reuters/Samakal/Jugantor —
+  // its stories come through a Google News site search. Headlines
+  // only, no full text: the reader fails fast to summary + source
+  // link like Reuters. Each item's own <source> is "Dawn", so
+  // attribution stays "Dawn". Do NOT point this back at
+  // dawn.com/feeds/home — it 403s from Vercel (last error
+  // "Dawn feed returned HTTP 403", 2026-12-05).
+  { source: "Dawn", url: "https://news.google.com/rss/search?q=site:dawn.com&hl=en&gl=US&ceid=US:en", section: "world", language: "en" },
   { source: "Sky News", url: "https://feeds.skynews.com/feeds/rss/home.xml", section: "top", language: "en" },
   { source: "Sky News", url: "https://feeds.skynews.com/feeds/rss/world.xml", section: "world", language: "en" },
   { source: "NBC News", url: "https://feeds.nbcnews.com/nbcnews/public/world", section: "world", language: "en" },
