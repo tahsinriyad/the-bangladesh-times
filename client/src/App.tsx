@@ -3974,6 +3974,31 @@ function PushSubscribeButton() {
 // footer at the bottom of its own scroll area instead, so every footer
 // link, the source logos and the developer credit are reachable from
 // inside a story too.
+// Official Facebook Page of The Bangladesh Times. The footer button
+// always links here unless the admin set a different Facebook URL in
+// Admin → Settings — that field is currently empty, so without this
+// fallback the button would never render at all.
+const FACEBOOK_PAGE_URL =
+  "https://www.facebook.com/TheBangladeshTimesOfficial";
+
+// The official Facebook "f" logo mark (Meta's f glyph, simple-icons
+// path), drawn white on Facebook blue inside the footer button.
+function FacebookLogo({ className }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path
+        fill="currentColor"
+        d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"
+      />
+    </svg>
+  );
+}
+
 function SiteFooter({
   onOpenPage,
   onOpenSeo,
@@ -4004,9 +4029,12 @@ function SiteFooter({
 }) {
   const { t, lang } = useUi();
   const extra = EXTRA_STRINGS[lang];
+  // Facebook always shows — the admin URL when set, the official Page
+  // URL as fallback. The other socials only render when the admin
+  // filled them in, as before.
+  const facebookUrl = socialLinks?.facebook || FACEBOOK_PAGE_URL;
   const socials = (
     [
-      ["Facebook", socialLinks?.facebook],
       ["X", socialLinks?.x],
       ["YouTube", socialLinks?.youtube],
       ["Instagram", socialLinks?.instagram],
@@ -4017,21 +4045,37 @@ function SiteFooter({
     <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
       {/* House ad: footer (above the footer, on every page) */}
       <HouseAd slots={["footer"]} />
-      {socials.length > 0 ? (
-        <div className="mb-4 flex flex-wrap items-center justify-center gap-2">
-          {socials.map(([label, href]) => (
-            <a
-              key={label}
-              href={href}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-bold text-[var(--accent-2)] hover:underline"
-            >
-              {label}
-            </a>
-          ))}
-        </div>
-      ) : null}
+      {/* Facebook follow button: official "f" logo on Facebook blue,
+          always visible in the footer on every page; opens the Page
+          in a new tab. The other social pills (if the admin set any)
+          sit underneath it, unchanged. */}
+      <div className="mb-4 flex flex-col items-center gap-2">
+        <a
+          href={facebookUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Follow The Bangladesh Times on Facebook"
+          className="inline-flex items-center gap-2 rounded-full bg-[#1877F2] px-4 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-[#166fe5]"
+        >
+          <FacebookLogo className="h-4 w-4" />
+          Facebook
+        </a>
+        {socials.length > 0 ? (
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {socials.map(([label, href]) => (
+              <a
+                key={label}
+                href={href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-bold text-[var(--accent-2)] hover:underline"
+              >
+                {label}
+              </a>
+            ))}
+          </div>
+        ) : null}
+      </div>
       <p>
         <span className="sr-only">The Bangladesh Times</span>
         <img
