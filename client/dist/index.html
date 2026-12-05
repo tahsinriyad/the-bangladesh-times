@@ -185,11 +185,18 @@
     <link rel="preconnect" href="https://ecdn.dhakatribune.net" crossorigin />
     <link rel="dns-prefetch" href="https://i.guim.co.uk" />
     <!-- The tab / app icon is the reader's own TBT monogram, served as
-         a real file from the site root (client/public/favicon.png,
-         copied to the root by the build, so it survives rebuilds).
-         An earlier data:, placeholder meant anything reading the icon
-         without running the app's JavaScript — crawlers, fresh tabs,
-         /favicon.ico requests — got nothing. -->
+         real files from the site root (client/public/favicon.ico,
+         favicon-48x48.png and favicon.png, copied to the root by the
+         build, so they survive rebuilds). Google Search shows a
+         result's favicon and site name from these signals, and it
+         wants the icon as a real linked file at a multiple of 48px:
+         the .ico (16/32/48) is linked first, then the 48x48 PNG,
+         then the 512px PNG. An earlier data:, placeholder meant
+         anything reading the icon without running the app's
+         JavaScript — crawlers, fresh tabs, /favicon.ico requests —
+         got nothing. -->
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png" />
     <link rel="icon" type="image/png" href="/favicon.png" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <!-- Apply the reader's saved theme before first paint (no flash). -->
@@ -202,7 +209,7 @@
       } catch (e) {}
     </script>
     
-  <link rel="stylesheet" crossorigin href="/assets/index-60109913.css"><script type="module" crossorigin src="/assets/index-GEMOHBN6.js"></script></head>
+  <link rel="stylesheet" crossorigin href="/assets/index-60109913.css"><script type="module" crossorigin src="/assets/index-73DQNF4S.js"></script></head>
   <body>
     <div
       data-generated-space-root=""

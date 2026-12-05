@@ -4378,15 +4378,19 @@ export function App() {
   }, [lang]);
 
   // The reader's own TBT monogram is the tab / app icon. The files
-  // live at the site root (/favicon.png, /apple-touch-icon.png) and
-  // are linked in index.html too, so the icon works before the app's
-  // JavaScript runs. This only re-asserts those same root paths — it
-  // must never point the icon at a hashed bundle asset or an empty
-  // placeholder again.
+  // live at the site root (/favicon.ico, /favicon-48x48.png,
+  // /favicon.png, /apple-touch-icon.png) and are linked in
+  // index.html too, so the icon works before the app's JavaScript
+  // runs. This only re-asserts the 512px PNG link — it must target
+  // that link by href, never the first link[rel='icon'] (that is
+  // now the .ico, and overwriting it would undo the favicon link
+  // Google Search reads). It must never point the icon at a hashed
+  // bundle asset or an empty placeholder again.
   useEffect(() => {
     const icon =
-      document.querySelector<HTMLLinkElement>("link[rel='icon']") ??
-      document.createElement("link");
+      document.querySelector<HTMLLinkElement>(
+        "link[rel='icon'][href='/favicon.png']",
+      ) ?? document.createElement("link");
     icon.rel = "icon";
     icon.type = "image/png";
     icon.href = "/favicon.png";
