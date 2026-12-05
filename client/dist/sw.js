@@ -17,6 +17,9 @@ self.addEventListener("push", (event) => {
         if (typeof parsed.url === "string" && parsed.url) {
           data.url = parsed.url;
         }
+        if (typeof parsed.tag === "string" && parsed.tag) {
+          data.tag = parsed.tag;
+        }
       }
     }
   } catch {
@@ -28,7 +31,10 @@ self.addEventListener("push", (event) => {
       icon: "/favicon.png",
       badge: "/favicon.png",
       data: { url: data.url },
-      tag: "tbt-breaking",
+      // One tray entry per notification: the server sends
+      // tag "tbt-<id>"; the fixed tag it used to send meant a
+      // second push silently replaced the first unread one.
+      tag: data.tag || "tbt-breaking",
     }),
   );
 });

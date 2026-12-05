@@ -58,14 +58,43 @@ export function isLangCode(value: string | null): value is LangCode {
   return value != null && (LANG_CODES as readonly string[]).includes(value);
 }
 
-/** Fills {name} placeholders in a UI string. */
+/** Fills {name} placeholders in a UI string. C3 (Batch C):
+ * null-safe — a missing translation used to reach here as
+ * undefined and throw inside .replace, white-screening the whole
+ * page in that language. Now it degrades to an empty string
+ * instead of crashing the render. */
 export function fill(
-  template: string,
+  template: string | null | undefined,
   vars: Record<string, string | number>,
 ): string {
+  if (typeof template !== "string") return "";
   return template.replace(/\{(\w+)\}/g, (_, name: string) =>
     String(vars[name] ?? `{${name}}`),
   );
+}
+
+/**
+ * The UI strings for a language, with English as the fallback for
+ * any key a translation is missing (C3, Batch C). All ten
+ * languages are complete today — verified by a runtime key check
+ * against the English table — but a future key added to English
+ * and forgotten in another language used to render as undefined
+ * and crash fill() / timeAgo() in that language. Merging here
+ * means a missing key degrades to readable English, never a white
+ * screen. Nested records (nav / sections / prayers / conditions)
+ * merge per key too, so a partially translated section still
+ * shows the translated entries it has.
+ */
+export function stringsFor(lang: LangCode): UiStrings {
+  const base = STRINGS[lang];
+  return {
+    ...en,
+    ...base,
+    nav: { ...en.nav, ...base.nav },
+    sections: { ...en.sections, ...base.sections },
+    prayers: { ...en.prayers, ...base.prayers },
+    conditions: { ...en.conditions, ...base.conditions },
+  };
 }
 
 export type UiStrings = {

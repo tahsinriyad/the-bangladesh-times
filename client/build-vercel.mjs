@@ -9,6 +9,9 @@
 //   node client/build-vercel.mjs       (from the repository root)
 //
 // What it does:
+//   0. Typechecks client + server with tsc (C3, Batch C) and
+//      aborts on any type error — esbuild alone would ship a
+//      bundle with a missing UI string and crash in the browser.
 //   1. Bundles client/src/main.tsx with esbuild (React, JSX automatic,
 //      production NODE_ENV, minified, content-hashed asset names).
 //      CSS imports are ignored here — Tailwind handles the stylesheet.
@@ -67,6 +70,43 @@ function run(cmd, args, opts = {}) {
 }
 
 async function main() {
+  // 0. Typecheck first (C3, Batch C): esbuild strips types without
+  // checking them, so a missing UI string — or any other type
+  // error — used to ship silently and only crash in a reader's
+  // browser (the es/fr/de/ru/zh tables once lacked keys and
+  // fill(undefined) white-screened those editions). The build now
+  // refuses to produce a bundle until both the client and the
+  // server typecheck clean. Skipped only when the TypeScript
+  // binary is absent (a minimal checkout without devDependencies);
+  // with it present, a failure aborts the build.
+  const tscBin = join(ROOT, "node_modules", ".bin", "tsc");
+  try {
+    await run(process.execPath, [
+      tscBin,
+      "--noEmit",
+      "-p",
+      join(CLIENT, "tsconfig.json"),
+    ]);
+    await run(process.execPath, [
+      tscBin,
+      "--noEmit",
+      "-p",
+      join(ROOT, "server", "tsconfig.json"),
+    ]);
+    console.log("typecheck  client + server clean");
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      /ENOENT|not found/i.test(err.message)
+    ) {
+      console.warn(
+        "typecheck  skipped: node_modules/.bin/tsc not found — install devDependencies to enforce it",
+      );
+    } else {
+      throw err;
+    }
+  }
+
   await rm(DIST, { recursive: true, force: true });
   await mkdir(ASSETS, { recursive: true });
 

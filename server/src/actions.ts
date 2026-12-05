@@ -516,7 +516,14 @@ function toArticle(row: ArticleRow, bookmarkedIds: Set<number>): ArticleOut {
     imageUrl: row.imageUrl,
     topic: row.topic,
     publishedAt: row.publishedAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
+    // C1 (Batch C): updated_at can still be NULL in the live table
+    // for rows stored before migration 0021 — and the refresh
+    // upsert's CASE kept a NULL there forever when the stored copy
+    // was unchanged. A NULL here used to throw inside toArticle and
+    // 500 the whole list window (the Bangla tab died on its
+    // 22nd-newest story). Fall back to publishedAt so one bad row
+    // can never take a whole list down again.
+    updatedAt: (row.updatedAt ?? row.publishedAt).toISOString(),
     views: row.views,
     bookmarked: bookmarkedIds.has(row.id),
     // RSS rows have no stored slug: the client and the sitemap
@@ -552,7 +559,9 @@ function toOriginalPublic(
     imageUrl: row.imageUrl,
     topic: null,
     publishedAt: (row.publishedAt ?? row.createdAt).toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
+    // C1 (Batch C): same NULL guard as toArticle — an original
+    // stored with a NULL updated_at must not 500 its list.
+    updatedAt: (row.updatedAt ?? row.publishedAt ?? row.createdAt).toISOString(),
     views: row.views,
     // Bookmarks reference RSS rows only, so an original is never
     // bookmarked in this shape.
@@ -1211,8 +1220,12 @@ async function doRefresh(ctx: Ctx): Promise<{ added: number; failedFeeds: string
           // Bump updatedAt only when the stored copy actually
           // changed — a refresh that re-stores identical content
           // must not move dateModified. `IS NOT` is null-safe in
-          // SQLite, so NULL vs text compares correctly.
-          updatedAt: sql`case when ${schema.articles.title} is not excluded.title or ${schema.articles.description} is not excluded.description or ${schema.articles.author} is not excluded.author or ${schema.articles.imageUrl} is not excluded.image_url or ${schema.articles.topic} is not excluded.topic then ${now} else ${schema.articles.updatedAt} end`,
+          // SQLite, so NULL vs text compares correctly. C1 (Batch
+          // C): a NULL updatedAt is also healed to now — the old
+          // CASE kept NULL forever on unchanged rows, which is how
+          // the live table ended up with NULL rows that 500'd the
+          // Bangla tab.
+          updatedAt: sql`case when ${schema.articles.updatedAt} is null then ${now} when ${schema.articles.title} is not excluded.title or ${schema.articles.description} is not excluded.description or ${schema.articles.author} is not excluded.author or ${schema.articles.imageUrl} is not excluded.image_url or ${schema.articles.topic} is not excluded.topic then ${now} else ${schema.articles.updatedAt} end`,
         },
       });
   });
@@ -4126,7 +4139,7 @@ export const Actions = {
 
   sendMorningBriefing: defineAction({
     description:
-      "Emails The Morning Briefing — the day's most-read stories — to every newsletter subscriber from info@thebangladeshtimes.asf.run via Resend. Each subscriber gets only the topics they picked (empty choice means every topic). Runs on the daily 7:00 AM Asia/Dhaka schedule and can also be triggered from the signup box. A no-op when today's briefing already went out or when nobody is subscribed. H14: honours the admin briefing setting — when briefing_enabled is 0 in admin_settings the scheduled send is skipped and reports status disabled instead of sending.",
+      "Emails The Morning Briefing — the day's most-read stories — to every newsletter subscriber from info@thebangladeshtimes.asf.run via Resend. Each subscriber gets only the topics they picked (empty choice means every topic). Runs on the daily 7:00 AM Asia/Dhaka schedule. C2 (Batch C): it is cron-only — the public signup box no longer triggers it, and over HTTP (api/actions.ts) only a request carrying the cron secret may invoke it; a manual send is an admin-panel action instead. A no-op when today's briefing already went out or when nobody is subscribed. H14: honours the admin briefing setting — when briefing_enabled is 0 in admin_settings the scheduled send is skipped and reports status disabled instead of sending.",
     request: z.object({}),
     response: z.object({
       status: z.enum(["sent", "already_sent", "no_subscribers", "disabled"]),

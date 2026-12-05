@@ -24,7 +24,7 @@
 import { Actions } from "../server/src/actions.js";
 import { createDispatcher } from "../server/src/portal-context.js";
 import { createVercelCtx } from "./_ctx.js";
-import type { VercelReq, VercelRes } from "./_lib.js";
+import { isAuthorizedCron, type VercelReq, type VercelRes } from "./_lib.js";
 
 const ACTION_NAMES = Object.keys(Actions);
 
@@ -78,6 +78,25 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       ok: false,
       error: "Request body must be { action, args }.",
       actions: ACTION_NAMES,
+    });
+    return;
+  }
+  // C2 (Batch C): sendMorningBriefing is cron-only over HTTP. The
+  // public signup box used to call it directly, so any visitor
+  // could fire the mass briefing email and eat the day's one send
+  // before the 07:00 schedule ran. Only the scheduled cron may
+  // invoke it here — Vercel cron (api/cron/morning-briefing) and
+  // the external scheduler both send Authorization: Bearer
+  // CRON_SECRET via invokeAction. The Muse runtime's managed cron
+  // never touches this endpoint (it calls the action through the
+  // SDK adapter), and the admin panel has its own admin-only send
+  // action, so neither scheduled nor manual admin sends break.
+  // Anything else gets 403 and no mail goes out.
+  if (action === "sendMorningBriefing" && !isAuthorizedCron(req)) {
+    res.status(403).json({
+      ok: false,
+      error:
+        "The Morning Briefing is sent only by the daily schedule. Use the admin panel to send one manually.",
     });
     return;
   }

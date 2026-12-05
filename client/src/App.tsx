@@ -25,6 +25,7 @@ import {
   localeOf,
   longDhakaDate,
   sourceLabel,
+  stringsFor,
   timeAgo,
   type LangCode,
   type UiStrings,
@@ -2552,7 +2553,6 @@ function NewsletterSignup() {
   // already (subscribed in an earlier session): the Unsubscribe control
   // stays visible for exactly that address, next to the form.
   const [alreadyEmail, setAlreadyEmail] = useState<string | null>(null);
-  const [sendNotice, setSendNotice] = useState<string | null>(null);
   // The reader's briefing topics: the site's real sections. Empty
   // means every topic — the original behaviour.
   const [topics, setTopics] = useState<string[]>([]);
@@ -2596,28 +2596,10 @@ function NewsletterSignup() {
     queryFn: () => api.getNewsletterStatus({}),
   });
 
-  const sendNow = useMutation({
-    mutationFn: async () => api.sendMorningBriefing({}),
-    onSuccess: (data) => {
-      setSendNotice(
-        data.status === "sent"
-          ? fill(t.nlSentTo, {
-              count: data.recipients,
-              word: fill(
-                data.recipients === 1 ? t.nlCountOne : t.nlCountMany,
-                { count: data.recipients },
-              ),
-            })
-          : data.status === "already_sent"
-            ? t.nlAlreadySent
-            : t.nlNoSubscribers,
-      );
-      queryClient.invalidateQueries({ queryKey: ["newsletter-status"] });
-    },
-    // A send that does not go through shows no message.
-    onError: () => undefined,
-  });
-
+  // C2 (Batch C): the public sendMorningBriefing mutation was
+  // removed with the button — see the note where the button was.
+  // The action is now cron-only over HTTP (api/actions.ts) and
+  // admin-only from the panel; the client must never call it.
   const subscribe = useMutation({
     mutationFn: async (value: string) =>
       api.subscribeNewsletter({ email: value, topics }),
@@ -2857,24 +2839,16 @@ function NewsletterSignup() {
           ) : null}
         </form>
       )}
-      <div className="mt-5 border-t border-[var(--border)] pt-4">
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={() => sendNow.mutate()}
-            disabled={sendNow.isPending}
-            className="min-h-9 border border-[var(--text)] px-3 text-sm font-semibold disabled:opacity-50"
-          >
-            {sendNow.isPending ? t.nlSending : t.nlSendNow}
-          </button>
-          <p className="text-xs text-[var(--dim)]">{t.nlSendNote}</p>
-        </div>
-        {sendNotice ? (
-          <p className="mt-2 text-sm font-semibold text-[var(--text)]" role="status">
-            {sendNotice}
-          </p>
-        ) : null}
-      </div>
+      {/* C2 (Batch C): the public "Send today's briefing now"
+          button is gone. Any visitor could press it and trigger the
+          mass briefing email — eating the day's one send (the
+          already_sent guard) before the 07:00 schedule ran, or
+          firing it at an odd hour. The daily send now runs only
+          from the scheduled cron (Vercel cron + Muse space cron),
+          and a manual send lives in the admin panel, which requires
+          an admin session. The server also refuses this action over
+          plain HTTP unless the request carries the cron secret
+          (api/actions.ts). */}
       {/* The day's prayer times ride with the briefing now — moved
           down here from the strip that used to sit at the very top of
           the page. Renders nothing until the times load. */}
@@ -4195,7 +4169,10 @@ export function App() {
       return "en";
     }
   });
-  const t = STRINGS[lang];
+  // C3 (Batch C): stringsFor merges English underneath, so a key
+  // missing from a translation degrades to English instead of
+  // crashing the render in that language.
+  const t = stringsFor(lang);
 
   // Live international clock for the hero dateline: ticks every second
   // and the dateline renders it in UTC only — no Dhaka clock in the hero.
