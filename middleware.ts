@@ -39,7 +39,13 @@ import { next, rewrite } from "@vercel/functions";
 
 export const config = {
   matcher: ["/", "/news/:path*"],
-  runtime: "nodejs",
+  // Speed (Batch B2-5): the Node.js runtime meant every homepage hit
+  // paid a serverless-function cold start (TTFB measured 0.5–2.9s)
+  // before the static file was even served. This code uses only Web
+  // APIs (Request, URL, regex) plus next()/rewrite(), so it runs on
+  // the Edge runtime instead — same classification, same pass-through
+  // for real browsers, no extra server round-trip, near-zero latency.
+  runtime: "edge",
 };
 
 /** True when the User-Agent looks like a real web browser that

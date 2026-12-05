@@ -155,6 +155,12 @@ async function main() {
     outdir: ASSETS,
     entryNames: "[name]-[hash]",
     assetNames: "[name]-[hash]",
+    // Code splitting (Batch B2-5): main.tsx lazy-loads the admin
+    // console, and splitting is what turns that dynamic import into
+    // a separate chunk fetched only on the secret admin path —
+    // without it esbuild inlines the admin into the public bundle.
+    splitting: true,
+    chunkNames: "[name]-[hash]",
     // Imported images must resolve to /assets/<name>-<hash>.<ext> in the
     // served bundle. Without this, esbuild emits bare relative URLs
     // ("./<name>-<hash>.png") which the browser resolves against the
@@ -166,8 +172,11 @@ async function main() {
     logLevel: "info",
   });
   const outputs = Object.keys(result.metafile.outputs);
-  const jsOut = outputs.find((o) => o.endsWith(".js"));
-  if (!jsOut) throw new Error("esbuild produced no JS output");
+  // The entry is main-<hash>.js; with splitting on, lazy chunks are
+  // separate .js outputs too, so pick the entry by name, not by
+  // "first .js".
+  const jsOut = outputs.find((o) => /\/main-[0-9A-Za-z]+\.js$/.test(o));
+  if (!jsOut) throw new Error("esbuild produced no JS entry output");
   // The entry is main.tsx, so esbuild names it main-<hash>.js; the
   // site's document expects index-<hash>.js (the SDK build's name).
   const jsBase = jsOut.split("/").pop();
@@ -179,6 +188,9 @@ async function main() {
   for (const out of outputs) {
     if (out !== jsOut && !out.endsWith(".js")) {
       console.log(`asset ${out.split("/").pop()}`);
+    }
+    if (out !== jsOut && out.endsWith(".js")) {
+      console.log(`chunk ${out.split("/").pop()}`);
     }
   }
 

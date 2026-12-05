@@ -5266,6 +5266,9 @@ export function App() {
           <img
             src={siteSettings.data?.logoUrl ?? wordmarkColor}
             alt=""
+            fetchPriority="high"
+            width={1152}
+            height={154}
             onError={(e) => {
               e.currentTarget.style.display = "none";
             }}

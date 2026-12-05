@@ -1,9 +1,16 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { StrictMode } from "react";
+import { lazy, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
-import AdminApp from "./admin/AdminApp";
 import "./theme.css";
+
+// Speed (Batch B2-5): the admin console is ~40 pages and was bundled
+// into the PUBLIC homepage JavaScript (816KB of admin inputs in the
+// 1.29MB bundle) even though readers never open it. It now loads on
+// demand, only when the secret admin path renders — the public bundle
+// drops by roughly a third and the admin still works exactly as
+// before, just fetched when needed.
+const AdminApp = lazy(() => import("./admin/AdminApp"));
 
 const rootEl = document.querySelector<HTMLElement>("[data-generated-space-root]");
 if (!rootEl) {
@@ -49,7 +56,13 @@ createRoot(rootEl).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <div className="hatch-space-root" data-hatch-space-root>
-        {isAdminHost() ? <AdminApp /> : <App />}
+        {isAdminHost() ? (
+          <Suspense fallback={null}>
+            <AdminApp />
+          </Suspense>
+        ) : (
+          <App />
+        )}
       </div>
     </QueryClientProvider>
   </StrictMode>,

@@ -3372,8 +3372,17 @@ export const Actions = {
     response: listResponse,
     async handler(ctx, args) {
       const db = ctx.db();
-      const bookmarkedIds = await bookmarkedIdSet(ctx, args.clientId);
-      const { hiddenIds, featuredIds } = await loadPublicOverrides(ctx);
+      // Speed (Batch B2-5): these reads are independent Turso
+      // round-trips, and sequential awaits stacked ~6 of them on the
+      // homepage's critical path (listArticles measured 2.6–4.4s).
+      // Batch them: bookmarks + overrides first (the list query needs
+      // hiddenIds), then the list, the count, the originals and the
+      // timestamp in one batch — same rows, same order, same total.
+      const [bookmarkedIds, { hiddenIds, featuredIds }] =
+        await Promise.all([
+          bookmarkedIdSet(ctx, args.clientId),
+          loadPublicOverrides(ctx),
+        ]);
       const conditions: SQL[] = [];
       if (args.section !== "front") {
         conditions.push(eq(schema.articles.section, args.section));
@@ -3390,25 +3399,55 @@ export const Actions = {
           notInArray(schema.articles.id, [...hiddenIds]),
         );
       }
-      const rows = await db
-        .select()
-        .from(schema.articles)
-        .where(conditions.length > 0 ? and(...conditions) : undefined)
-        .orderBy(desc(schema.articles.publishedAt))
-        .limit(args.limit);
+      // With a source/topic filter active, `total` is the filtered
+      // set's size; unfiltered it is the section count (C7, Batch C)
+      // plus published originals. Both counts use the same query
+      // shape, so one count query serves either branch.
+      const countConditions: SQL[] =
+        args.source || args.topic
+          ? conditions
+          : (() => {
+              const cc: SQL[] = [];
+              if (args.section !== "front") {
+                cc.push(eq(schema.articles.section, args.section));
+              }
+              if (hiddenIds.size > 0) {
+                cc.push(
+                  notInArray(schema.articles.id, [...hiddenIds]),
+                );
+              }
+              return cc;
+            })();
+      const [rows, countRows, origRows, lastUpdated] = await Promise.all([
+        db
+          .select()
+          .from(schema.articles)
+          .where(conditions.length > 0 ? and(...conditions) : undefined)
+          .orderBy(desc(schema.articles.publishedAt))
+          .limit(args.limit),
+        db
+          .select({ n: sql<number>`count(*)` })
+          .from(schema.articles)
+          .where(
+            countConditions.length > 0
+              ? and(...countConditions)
+              : undefined,
+          ),
+        !args.source && !args.topic
+          ? publishedOriginals(ctx, args.section)
+          : Promise.resolve([] as (typeof schema.originalArticles.$inferSelect)[]),
+        lastUpdatedIso(ctx),
+      ]);
       const rss = rows.map((row) => toArticle(row, bookmarkedIds));
       // Published original articles, ordered in with the RSS rows by
       // published_at. Originals have no publisher source or topic, so
       // a source/topic filter leaves them out.
-      let originals: ArticleOut[] = [];
-      let origFeaturedIds = new Set<number>();
-      if (!args.source && !args.topic) {
-        const origRows = await publishedOriginals(ctx, args.section);
-        originals = origRows.map((row) => toOriginalPublic(row));
-        origFeaturedIds = new Set(
-          origRows.filter((r) => r.featured === 1).map((r) => r.id),
-        );
-      }
+      const originals: ArticleOut[] = origRows.map((row) =>
+        toOriginalPublic(row),
+      );
+      const origFeaturedIds = new Set(
+        origRows.filter((r) => r.featured === 1).map((r) => r.id),
+      );
       // Featured overrides (RSS) and featured originals sort first
       // within their section; everything else follows newest-first.
       const featuredOf = (a: ArticleOut): boolean => {
@@ -3430,44 +3469,19 @@ export const Actions = {
       // With a source/topic filter active, `total` is the filtered
       // set's size — reporting the whole cache count there overstated
       // every filtered view. Unfiltered, it stays the edition size:
-      // visible RSS rows plus published originals.
-      let total: number;
-      if (args.source || args.topic) {
-        const countRows = await db
-          .select({ n: sql<number>`count(*)` })
-          .from(schema.articles)
-          .where(and(...conditions));
-        total = countRows[0]?.n ?? 0;
-      } else {
-        // C7 (Batch C): the count was the whole visible cache
-        // regardless of section, so every section page claimed the
-        // front page's total. Count the same rows the list reads:
-        // the section filter (when not front) plus the hidden
-        // exclusion. Originals are already section-scoped by
-        // publishedOriginals, so originals.length is exact.
-        const countConditions: SQL[] = [];
-        if (args.section !== "front") {
-          countConditions.push(eq(schema.articles.section, args.section));
-        }
-        if (hiddenIds.size > 0) {
-          countConditions.push(
-            notInArray(schema.articles.id, [...hiddenIds]),
-          );
-        }
-        const countRows = await db
-          .select({ n: sql<number>`count(*)` })
-          .from(schema.articles)
-          .where(
-            countConditions.length > 0
-              ? and(...countConditions)
-              : undefined,
-          );
-        const rssTotal = countRows[0]?.n ?? 0;
-        total = rssTotal + originals.length;
-      }
+      // visible RSS rows plus published originals (C7, Batch C: the
+      // count was the whole visible cache regardless of section).
+      // The count query ran in the batch above; originals are already
+      // section-scoped by publishedOriginals, so originals.length is
+      // exact.
+      const rssTotal = countRows[0]?.n ?? 0;
+      const total =
+        args.source || args.topic
+          ? rssTotal
+          : rssTotal + originals.length;
       return {
         articles,
-        lastUpdated: await lastUpdatedIso(ctx),
+        lastUpdated,
         total,
       };
     },
@@ -3763,30 +3777,37 @@ export const Actions = {
     response: listResponse,
     async handler(ctx, args) {
       const db = ctx.db();
-      const bookmarkedIds = await bookmarkedIdSet(ctx, args.clientId);
+      // Speed (Batch B2-5): batch the independent reads (see
+      // listArticles) — same rows, same order.
+      const [bookmarkedIds, { hiddenIds }] = await Promise.all([
+        bookmarkedIdSet(ctx, args.clientId),
+        loadPublicOverrides(ctx),
+      ]);
       const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
-      const { hiddenIds } = await loadPublicOverrides(ctx);
       const hidden = hiddenExclusion(hiddenIds);
-      const rows = await db
-        .select()
-        .from(schema.articles)
-        .where(
-          hidden
-            ? and(gte(schema.articles.publishedAt, since), hidden)
-            : gte(schema.articles.publishedAt, since),
-        )
-        .orderBy(desc(schema.articles.views), desc(schema.articles.publishedAt))
-        .limit(args.limit);
-      // Portal originals rank in with the wire stories by the same
-      // rule — most views first, ties by recency — so a widely read
-      // original makes the Top 5 like any wire story. (Original
-      // views are counted by recordView; before that fix they stayed
-      // at zero and originals could never rank here at all.)
-      const { rows: origRows } = await originalsInWindow(ctx, {
-        since,
-        limit: args.limit,
-        byViews: true,
-      });
+      const [rows, { rows: origRows }, lastUpdated] = await Promise.all([
+        db
+          .select()
+          .from(schema.articles)
+          .where(
+            hidden
+              ? and(gte(schema.articles.publishedAt, since), hidden)
+              : gte(schema.articles.publishedAt, since),
+          )
+          .orderBy(desc(schema.articles.views), desc(schema.articles.publishedAt))
+          .limit(args.limit),
+        // Portal originals rank in with the wire stories by the same
+        // rule — most views first, ties by recency — so a widely read
+        // original makes the Top 5 like any wire story. (Original
+        // views are counted by recordView; before that fix they stayed
+        // at zero and originals could never rank here at all.)
+        originalsInWindow(ctx, {
+          since,
+          limit: args.limit,
+          byViews: true,
+        }),
+        lastUpdatedIso(ctx),
+      ]);
       const articles = mergeByViews(
         rows.map((row) => toArticle(row, bookmarkedIds)),
         origRows.map((row) => toOriginalPublic(row)),
@@ -3794,7 +3815,7 @@ export const Actions = {
       );
       return {
         articles,
-        lastUpdated: await lastUpdatedIso(ctx),
+        lastUpdated,
         total: articles.length,
       };
     },
@@ -3810,27 +3831,34 @@ export const Actions = {
     response: listResponse,
     async handler(ctx, args) {
       const db = ctx.db();
-      const bookmarkedIds = await bookmarkedIdSet(ctx, args.clientId);
+      // Speed (Batch B2-5): batch the independent reads (see
+      // listArticles) — same rows, same order.
+      const [bookmarkedIds, { hiddenIds }] = await Promise.all([
+        bookmarkedIdSet(ctx, args.clientId),
+        loadPublicOverrides(ctx),
+      ]);
       const since = new Date(Date.now() - 48 * 60 * 60 * 1000);
-      const { hiddenIds } = await loadPublicOverrides(ctx);
       const hidden = hiddenExclusion(hiddenIds);
-      const rows = await db
-        .select()
-        .from(schema.articles)
-        .where(
-          hidden
-            ? and(gte(schema.articles.publishedAt, since), hidden)
-            : gte(schema.articles.publishedAt, since),
-        )
-        .orderBy(desc(schema.articles.views), desc(schema.articles.publishedAt))
-        .limit(args.limit);
-      // Originals rank in by the same views-then-recency rule as the
-      // wire stories (see listTopStories).
-      const { rows: origRows } = await originalsInWindow(ctx, {
-        since,
-        limit: args.limit,
-        byViews: true,
-      });
+      const [rows, { rows: origRows }, lastUpdated] = await Promise.all([
+        db
+          .select()
+          .from(schema.articles)
+          .where(
+            hidden
+              ? and(gte(schema.articles.publishedAt, since), hidden)
+              : gte(schema.articles.publishedAt, since),
+          )
+          .orderBy(desc(schema.articles.views), desc(schema.articles.publishedAt))
+          .limit(args.limit),
+        // Originals rank in by the same views-then-recency rule as the
+        // wire stories (see listTopStories).
+        originalsInWindow(ctx, {
+          since,
+          limit: args.limit,
+          byViews: true,
+        }),
+        lastUpdatedIso(ctx),
+      ]);
       const articles = mergeByViews(
         rows.map((row) => toArticle(row, bookmarkedIds)),
         origRows.map((row) => toOriginalPublic(row)),
@@ -3838,7 +3866,7 @@ export const Actions = {
       );
       return {
         articles,
-        lastUpdated: await lastUpdatedIso(ctx),
+        lastUpdated,
         total: articles.length,
       };
     },
@@ -4896,18 +4924,24 @@ export const Actions = {
     response: listResponse,
     async handler(ctx, args) {
       const db = ctx.db();
-      const bookmarkedIds = await bookmarkedIdSet(ctx, args.clientId);
-      const { hiddenIds, breakingIds } = await loadPublicOverrides(ctx);
+      // Speed (Batch B2-5): batch the independent reads (see
+      // listArticles) — same rows, same order. The publish trigger
+      // still runs before the originals select below.
+      const pinnedSetting = getSetting(
+        ctx,
+        "homepage.breaking_article_id",
+      ).catch(() => null);
+      const [bookmarkedIds, { hiddenIds, breakingIds }, pinnedRaw] =
+        await Promise.all([
+          bookmarkedIdSet(ctx, args.clientId),
+          loadPublicOverrides(ctx),
+          pinnedSetting,
+        ]);
       // The homepage's chosen breaking story, if one is set. The id
       // is a real id: a wire story's id, or an original's real id.
       let pinnedId: number | null = null;
-      try {
-        const raw = await getSetting(ctx, "homepage.breaking_article_id");
-        const n = raw ? Number(raw) : NaN;
-        if (Number.isInteger(n) && n > 0) pinnedId = n;
-      } catch {
-        pinnedId = null;
-      }
+      const n = pinnedRaw ? Number(pinnedRaw) : NaN;
+      if (Number.isInteger(n) && n > 0) pinnedId = n;
       const ids = new Set<number>(breakingIds);
       if (pinnedId !== null) ids.add(pinnedId);
       const wanted = [...ids].filter((id) => !hiddenIds.has(id));
@@ -4943,13 +4977,14 @@ export const Actions = {
           throw err;
         }
       }
-      let pinnedOrig: (typeof schema.originalArticles.$inferSelect) | null =
-        null;
-      if (pinnedId !== null && !byId.has(pinnedId)) {
-        pinnedOrig = await liveOriginalById(ctx, pinnedId);
-      }
+      const [pinnedOrig, lastUpdated] = await Promise.all([
+        pinnedId !== null && !byId.has(pinnedId)
+          ? liveOriginalById(ctx, pinnedId)
+          : Promise.resolve(null),
+        lastUpdatedIso(ctx),
+      ]);
       if (rows.length === 0 && origRows.length === 0 && !pinnedOrig) {
-        return { articles: [], lastUpdated: await lastUpdatedIso(ctx), total: 0 };
+        return { articles: [], lastUpdated, total: 0 };
       }
       const ordered: ArticleOut[] = [];
       // Pinned story first, then the rest newest first.
@@ -4969,7 +5004,7 @@ export const Actions = {
       const slice = ordered.slice(0, args.limit);
       return {
         articles: slice,
-        lastUpdated: await lastUpdatedIso(ctx),
+        lastUpdated,
         total: slice.length,
       };
     },
