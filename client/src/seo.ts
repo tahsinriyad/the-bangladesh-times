@@ -151,7 +151,7 @@ const HOME_DESCRIPTION =
 
 export const SEO_VIEWS: Record<string, SeoView> = {
   front: {
-    title: "The Bangladesh Times | Bangladesh & World Breaking News",
+    title: "The Bangladesh Times - News",
     description: HOME_DESCRIPTION,
   },
   live: {

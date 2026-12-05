@@ -67,7 +67,7 @@ function clamp(value: string, max: number): string {
  *  client head manager uses in client/src/seo.ts). */
 const VIEWS: Record<string, { title: string; description: string }> = {
   front: {
-    title: "The Bangladesh Times | Bangladesh & World Breaking News",
+    title: "The Bangladesh Times - News",
     description: "Latest Bangladesh and world news — politics, business, sports, technology and breaking news, refreshed every 15 minutes, in ten languages.",
   },
   live: {
@@ -514,7 +514,7 @@ async function loadShell(): Promise<string> {
     "  <head>",
     '    <meta charset="utf-8" />',
     '    <meta name="viewport" content="width=device-width, initial-scale=1" />',
-    "    <title>The Bangladesh Times</title>",
+    "    <title>The Bangladesh Times - News</title>",
     '    <meta name="msvalidate.01" content="F7C03920990146CD83FA096759FE8CC7" />',
     '    <meta name="description" content="" />',
     `    <link rel="canonical" href="${ORIGIN}/" />`,
@@ -554,12 +554,12 @@ async function loadShell(): Promise<string> {
     '    </script>',
     '    <meta property="og:type" content="website" />',
     '    <meta property="og:site_name" content="The Bangladesh Times" />',
-    '    <meta property="og:title" content="The Bangladesh Times" />',
+    '    <meta property="og:title" content="The Bangladesh Times - News" />',
     '    <meta property="og:description" content="" />',
     `    <meta property="og:url" content="${ORIGIN}/" />`,
     `    <meta property="og:image" content="${ORIGIN}/og-image.png" />`,
     '    <meta name="twitter:card" content="summary_large_image" />',
-    '    <meta name="twitter:title" content="The Bangladesh Times" />',
+    '    <meta name="twitter:title" content="The Bangladesh Times - News" />',
     '    <meta name="twitter:description" content="" />',
     `    <meta name="twitter:image" content="${ORIGIN}/og-image.png" />`,
     "  </head>",
