@@ -211,17 +211,22 @@ OpenRouter is the live translation provider. Vercel Production
 holds the OpenRouter key as `OPENAI_API_KEY` (the env NAME did not
 change) and `OPENAI_BASE_URL=https://openrouter.ai/api/v1`. The
 code default (`api/_ctx.ts`) is the same base URL with model
-`nvidia/nemotron-3.5-super-vl:free`; `OPENAI_MODEL` still overrides
+`baidu/ernie-5.5-flash-preview:free`; `OPENAI_MODEL` still overrides
 it, so the model stays env-configurable.
 
 The model was verified free on 2026-12-05 against OpenRouter's live
 `GET /api/v1/models`: prompt $0 + completion $0, supports
-`response_format` + `structured_outputs`, 1,000,000-token context.
+`response_format` + `structured_outputs`, 1,024,000-token context.
 `openai/gpt-oss-20b:free` was NOT in that live list — do not use it.
 Free-tier limits apply (20 req/min, 50 req/day on a fresh key;
 1,000/day once $10 of credits is bought), so pre-translation will
 still throttle under the free tier; the 429 backoff already handles
-that. Live verification after the flip: a real `translateArticles`
+that. Model history: the flip first used
+`nvidia/nemotron-3.5-super-vl:free` (also verified free), but live
+it answered ~26s per call and a 2-story translation 504'd at
+Vercel's 60s function cap, so the default moved the same day to
+the Ernie "flash" model (same JSON support, speed-optimised).
+Live verification after the flip: a real `translateArticles`
 EN→BN call returned Bangla (see the flip report); `getFeedStatus`
 `translatedEn`/`translatedBn` climb from the old starved counts
 (158/19) as refreshes run.
@@ -229,7 +234,7 @@ EN→BN call returned Bangla (see the flip report); `getFeedStatus`
 Housekeeping: if Vercel still carries the pre-flip
 `OPENAI_MODEL=openai/gpt-oss-20b`, the code treats it as unset and
 uses the free model — set `OPENAI_MODEL` explicitly to
-`nvidia/nemotron-3.5-super-vl:free` in Vercel to make that guard
+`baidu/ernie-5.5-flash-preview:free` in Vercel to make that guard
 dormant and the live model visible in the dashboard.
 
 ## 8. Deploy checklist

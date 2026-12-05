@@ -38,14 +38,20 @@ import {
 // Translation provider: OpenRouter (LIVE since the 2026-12-05 flip;
 // the previous provider is removed — see DEPLOY-VERCEL.md §7a).
 // Base URL https://openrouter.ai/api/v1, model
-// nvidia/nemotron-3.5-super-vl:free. The model was verified
+// baidu/ernie-5.5-flash-preview:free. The model was verified
 // 2026-12-05 against OpenRouter's live GET /api/v1/models: prompt
 // $0 + completion $0, supports response_format and
-// structured_outputs, 1,000,000-token context. An independent
-// Nov-2026 benchmark of the free models also found it 20/20
-// answered with 7/7 JSON replies. (openai/gpt-oss-20b:free was NOT
-// in that live list, so it is not used here — free routes come and
-// go, re-check /api/v1/models when changing the model.) OpenRouter
+// structured_outputs, 1,024,000-token context. (openai/gpt-oss-20b:free
+// was NOT in that live list, so it is not used here — free routes
+// come and go, re-check /api/v1/models when changing the model.)
+// Model history, 2026-12-05: the flip first used
+// nvidia/nemotron-3.5-super-vl:free (also verified free, 20/20 JSON
+// in an independent Nov-2026 benchmark) — but live it answered
+// ~26s per call and a 2-story translation 504'd at Vercel's 60s
+// function cap, and the backfill stalled; the Ernie "flash" model
+// is the speed-optimised free route with the same JSON support, so
+// it replaced Nemotron the same day. If Ernie ever slows or leaves
+// the free list, Nemotron (same JSON support) is the fallback.
 // free-tier limits apply (20 req/min, 50 req/day on a fresh key —
 // 1,000/day once $10 of credits is bought), so pre-translation will
 // still throttle under the free tier; the 429 backoff in
@@ -64,7 +70,7 @@ import {
 // explicitly to the free model id in Vercel to make this guard
 // dormant (and to make the live model visible in the dashboard).
 const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
-const OPENROUTER_MODEL = "nvidia/nemotron-3.5-super-vl:free";
+const OPENROUTER_MODEL = "baidu/ernie-5.5-flash-preview:free";
 const LEGACY_MODEL_ID = "openai/gpt-oss-20b";
 
 async function completeWithOpenAI<T>(
@@ -134,7 +140,7 @@ async function completeWithOpenAI<T>(
         messages: [{ role: "user", content: jsonPrompt }],
         response_format: { type: "json_object" },
       }),
-      signal: AbortSignal.timeout(55_000),
+      signal: AbortSignal.timeout(50_000),
     });
     if (!res.ok) {
       throw new Error(`Translation API returned HTTP ${res.status}`);
@@ -156,12 +162,19 @@ async function completeWithOpenAI<T>(
   // to stop, and preTranslateRecent's split-and-retry did the same —
   // together they stampeded the previous provider's free tier until
   // almost nothing got translated (93/3,076 English cached).
+  // Same for a timeout: a call that timed out once will time out
+  // again, and a retry would push the Vercel function (60s cap) into
+  // a 504 — the 50s per-call timeout above leaves room for one fast
+  // retry, not for two slow calls.
   try {
     return await callOnce();
   } catch (err) {
     if (
       err instanceof Error &&
-      /HTTP 429|rate.?limit/i.test(err.message)
+      (/HTTP 429|rate.?limit/i.test(err.message) ||
+        /timed out|timeout|aborted|abort/i.test(err.message) ||
+        err.name === "TimeoutError" ||
+        err.name === "AbortError")
     ) {
       throw err;
     }
