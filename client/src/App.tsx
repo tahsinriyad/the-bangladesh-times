@@ -3450,6 +3450,22 @@ function Reader({
                 source: sourceLabel(article.source, lang),
               })}
             </p>
+            {/* C7 (Batch C): the body below may be the story's
+                original words, not a translation — the server says
+                which language it is in (bodyLanguage), and the
+                reader says so instead of passing it off silently. */}
+            {body.data?.bodyLanguage &&
+            body.data.bodyLanguage !== lang ? (
+              <p className="mt-3 text-sm italic leading-relaxed text-[var(--dim)]">
+                {fill(extra.bodyShownInOriginal, {
+                  language:
+                    (LANG_NAMES as Record<string, string>)[
+                      body.data.bodyLanguage
+                    ] ?? body.data.bodyLanguage,
+                  target: LANG_NAMES[lang],
+                })}
+              </p>
+            ) : null}
             <div
               className="font-news leading-relaxed text-[var(--text)]"
               style={{ fontSize: READER_FONT_SIZES[fontStep] }}
@@ -3484,11 +3500,20 @@ function Reader({
               </p>
             ) : body.data?.status === "unavailable" ? (
               <div className="mt-5">
+                {/* C7 (Batch C): this note existed in every language
+                    but was never rendered — the reader showed only
+                    the summary and the source link, with no word
+                    about why the full text was missing. */}
+                <p className="text-sm leading-relaxed text-[var(--dim)]">
+                  {fill(extra.bodyUnavailable, {
+                    source: sourceLabel(article.source, lang),
+                  })}
+                </p>
                 <a
                   href={article.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex min-h-9 items-center border border-[var(--text)] px-3.5 text-xs font-bold uppercase tracking-wider text-[var(--text)]"
+                  className="mt-3 inline-flex min-h-9 items-center border border-[var(--text)] px-3.5 text-xs font-bold uppercase tracking-wider text-[var(--text)]"
                 >
                   {fill(t.readFullAt, {
                     source: sourceLabel(article.source, lang),
@@ -5102,7 +5127,19 @@ export function App() {
             a.author && lang !== "bn" && containsBangla(a.author)
               ? null
               : a.author;
-          return { ...translated, author };
+          // C8 (Batch C): a translation row whose title or
+          // description came back empty used to blank the story's
+          // summary entirely, even though the original words exist
+          // — in every language except English, fall back per field
+          // to the original text (English keeps the strict rule:
+          // never the original words in the wrong language).
+          if (lang === "en") return { ...translated, author };
+          return {
+            title: translated.title || a.title,
+            description: translated.description || a.description,
+            topic: translated.topic ?? a.topic,
+            author,
+          };
         }
         // No translation yet. In English the story is filtered out
         // of every list before it can render, and this fallback is
@@ -5512,11 +5549,11 @@ export function App() {
                 </li>
               ))}
             </ol>
-            {(main.data?.total ?? 0) > articles.length && liveLimit < 240 ? (
+            {(main.data?.total ?? 0) > articles.length && liveLimit < 1500 ? (
               <div className="mt-4 text-center">
                 <button
                   type="button"
-                  onClick={() => setLiveLimit((n) => Math.min(240, n + 60))}
+                  onClick={() => setLiveLimit((n) => Math.min(1500, n + 60))}
                   className="min-h-11 border border-[var(--text)] px-5 text-sm font-bold uppercase tracking-wider"
                 >
                   {EXTRA_STRINGS[lang].showOlder}
@@ -5644,7 +5681,10 @@ export function App() {
                   id="archive-date"
                   type="date"
                   value={archiveDate}
-                  min={dhakaDateString(-60)}
+                  // C8 (Batch C): the picker stopped at 60 days back
+                  // while the archive itself keeps the newest 50,000
+                  // stories with no day limit — a year back now.
+                  min={dhakaDateString(-365)}
                   max={dhakaDateString()}
                   onChange={(e) => {
                     if (e.target.value) setArchiveDate(e.target.value);

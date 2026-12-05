@@ -869,6 +869,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   let body = "";
   let jsonLd = "";
 
+  let status = 200;
   if (storyParam) {
     const story = await loadStory(storyParam);
     if (story) {
@@ -905,9 +906,13 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         .filter(Boolean)
         .join("\n");
     } else {
-      // Unknown, hidden or removed story: the shell's front-page
-      // head stays, and the body says so plainly instead of
-      // inventing a story.
+      // Unknown, hidden or removed story: a crawler must not get a
+      // 200 for a story that does not exist (soft 404) — the page
+      // says plainly the story is gone, and the status says so too.
+      // A real browser never reaches this endpoint (the Routing
+      // Middleware passes browsers to the SPA, which shows its own
+      // not-available state), so no reader experience changes.
+      status = 404;
       body = [
         '      <main id="prerendered">',
         "        <h1>The Bangladesh Times</h1>",
@@ -1016,5 +1021,5 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   // crawler page to a human reader (or the reverse).
   res.setHeader("Cache-Control", "public, max-age=300");
   res.setHeader("Vary", "User-Agent");
-  res.status(200).send(shell);
+  res.status(status).send(shell);
 }

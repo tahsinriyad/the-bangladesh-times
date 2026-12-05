@@ -117,9 +117,12 @@ export function storyUrlFor(
 /** The public id named by a `/news/<slug>-<id>` path, or null when
  *  the path is not a story URL. Only the trailing number matters —
  *  the slug text is cosmetic, so an old headline URL still opens
- *  the right story after a title correction. */
+ *  the right story after a title correction. C8 (Batch C): a bare
+ *  id (`/news/47256`) also resolves, and a trailing slash no longer
+ *  breaks the parse — both used to drop the reader onto the front
+ *  page instead of the story. */
 export function storyIdFromPath(pathname: string): number | null {
-  const match = pathname.match(/^\/news\/.+-(\d+)$/);
+  const match = pathname.match(/^\/news\/(?:.+?-)?(\d+)\/?$/);
   if (!match?.[1]) return null;
   const id = Number(match[1]);
   return Number.isInteger(id) && id > 0 ? id : null;

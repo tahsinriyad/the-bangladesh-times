@@ -1678,7 +1678,26 @@ const BODY_JUNK = [
   "accept all cookies",
   "download our app",
   "share this article",
+  // C6 (Batch C): caption and paywall lines that used to survive as
+  // the reader's first paragraph — a photo caption, a "continue
+  // reading" gate or a subscriber-only notice is page furniture,
+  // not the story's lede.
+  "image caption",
+  "photo caption",
+  "to continue reading",
+  "subscribe to read",
+  "sign in to read",
+  "this article is for subscribers",
+  "already a subscriber",
 ];
+
+// A leading paragraph that is a media prompt, a credit line or a
+// sign-in gate ("Watch:", "Listen:", "Photo by …", "Sign in …") is
+// page furniture even when it is long enough to pass the length
+// filter — strip such lines from the FRONT of the story only, so a
+// genuine lede further down is never touched.
+const LEADING_JUNK = /^(watch|listen|image|photo|picture|video)\s*[:\-–—]/i;
+const LEADING_GATE = /^(sign in|log in|subscribe)\b/i;
 
 // Splits an HTML-bearing body (some publishers embed the story as
 // <p>-marked HTML inside their structured data) into cleaned
@@ -1884,6 +1903,16 @@ function extractBodyParagraphs(html: string, title: string): string[] {
   let end = paras.length;
   while (end > 0 && headlineLike(paras[end - 1] ?? "")) end--;
   if (paras.length - end >= 2) paras.length = end;
+  // C6 (Batch C): strip media-prompt / credit / sign-in lines from
+  // the front — a caption or "Watch:" line that survived the filters
+  // must not open the story. Only the front is stripped, and at
+  // least one paragraph always stays.
+  while (
+    paras.length > 1 &&
+    (LEADING_JUNK.test(paras[0] ?? "") || LEADING_GATE.test(paras[0] ?? ""))
+  ) {
+    paras.shift();
+  }
   return paras;
 }
 
@@ -2000,6 +2029,16 @@ export async function fetchPublisherBody(
   article: ArticleRow,
 ): Promise<{ paragraphs: string[]; imageUrl: string | null } | null> {
   if (!isFetchableArticleUrl(article.url)) return null;
+  // C6 (Batch C): Google News redirect URLs (Reuters/Samakal arrive
+  // via Google News RSS) never expose the publisher over plain HTTP
+  // — verified live: the 302 points back at news.google.com itself
+  // and the returned page is a 600 KB JavaScript shell (title
+  // "Google News", no article text, no publisher link anywhere in
+  // the static HTML). The real link only appears after JavaScript
+  // runs, which the server-side fetch cannot do. Fetching it can
+  // never yield the story, so skip it outright — the reader falls
+  // back to the wire summary plus the source link, as designed.
+  if (/^https?:\/\/news\.google\.com\//i.test(article.url)) return null;
   const CHROME_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
   const FIREFOX_UA =
@@ -2236,6 +2275,12 @@ async function translateBodyAndCache(
 const articleBodyResponse = z.object({
   status: z.enum(["ok", "unavailable"]),
   paragraphs: z.array(z.string()),
+  // C7 (Batch C): the language the paragraphs are actually in. When
+  // a translation could not be produced the body falls back to the
+  // story's original words instead of emptying the reader — the
+  // reader shows this, so a Bangla reader is never silently handed
+  // an English body as if it were Bangla.
+  bodyLanguage: z.string(),
   related: z.array(articleShape),
 });
 
@@ -3366,12 +3411,27 @@ export const Actions = {
           .where(and(...conditions));
         total = countRows[0]?.n ?? 0;
       } else {
+        // C7 (Batch C): the count was the whole visible cache
+        // regardless of section, so every section page claimed the
+        // front page's total. Count the same rows the list reads:
+        // the section filter (when not front) plus the hidden
+        // exclusion. Originals are already section-scoped by
+        // publishedOriginals, so originals.length is exact.
+        const countConditions: SQL[] = [];
+        if (args.section !== "front") {
+          countConditions.push(eq(schema.articles.section, args.section));
+        }
+        if (hiddenIds.size > 0) {
+          countConditions.push(
+            notInArray(schema.articles.id, [...hiddenIds]),
+          );
+        }
         const countRows = await db
           .select({ n: sql<number>`count(*)` })
           .from(schema.articles)
           .where(
-            hiddenIds.size > 0
-              ? notInArray(schema.articles.id, [...hiddenIds])
+            countConditions.length > 0
+              ? and(...countConditions)
               : undefined,
           );
         const rssTotal = countRows[0]?.n ?? 0;
@@ -3943,9 +4003,9 @@ export const Actions = {
 
   listLiveUpdates: defineAction({
     description:
-      "Lists the live blog stream: every story published in the last 12 hours across all wires, newest first, so the page reads as one rolling timeline of updates. The total is the true count of stories inside the 12-hour window, so the client can page ('show older updates') until nothing in the window is hidden.",
+      "Lists the live blog stream: every story published in the last 12 hours across all wires, newest first, so the page reads as one rolling timeline of updates. The total is the true count of stories inside the 12-hour window, so the client can page ('show older updates') until nothing in the window is hidden. C7 (Batch C): the cap was 240 while a busy 12-hour window holds ~1,400 stories, so the oldest updates could never be reached — the cap is now 1,500.",
     request: z.object({
-      limit: z.number().int().positive().max(240).default(60),
+      limit: z.number().int().positive().max(1500).default(60),
       clientId: clientIdSchema.optional(),
     }),
     response: listResponse,
@@ -4957,7 +5017,7 @@ export const Actions = {
 
   getArticleBody: defineAction({
     description:
-      "Returns the full text of one story for the reader view: the article's own paragraphs fetched from the publisher's page (cached after the first fetch, and translated into the reader's language on demand), or status \"unavailable\" when the page cannot be read — the reader then shows the wire summary plus the link to the story at its source. In a non-English language a body that could not be translated falls back to the original paragraphs instead of \"unavailable\"; when translations are not configured on this deployment at all, the original paragraphs are shown in every language including English, so a missing key never empties the reader. Also returns related stories: more from the same publisher first, then the same topic, then the same section.",
+      "Returns the full text of one story for the reader view: the article's own paragraphs fetched from the publisher's page (cached after the first fetch, and translated into the reader's language on demand), or status \"unavailable\" when the page cannot be read — the reader then shows the wire summary plus the link to the story at its source. In a non-English language a body that could not be translated falls back to the original paragraphs instead of \"unavailable\"; when translations are not configured on this deployment at all, the original paragraphs are shown in every language including English, so a missing key never empties the reader. The response names bodyLanguage — the language the paragraphs are actually in — so the reader can say when the original words are shown instead of a translation. Also returns related stories: more from the same publisher first, then the same topic, then the same section.",
     request: z.object({
       articleId: z.number().int().positive(),
       lang: z.enum(["en", "bn", "hi", "ur", "ar", "es", "fr", "de", "ru", "zh"]),
@@ -5013,6 +5073,9 @@ export const Actions = {
         return {
           status: paragraphs.length > 0 ? "ok" : "unavailable",
           paragraphs,
+          // An original's body is stored in its own language and is
+          // served as-is in every edition — the reader says so.
+          bodyLanguage: orig.language,
           related,
         };
       }
@@ -5083,6 +5146,11 @@ export const Actions = {
       }
 
       let paragraphs: string[] | null = null;
+      // The language the returned paragraphs are actually in: the
+      // requested language while they come from a translation, the
+      // story's own language whenever the original words are served
+      // instead (see the fallbacks below).
+      let bodyLanguage: string = args.lang;
       if (args.lang === article.language) {
         paragraphs = await ensureOriginalBody(ctx, article);
       } else {
@@ -5119,6 +5187,7 @@ export const Actions = {
               if (err instanceof TranslationUnavailableError) {
                 translationNotConfigured = true;
                 paragraphs = original;
+                bodyLanguage = article.language;
               } else {
                 paragraphs = null;
               }
@@ -5138,14 +5207,18 @@ export const Actions = {
         // language must never empty the reader. English keeps the
         // strict rule: an untranslated Bangla body stays
         // "unavailable" and the reader shows the English summary.
+        // The reader is told the body is in the original language
+        // (bodyLanguage), so the fallback is never silent.
         if (!paragraphs && args.lang !== "en") {
           paragraphs = await ensureOriginalBody(ctx, article);
+          if (paragraphs) bodyLanguage = article.language;
         }
       }
 
       return {
         status: paragraphs && paragraphs.length > 0 ? "ok" : "unavailable",
         paragraphs: paragraphs ?? [],
+        bodyLanguage,
         related: related.map((row) => toArticle(row, bookmarkedIds)),
       };
     },

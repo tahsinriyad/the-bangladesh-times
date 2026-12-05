@@ -1952,6 +1952,7 @@ export type ExtraStrings = {
   bodyLoading: string;
   fullStoryFrom: string;
   bodyUnavailable: string;
+  bodyShownInOriginal: string;
   moreFromSource: string;
   moreOnTopic: string;
   photoCredit: string;
@@ -1995,6 +1996,7 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     fullStoryFrom: "Full story from {source}",
     bodyUnavailable:
       "We couldn't load the full text of this story from {source}. The summary above is the publisher's own wire text — you can read the complete story at the source.",
+    bodyShownInOriginal: "The full story is shown in {language} — a {target} translation isn't available yet.",
     moreFromSource: "More from {source}",
     moreOnTopic: "More on this topic",
     photoCredit: "Photo: {source}",
@@ -2037,6 +2039,7 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     fullStoryFrom: "{source} থেকে পুরো খবর",
     bodyUnavailable:
       "এই খবরের পুরো লেখাটি {source} থেকে লোড করা যায়নি। উপরের সারাংশটি প্রকাশকের নিজের ওয়্যার টেক্সট — পুরো খবরটি সোর্সে গিয়ে পড়তে পারেন।",
+    bodyShownInOriginal: "পুরো খবরটি {language} ভাষায় দেখানো হচ্ছে — {target} অনুবাদ এখনো পাওয়া যায়নি।",
     moreFromSource: "{source} থেকে আরও",
     moreOnTopic: "এই বিষয়ে আরও",
     photoCredit: "ছবি: {source}",
@@ -2079,6 +2082,7 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     fullStoryFrom: "{source} से पूरी खबर",
     bodyUnavailable:
       "इस खबर का पूरा पाठ {source} से लोड नहीं हो सका। ऊपर दिया गया सारांश प्रकाशक का अपना वायर टेक्स्ट है — पूरी खबर आप स्रोत पर पढ़ सकते हैं।",
+    bodyShownInOriginal: "पूरी खबर {language} में दिखाई जा रही है — {target} में अनुवाद अभी उपलब्ध नहीं है।",
     moreFromSource: "{source} से और खबरें",
     moreOnTopic: "इस विषय पर और",
     photoCredit: "फ़ोटो: {source}",
@@ -2121,6 +2125,7 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     fullStoryFrom: "{source} سے مکمل خبر",
     bodyUnavailable:
       "اس خبر کا مکمل متن {source} سے لوڈ نہیں ہو سکا۔ اوپر دیا گیا خلاصہ ناشر کا اپنا وائر ٹیکسٹ ہے — مکمل خبر آپ ماخذ پر پڑھ سکتے ہیں۔",
+    bodyShownInOriginal: "مکمل خبر {language} میں دکھائی جا رہی ہے — {target} میں ترجمہ ابھی دستیاب نہیں ہے۔",
     moreFromSource: "{source} سے مزید",
     moreOnTopic: "اس موضوع پر مزید",
     photoCredit: "تصویر: {source}",
@@ -2162,6 +2167,7 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     fullStoryFrom: "الخبر الكامل من {source}",
     bodyUnavailable:
       "تعذّر تحميل النص الكامل لهذا الخبر من {source}. الملخص أعلاه هو نص الوكالة الخاص بالناشر — يمكنك قراءة الخبر الكامل في المصدر.",
+    bodyShownInOriginal: "يُعرض الخبر الكامل باللغة {language} — الترجمة إلى {target} غير متاحة بعد.",
     moreFromSource: "المزيد من {source}",
     moreOnTopic: "المزيد حول هذا الموضوع",
     photoCredit: "الصورة: {source}",
@@ -2204,6 +2210,7 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     fullStoryFrom: "Noticia completa de {source}",
     bodyUnavailable:
       "No se pudo cargar el texto completo de esta noticia desde {source}. El resumen anterior es el texto de agencia del propio editor: puede leer la noticia completa en la fuente.",
+    bodyShownInOriginal: "La historia completa se muestra en {language}: la traducción al {target} aún no está disponible.",
     moreFromSource: "Más de {source}",
     moreOnTopic: "Más sobre este tema",
     photoCredit: "Foto: {source}",
@@ -2246,6 +2253,7 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     fullStoryFrom: "Article complet de {source}",
     bodyUnavailable:
       "Le texte complet de cet article n'a pas pu être chargé depuis {source}. Le résumé ci-dessus est le texte de dépêche de l'éditeur — vous pouvez lire l'article complet à la source.",
+    bodyShownInOriginal: "L'article complet est affiché en {language} — la traduction en {target} n'est pas encore disponible.",
     moreFromSource: "Plus d'articles de {source}",
     moreOnTopic: "Plus sur ce sujet",
     photoCredit: "Photo : {source}",
@@ -2289,6 +2297,7 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     fullStoryFrom: "Vollständige Meldung von {source}",
     bodyUnavailable:
       "Der vollständige Text dieser Meldung konnte von {source} nicht geladen werden. Die Zusammenfassung oben ist der Agenturtext des Herausgebers — die vollständige Meldung können Sie bei der Quelle lesen.",
+    bodyShownInOriginal: "Der vollständige Artikel wird auf {language} angezeigt — die Übersetzung ins {target} ist noch nicht verfügbar.",
     moreFromSource: "Mehr von {source}",
     moreOnTopic: "Mehr zu diesem Thema",
     photoCredit: "Foto: {source}",
@@ -2331,6 +2340,7 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     fullStoryFrom: "Полный текст: {source}",
     bodyUnavailable:
       "Не удалось загрузить полный текст этой новости с {source}. Аннотация выше — собственный агентский текст издателя; полную новость можно прочитать у источника.",
+    bodyShownInOriginal: "Полный текст показан на {language} — перевод на {target} пока недоступен.",
     moreFromSource: "Ещё от {source}",
     moreOnTopic: "Ещё по этой теме",
     photoCredit: "Фото: {source}",
@@ -2372,6 +2382,7 @@ export const EXTRA_STRINGS: Record<LangCode, ExtraStrings> = {
     fullStoryFrom: "完整新闻来自 {source}",
     bodyUnavailable:
       "无法从 {source} 加载这篇新闻的全文。上面的摘要是出版商自己的通讯稿文本——您可以在来源处阅读完整新闻。",
+    bodyShownInOriginal: "全文以{language}显示——{target}翻译暂不可用。",
     moreFromSource: "更多来自 {source} 的新闻",
     moreOnTopic: "更多关于此话题的新闻",
     photoCredit: "图片：{source}",
