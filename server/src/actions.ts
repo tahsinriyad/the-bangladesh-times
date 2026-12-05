@@ -1524,17 +1524,37 @@ async function translateAndCache(
 }
 
 // The portal defaults to English and Bangla is its second language, so
-// every refresh pre-translates EVERY cached story that still lacks a
+// every refresh pre-translates cached stories that still lack a
 // translation, both ways — Bangla stories into English, English stories
-// into Bangla — in parallel batches of 24 until none are left. There is
-// no per-refresh cap: full coverage is the goal, so English mode never
-// has to fall back to Bangla text. Other languages still translate on
-// demand via translateArticles. A failed batch is retried once in-run
-// after a short pause (the inference channel rate-limits bursts, and a
-// pause lets later batches through); a batch that still fails is
-// logged and left untranslated, so the next refresh retries it — never
-// silently skipped; a translation problem must still never fail the
-// refresh itself.
+// into Bangla — newest first, so fresh news is covered promptly and
+// the backfill works through the older cache over successive refreshes.
+// Other languages still translate on demand via translateArticles.
+//
+// C5 (Batch C): this used to be unbounded — up to 1,000 passes of 96
+// stories per direction per 15-minute refresh, in 4 parallel chunks,
+// with split-and-retry on failure. On Groq's free tier that stampeded
+// straight into HTTP 429, and every retry/split multiplied the calls
+// exactly when the provider was rate-limiting, so almost nothing got
+// translated (93/3,076 English cached) while the quota burned. Now:
+// one bounded pass per direction per refresh (96 stories), chunks of
+// 12 sent sequentially with a pause between them, no split-or-retry
+// on a rate-limit — a 429 stops ALL translation work for this
+// refresh and arms a 10-minute cooldown (module-level, so a warm
+// serverless instance or the Muse runtime honours it; a cold start
+// is still bounded by the per-refresh cap). A non-429 failure still
+// splits an oversized batch once, as before.
+const PRETRANSLATE_PER_DIRECTION = 96;
+const PRETRANSLATE_CHUNK = 12;
+const PRETRANSLATE_CHUNK_DELAY_MS = 1500;
+const PRETRANSLATE_COOLDOWN_MS = 10 * 60 * 1000;
+let preTranslateCooldownUntil = 0;
+
+function isRateLimitError(err: unknown): boolean {
+  return (
+    err instanceof Error && /429|rate.?limit/i.test(err.message)
+  );
+}
+
 async function preTranslateRecent(ctx: Ctx): Promise<void> {
   // No translation provider on this deployment: there is nothing
   // to pre-translate, and attempting every batch would only burn
@@ -1543,83 +1563,83 @@ async function preTranslateRecent(ctx: Ctx): Promise<void> {
   // nothing — the admin Health page reports not_configured with
   // the exact variable to add.
   if (!ctx.inference.configured) return;
+  if (Date.now() < preTranslateCooldownUntil) return;
   const db = ctx.db();
   const directions = [
     ["bn", "en"],
     ["en", "bn"],
   ] as const;
-  // Directions alternate pass by pass, so a burst limit in one
-  // direction can never starve the other: every refresh advances both.
-  const exhausted = new Set<string>();
-  // Safety bound only against a pathological loop; each pass moves up
-  // to 96 stories per direction, so this still covers tens of
-  // thousands of stories per refresh.
-  for (let pass = 0; pass < 1000 && exhausted.size < directions.length; pass++) {
-    // Alternate which direction goes first each pass, so a run whose
-    // inference budget runs out mid-way never starves the same
-    // direction twice.
-    const ordered =
-      pass % 2 === 0 ? directions : [directions[1], directions[0]];
-    for (const [from, to] of ordered) {
-      if (exhausted.has(to)) continue;
-      const rows = await db
-        .select()
-        .from(schema.articles)
-        .where(
-          and(
-            eq(schema.articles.language, from),
-            sql`${schema.articles.id} NOT IN (SELECT article_id FROM article_translations WHERE lang = ${to})`,
-          ),
-        )
-        .orderBy(desc(schema.articles.publishedAt))
-        .limit(96);
-      if (rows.length === 0) {
-        exhausted.add(to);
-        continue;
-      }
-      const chunks: ArticleRow[][] = [];
-      for (let i = 0; i < rows.length; i += 24) {
-        chunks.push(rows.slice(i, i + 24));
-      }
-      // A batch can fail because the model's answer overflows (long
-      // summaries, many stories) or because the inference channel
-      // rate-limits bursts. Split a failed batch in half and retry the
-      // halves — recursively — so one oversized batch never costs the
-      // whole direction; a small batch gets one retry after a pause
-      // before the failure is surfaced, logged and deferred.
-      const attempt = async (chunk: ArticleRow[]): Promise<void> => {
+  for (const [from, to] of directions) {
+    const rows = await db
+      .select()
+      .from(schema.articles)
+      .where(
+        and(
+          eq(schema.articles.language, from),
+          sql`${schema.articles.id} NOT IN (SELECT article_id FROM article_translations WHERE lang = ${to})`,
+        ),
+      )
+      .orderBy(desc(schema.articles.publishedAt))
+      .limit(PRETRANSLATE_PER_DIRECTION);
+    if (rows.length === 0) continue;
+    const chunks: ArticleRow[][] = [];
+    for (let i = 0; i < rows.length; i += PRETRANSLATE_CHUNK) {
+      chunks.push(rows.slice(i, i + PRETRANSLATE_CHUNK));
+    }
+    // Sequential, with a pause between chunks: a burst of parallel
+    // calls is what trips the provider's per-minute limit.
+    // A batch can fail because the model's answer overflows (long
+    // summaries, many stories) or because the inference channel
+    // rate-limits bursts. Split an oversized batch in half and retry
+    // the halves — recursively — so one oversized batch never costs
+    // the whole direction; a small batch gets one retry after a
+    // pause before the failure is surfaced, logged and deferred.
+    // A rate-limit is never split or retried: it stops this
+    // direction (and the other one — see below) for this refresh.
+    const attempt = async (chunk: ArticleRow[]): Promise<boolean> => {
+      try {
+        await translateAndCache(ctx, to, chunk);
+        return true;
+      } catch (err) {
+        if (isRateLimitError(err)) return false;
+        if (chunk.length > 6) {
+          const mid = Math.ceil(chunk.length / 2);
+          const first = await attempt(chunk.slice(0, mid));
+          if (!first) return false;
+          return attempt(chunk.slice(mid));
+        }
+        await new Promise((resolve) => setTimeout(resolve, 2000));
         try {
           await translateAndCache(ctx, to, chunk);
-        } catch (err) {
-          if (chunk.length > 6) {
-            const mid = Math.ceil(chunk.length / 2);
-            await attempt(chunk.slice(0, mid));
-            await attempt(chunk.slice(mid));
-            return;
-          }
-          await new Promise((resolve) => setTimeout(resolve, 2000));
-          try {
-            await translateAndCache(ctx, to, chunk);
-          } catch {
-            throw err;
-          }
-        }
-      };
-      const results = await Promise.allSettled(chunks.map(attempt));
-      const failed = results.filter((r) => r.status === "rejected");
-      if (failed.length > 0) {
-        for (const f of failed) {
+          return true;
+        } catch (retryErr) {
+          if (isRateLimitError(retryErr)) return false;
           console.error(
             `preTranslate ${from}->${to} batch failed; will retry next refresh:`,
-            f.status === "rejected" ? f.reason : "unknown",
+            retryErr,
           );
+          return true;
         }
-        // Stop this direction for this refresh: the failed stories stay
-        // untranslated and the next refresh picks them up again. The
-        // other direction still gets its passes.
-        exhausted.add(to);
       }
+    };
+    let rateLimited = false;
+    for (const chunk of chunks) {
+      const ok = await attempt(chunk);
+      if (!ok) {
+        // Rate-limited: arm the cooldown and stop everything — the
+        // other direction would hit the same limit.
+        preTranslateCooldownUntil = Date.now() + PRETRANSLATE_COOLDOWN_MS;
+        console.error(
+          `preTranslate ${from}->${to} rate-limited; translation paused for ${PRETRANSLATE_COOLDOWN_MS / 60000} minutes.`,
+        );
+        rateLimited = true;
+        break;
+      }
+      await new Promise((resolve) =>
+        setTimeout(resolve, PRETRANSLATE_CHUNK_DELAY_MS),
+      );
     }
+    if (rateLimited) return;
   }
 }
 

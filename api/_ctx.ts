@@ -113,9 +113,20 @@ async function completeWithOpenAI<T>(
 
   // One retry on a failed call (usually a malformed JSON reply), then
   // the error surfaces to the caller — never a synthesized translation.
+  // C5 (Batch C): never retry a rate-limit (HTTP 429). Retrying a
+  // 429 doubles the calls exactly when the provider is telling us
+  // to stop, and preTranslateRecent's split-and-retry did the same —
+  // together they stampeded Groq's free tier until almost nothing
+  // got translated (93/3,076 English cached).
   try {
     return await callOnce();
-  } catch {
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      /HTTP 429|rate.?limit/i.test(err.message)
+    ) {
+      throw err;
+    }
     return await callOnce();
   }
 }
