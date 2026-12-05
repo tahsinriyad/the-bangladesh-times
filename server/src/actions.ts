@@ -1487,7 +1487,11 @@ async function translateAndCache(
       schema: z.object({
         items: z.array(
           z.object({
-            id: z.number(),
+            // z.coerce: the OpenRouter free model answers ids as
+            // JSON strings ("1421717") — a plain z.number() rejects
+            // the whole reply. Coercion accepts both forms; the
+            // .int() still rejects anything that is not an id.
+            id: z.coerce.number().int(),
             title: z.string(),
             description: z.string(),
             topic: z.string().nullable(),
@@ -2263,7 +2267,9 @@ async function translateBodyAndCache(
       {
         schema: z.object({
           items: z.array(
-            z.object({ index: z.number(), text: z.string() }),
+            // z.coerce: like translateAndCache's id above, the model
+            // may answer the index as a JSON string ("0").
+            z.object({ index: z.coerce.number().int(), text: z.string() }),
           ),
         }),
       },

@@ -116,7 +116,8 @@ async function completeWithOpenAI<T>(
           .map((k) => `"${k}"`)
           .join(", ")}`
       : " matching the requested fields") +
-    ", one entry per input item, keeping each item's id/index unchanged.";
+    ", one entry per input item, keeping each item's id/index unchanged. " +
+    "Keep numeric fields (id, index) as JSON numbers, not strings.";
 
   const callOnce = async (): Promise<T> => {
     const res = await fetch(`${baseUrl}/chat/completions`, {
