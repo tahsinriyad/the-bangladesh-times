@@ -7,11 +7,20 @@
 // (cron-job.org, `*/15 * * * *`) with the CRON_SECRET bearer header —
 // see DEPLOY-VERCEL.md.
 //
-// The handler itself only checks the secret and hands the job to the
-// portal's actions endpoint (the refreshFeed action), so the refresh
-// logic lives in exactly one place.
+// The handler only checks the secret and dispatches the refreshFeed
+// action IN PROCESS — the refresh logic lives in exactly one place
+// (server/src/actions.ts), and dispatching it directly keeps the
+// whole refresh inside this function's own time budget. The old code
+// handed the job to the actions endpoint over HTTP (invokeAction),
+// which runs under the /api/actions 60-second cap — so a refresh
+// that needed more than 60 seconds died mid-way with a Vercel
+// Runtime Timeout (7 times in the Dec 2026 logs), even though this
+// function allows 300 seconds.
 
-import { invokeAction, isAuthorizedCron, type VercelReq, type VercelRes } from "../_lib.js";
+import { Actions } from "../../server/src/actions.js";
+import { createDispatcher } from "../../server/src/portal-context.js";
+import { createVercelCtx } from "../_ctx.js";
+import { isAuthorizedCron, type VercelReq, type VercelRes } from "../_lib.js";
 
 export const config = { maxDuration: 300 };
 
@@ -27,6 +36,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   // minutes after the setup verification refresh at 22:49). The
   // scheduled run must actually fetch, every 15 minutes; the 30-minute
   // gate still applies to on-open refreshes from visitors.
-  const result = await invokeAction("refreshFeed", { force: true });
-  res.status(result.ok ? 200 : result.status).send(result.body);
+  const dispatch = createDispatcher(Actions, () => createVercelCtx(req));
+  const result = await dispatch("refreshFeed", { force: true });
+  res.status(result.status).send(result.body);
 }
