@@ -36,7 +36,7 @@ let cachedDb: PortalDb | null = null;
 
 type ProxyQuery = { sql: string; params: unknown[] };
 
-async function proxyRun(queries: ProxyQuery[]): Promise<{ rows: unknown[][] }[]> {
+async function proxyRun(queries: ProxyQuery[], batch = false): Promise<{ rows: unknown[][] }[]> {
   const url = process.env.D1_PROXY_URL;
   const secret = process.env.D1_PROXY_SECRET;
   if (!url || !secret) {
@@ -52,6 +52,11 @@ async function proxyRun(queries: ProxyQuery[]): Promise<{ rows: unknown[][] }[]>
       authorization: `Bearer ${secret}`,
     },
     body: JSON.stringify({
+      // db.batch() maps to D1's transactional batch: one round trip
+      // inside the Worker instead of hundreds of sequential prepares
+      // (a post-freeze refresh upserts hundreds of stories and timed
+      // out the 60s actions function when run sequentially).
+      batch,
       queries: queries.map((q) => ({
         sql: q.sql,
         // JSON cannot carry bigint/undefined; SQLite params here are
@@ -91,6 +96,7 @@ function getD1Db(): PortalDb {
         const slice = queries.slice(i, i + 400);
         const results = await proxyRun(
           slice.map((q) => ({ sql: q.sql, params: q.params })),
+          true,
         );
         out.push(
           ...results.map((r, j) =>
