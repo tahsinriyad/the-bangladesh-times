@@ -84,14 +84,23 @@ function getD1Db(): PortalDb {
       return { rows: result.rows };
     },
     async (queries) => {
-      const results = await proxyRun(
-        queries.map((q) => ({ sql: q.sql, params: q.params })),
-      );
-      return results.map((r, i) =>
-        queries[i].method === "get"
-          ? { rows: r.rows[0] as never }
-          : { rows: r.rows },
-      );
+      // The proxy caps one request at 500 statements; a refresh
+      // after a long freeze can batch thousands of upserts.
+      const out: { rows: never }[] = [];
+      for (let i = 0; i < queries.length; i += 400) {
+        const slice = queries.slice(i, i + 400);
+        const results = await proxyRun(
+          slice.map((q) => ({ sql: q.sql, params: q.params })),
+        );
+        out.push(
+          ...results.map((r, j) =>
+            slice[j].method === "get"
+              ? { rows: r.rows[0] as never }
+              : { rows: r.rows as never },
+          ),
+        );
+      }
+      return out;
     },
     { schema },
   );

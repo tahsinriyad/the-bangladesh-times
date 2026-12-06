@@ -1222,8 +1222,9 @@ async function doRefresh(ctx: Ctx): Promise<{ added: number; failedFeeds: string
       publishedAt: Date;
     }
   >();
-  for (let i = 0; i < fresh.length; i += 400) {
-    const chunk = fresh.slice(i, i + 400);
+  // D1 allows at most 100 bound parameters per statement.
+  for (let i = 0; i < fresh.length; i += 90) {
+    const chunk = fresh.slice(i, i + 90);
     const rows = await db
       .select({
         url: schema.articles.url,
