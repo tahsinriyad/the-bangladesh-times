@@ -28,9 +28,21 @@ if (!url) {
 const client = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN });
 const drizzleDir = join(dirname(fileURLToPath(import.meta.url)), "..", "drizzle");
 
-await client.execute(
-  "CREATE TABLE IF NOT EXISTS _portal_migrations (name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)",
+// Read-first ledger check: CREATE TABLE IF NOT EXISTS is still a write,
+// and Turso blocks ALL writes when the org exceeds its monthly quota —
+// which made every Vercel build fail in Dec 2026 even though no
+// migration was pending. When the ledger exists and nothing is
+// pending, this script must perform zero writes so deploys still work
+// while the database is write-blocked. (Pending migrations against a
+// blocked DB still fail loudly at the apply step, as they should.)
+const ledger = await client.execute(
+  "SELECT name FROM sqlite_master WHERE type='table' AND name='_portal_migrations'",
 );
+if (ledger.rows.length === 0) {
+  await client.execute(
+    "CREATE TABLE IF NOT EXISTS _portal_migrations (name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)",
+  );
+}
 const done = await client.execute("SELECT name FROM _portal_migrations");
 const applied = new Set(done.rows.map((r) => String(r.name)));
 
