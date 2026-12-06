@@ -1,6 +1,6 @@
 {
  "$schema": "https://openapi.vercel.sh/vercel.json",
- "buildCommand": "if [ -n \"$TURSO_DATABASE_URL\" ]; then node deploy/migrate.mjs && node deploy/seed-originals.mjs; else echo \"no Turso URL in this environment, skipping migrations\"; fi",
+ "buildCommand": "if [ -n \"$D1_PROXY_URL\" ] || [ -n \"$TURSO_DATABASE_URL\" ]; then node deploy/migrate.mjs && node deploy/seed-originals.mjs; else echo \"no database configured in this environment, skipping migrations\"; fi",
  "crons": [
   {
    "path": "/api/cron/morning-briefing",
