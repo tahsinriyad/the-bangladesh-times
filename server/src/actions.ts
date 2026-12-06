@@ -1200,18 +1200,52 @@ async function doRefresh(ctx: Ctx): Promise<{ added: number; failedFeeds: string
     }
   }
 
-  const existing = await db
-    .select({ url: schema.articles.url })
-    .from(schema.articles);
-  const existingUrls = new Set(existing.map((r) => r.url));
+  // Turso bills every row scanned and every row written, monthly per
+  // organisation — and the free plan blocks ALL writes once any single
+  // metric is exceeded. The old code scanned the whole articles table
+  // and re-upserted EVERY fetched story on every 15-minute refresh
+  // (fetchedAt: now alone rewrote each row), which burned the monthly
+  // write quota in ~3 days and took the site's news down in Dec 2026.
+  // Now only the stories in this refresh's feed response are looked
+  // up — url is UNIQUE, so these are indexed lookups, not a table
+  // scan — and only new or actually-changed rows are written at all.
+  // Unchanged stories cost zero writes. A publisher correcting a
+  // story still flows through, because the changed fields differ.
+  const existingByUrl = new Map<
+    string,
+    {
+      title: string;
+      description: string;
+      author: string | null;
+      imageUrl: string | null;
+      topic: string | null;
+      publishedAt: Date;
+    }
+  >();
+  for (let i = 0; i < fresh.length; i += 400) {
+    const chunk = fresh.slice(i, i + 400);
+    const rows = await db
+      .select({
+        url: schema.articles.url,
+        title: schema.articles.title,
+        description: schema.articles.description,
+        author: schema.articles.author,
+        imageUrl: schema.articles.imageUrl,
+        topic: schema.articles.topic,
+        publishedAt: schema.articles.publishedAt,
+      })
+      .from(schema.articles)
+      .where(inArray(schema.articles.url, chunk.map((c) => c.url)));
+    for (const row of rows) existingByUrl.set(row.url, row);
+  }
   const now = new Date();
-  const newCount = fresh.filter((item) => !existingUrls.has(item.url)).length;
+  const newCount = fresh.filter((item) => !existingByUrl.has(item.url)).length;
 
-  // Upsert every fetched story: new ones are inserted, known ones get their
-  // summary, photo and byline refreshed (publishers correct stories, and a
-  // parser improvement then repairs rows cached by an older build). Section
-  // and source stay with whichever feed claimed the story first.
-  const statements: BatchItem<"sqlite">[] = fresh.map((item) => {
+  // New stories are inserted; known ones are only rewritten when
+  // their content actually changed. Section and source stay with
+  // whichever feed claimed the story first.
+  const statements: BatchItem<"sqlite">[] = [];
+  for (const item of fresh) {
     const values = {
       url: item.url,
       title: item.title.slice(0, 500),
@@ -1226,31 +1260,44 @@ async function doRefresh(ctx: Ctx): Promise<{ added: number; failedFeeds: string
       fetchedAt: now,
       updatedAt: now,
     };
-    return db
-      .insert(schema.articles)
-      .values(values)
-      .onConflictDoUpdate({
-        target: schema.articles.url,
-        set: {
-          title: values.title,
-          description: values.description,
-          author: values.author,
-          imageUrl: values.imageUrl,
-          topic: values.topic,
-          publishedAt: values.publishedAt,
-          fetchedAt: now,
-          // Bump updatedAt only when the stored copy actually
-          // changed — a refresh that re-stores identical content
-          // must not move dateModified. `IS NOT` is null-safe in
-          // SQLite, so NULL vs text compares correctly. C1 (Batch
-          // C): a NULL updatedAt is also healed to now — the old
-          // CASE kept NULL forever on unchanged rows, which is how
-          // the live table ended up with NULL rows that 500'd the
-          // Bangla tab.
-          updatedAt: sql`case when ${schema.articles.updatedAt} is null then ${now} when ${schema.articles.title} is not excluded.title or ${schema.articles.description} is not excluded.description or ${schema.articles.author} is not excluded.author or ${schema.articles.imageUrl} is not excluded.image_url or ${schema.articles.topic} is not excluded.topic then ${now} else ${schema.articles.updatedAt} end`,
-        },
-      });
-  });
+    const prev = existingByUrl.get(item.url);
+    if (prev) {
+      const unchanged =
+        prev.title === values.title &&
+        prev.description === values.description &&
+        (prev.author ?? null) === (values.author ?? null) &&
+        (prev.imageUrl ?? null) === (values.imageUrl ?? null) &&
+        (prev.topic ?? null) === (values.topic ?? null) &&
+        prev.publishedAt.getTime() === values.publishedAt.getTime();
+      if (unchanged) continue;
+    }
+    statements.push(
+      db
+        .insert(schema.articles)
+        .values(values)
+        .onConflictDoUpdate({
+          target: schema.articles.url,
+          set: {
+            title: values.title,
+            description: values.description,
+            author: values.author,
+            imageUrl: values.imageUrl,
+            topic: values.topic,
+            publishedAt: values.publishedAt,
+            fetchedAt: now,
+            // Bump updatedAt only when the stored copy actually
+            // changed — a refresh that re-stores identical content
+            // must not move dateModified. `IS NOT` is null-safe in
+            // SQLite, so NULL vs text compares correctly. C1 (Batch
+            // C): a NULL updatedAt is also healed to now — the old
+            // CASE kept NULL forever on unchanged rows, which is how
+            // the live table ended up with NULL rows that 500'd the
+            // Bangla tab.
+            updatedAt: sql`case when ${schema.articles.updatedAt} is null then ${now} when ${schema.articles.title} is not excluded.title or ${schema.articles.description} is not excluded.description or ${schema.articles.author} is not excluded.author or ${schema.articles.imageUrl} is not excluded.image_url or ${schema.articles.topic} is not excluded.topic then ${now} else ${schema.articles.updatedAt} end`,
+          },
+        }),
+    );
+  }
 
   // No retention prune: stories stay until the MAX_ARTICLES cap pushes
   // the oldest out (the cap cleanup below also removes any bookmark,
@@ -1270,171 +1317,41 @@ async function doRefresh(ctx: Ctx): Promise<{ added: number; failedFeeds: string
 
   // Cap the cache at the newest MAX_ARTICLES stories, then drop any
   // bookmark / history rows the cap left pointing at deleted stories.
-  await db.run(
-    sql`DELETE FROM articles WHERE id IN (
+  // The cap is 50,000 and the cache holds ~6,000, so these DELETEs
+  // are normally no-ops — but each one still scans the whole articles
+  // table on every refresh. Only run them when the count actually
+  // exceeds the cap.
+  if ((await articleCount(ctx)) > MAX_ARTICLES) {
+    await db.run(
+      sql`DELETE FROM articles WHERE id IN (
       SELECT id FROM articles ORDER BY published_at DESC LIMIT -1 OFFSET ${MAX_ARTICLES}
     )`,
-  );
-  await db.run(
-    sql`DELETE FROM bookmarks WHERE article_id NOT IN (SELECT id FROM articles)`,
-  );
-  await db.run(
-    sql`DELETE FROM read_history WHERE article_id NOT IN (SELECT id FROM articles)`,
-  );
-  await db.run(
-    sql`DELETE FROM article_translations WHERE article_id NOT IN (SELECT id FROM articles)`,
-  );
-  await db.run(
-    sql`DELETE FROM article_bodies WHERE article_id NOT IN (SELECT id FROM articles)`,
-  );
-
-  // Re-clean stored summaries too: a row cached by an older parser (or a
-  // feed variant the parse-time strip missed) loses its read-more tail
-  // here, even when the story is no longer in the current feed response.
-  const tailRows = await db
-    .select({
-      id: schema.articles.id,
-      description: schema.articles.description,
-    })
-    .from(schema.articles)
-    .where(
-      or(
-        like(schema.articles.description, "% Details"),
-        like(schema.articles.description, "%Continue reading%"),
-        like(schema.articles.description, "%বিস্তারিত"),
-      ),
     );
-  const cleanups: BatchItem<"sqlite">[] = [];
-  for (const row of tailRows) {
-    const cleaned = stripFeedTail(row.description);
-    if (cleaned !== row.description) {
-      cleanups.push(
-        db
-          .update(schema.articles)
-          .set({ description: cleaned })
-          .where(eq(schema.articles.id, row.id)),
-      );
-    }
-  }
-  const [firstCleanup, ...restCleanups] = cleanups;
-  if (firstCleanup) await db.batch([firstCleanup, ...restCleanups]);
-
-  // Same repair for Google News cluster descriptions already stored:
-  // rows ingested before the parse fix carry the headline + publisher
-  // name + other stories' headlines as their "summary", and most have
-  // rotated out of the feeds, so re-ingest will never reach them. The
-  // stored source is the item's own <source> name, so the parse rule
-  // (cut at the name; drop what is only the headline) applies as-is.
-  const gnRows = await db
-    .select({
-      id: schema.articles.id,
-      title: schema.articles.title,
-      description: schema.articles.description,
-      source: schema.articles.source,
-    })
-    .from(schema.articles)
-    .where(
-      and(
-        like(schema.articles.url, "https://news.google.com/%"),
-        ne(schema.articles.description, ""),
-      ),
+    await db.run(
+      sql`DELETE FROM bookmarks WHERE article_id NOT IN (SELECT id FROM articles)`,
     );
-  const gnFixes: BatchItem<"sqlite">[] = [];
-  for (const row of gnRows) {
-    const at = row.description.indexOf(row.source);
-    if (at < 0) continue;
-    let cleaned = row.description.slice(0, at).trim();
-    if (cleaned === row.title) cleaned = "";
-    if (cleaned !== row.description) {
-      gnFixes.push(
-        db
-          .update(schema.articles)
-          .set({ description: cleaned })
-          .where(eq(schema.articles.id, row.id)),
-      );
-    }
-  }
-  for (let i = 0; i < gnFixes.length; i += 200) {
-    const chunk = gnFixes.slice(i, i + 200);
-    const [firstChunk, ...restChunk] = chunk;
-    if (firstChunk) await db.batch([firstChunk, ...restChunk]);
+    await db.run(
+      sql`DELETE FROM read_history WHERE article_id NOT IN (SELECT id FROM articles)`,
+    );
+    await db.run(
+      sql`DELETE FROM article_translations WHERE article_id NOT IN (SELECT id FROM articles)`,
+    );
+    await db.run(
+      sql`DELETE FROM article_bodies WHERE article_id NOT IN (SELECT id FROM articles)`,
+    );
   }
 
-  // Re-ingest pass for rows cached by older parsers: fully decode any
-  // doubly-encoded entities still sitting in stored titles, summaries
-  // and topics, and normalise stored topic lists. Only rows that carry
-  // an entity spelling or a topic are touched, and only when the
-  // cleaned value actually differs.
-  const entityRows = await db
-    .select({
-      id: schema.articles.id,
-      title: schema.articles.title,
-      description: schema.articles.description,
-      topic: schema.articles.topic,
-    })
-    .from(schema.articles)
-    .where(
-      or(
-        like(schema.articles.title, "%&%"),
-        like(schema.articles.description, "%&%"),
-        sql`${schema.articles.topic} IS NOT NULL`,
-      ),
-    );
-  const recleans: BatchItem<"sqlite">[] = [];
-  for (const row of entityRows) {
-    const title = cleanText(row.title).slice(0, 500);
-    const description = stripFeedTail(cleanText(row.description));
-    const topic = normalizeTopic(row.topic ? cleanText(row.topic) : null);
-    if (
-      title !== row.title ||
-      description !== row.description ||
-      topic !== row.topic
-    ) {
-      recleans.push(
-        db
-          .update(schema.articles)
-          .set({ title, description, topic })
-          .where(eq(schema.articles.id, row.id)),
-      );
-    }
-  }
-  for (let i = 0; i < recleans.length; i += 200) {
-    const chunk = recleans.slice(i, i + 200);
-    const [firstChunk, ...restChunk] = chunk;
-    if (firstChunk) await db.batch([firstChunk, ...restChunk]);
-  }
-
-  // Same repair for photos: rows cached before the rendition upgrade
-  // still point at the small BBC / Dhaka Tribune files. Swap each stored
-  // URL for the larger rendition of the same photo, so the whole cache —
-  // not just stories still on the wires — renders sharp.
-  const imageRows = await db
-    .select({ id: schema.articles.id, imageUrl: schema.articles.imageUrl })
-    .from(schema.articles)
-    .where(
-      or(
-        like(schema.articles.imageUrl, "%ichef.bbci.co.uk%"),
-        like(schema.articles.imageUrl, "%ecdn.dhakatribune.net%"),
-      ),
-    );
-  const imageFixes: BatchItem<"sqlite">[] = [];
-  for (const row of imageRows) {
-    if (!row.imageUrl) continue;
-    const upgraded = upgradeImageUrl(row.imageUrl);
-    if (upgraded !== row.imageUrl) {
-      imageFixes.push(
-        db
-          .update(schema.articles)
-          .set({ imageUrl: upgraded })
-          .where(eq(schema.articles.id, row.id)),
-      );
-    }
-  }
-  for (let i = 0; i < imageFixes.length; i += 200) {
-    const chunk = imageFixes.slice(i, i + 200);
-    const [firstChunk, ...restChunk] = chunk;
-    if (firstChunk) await db.batch([firstChunk, ...restChunk]);
-  }
+  // NOTE (Dec 2026, Turso quota fix): the per-refresh repair scans
+  // that used to live here — re-cleaning read-more tails, Google News
+  // cluster descriptions, doubly-encoded entities and small BBC /
+  // Dhaka Tribune photos across the WHOLE table on every refresh —
+  // are gone. They were one-time migrations for rows cached by older
+  // parsers; the live data is already clean (verified: 0 tail rows,
+  // 0 entity rows, 3 Google News rows), and each scan cost a full
+  // table read every 15 minutes. Parse-time cleaning at ingest
+  // (cleanText / stripFeedTail / upgradeImageUrl) keeps new rows
+  // clean. If a future parser change ever needs a backfill again, run
+  // it as a one-off script — never inside the hot refresh path.
 
   await preTranslateRecent(ctx);
 
@@ -1556,7 +1473,7 @@ async function translateAndCache(
 // serverless instance or the Muse runtime honours it; a cold start
 // is still bounded by the per-refresh cap). A non-429 failure still
 // splits an oversized batch once, as before.
-const PRETRANSLATE_PER_DIRECTION = 96;
+const PRETRANSLATE_PER_DIRECTION = 48;
 const PRETRANSLATE_CHUNK = 12;
 const PRETRANSLATE_CHUNK_DELAY_MS = 1500;
 const PRETRANSLATE_COOLDOWN_MS = 10 * 60 * 1000;
@@ -1583,12 +1500,22 @@ async function preTranslateRecent(ctx: Ctx): Promise<void> {
     ["en", "bn"],
   ] as const;
   for (const [from, to] of directions) {
+    // Only recent stories are pre-translated: the front page shows
+    // the last few days, and older stories translate on demand when a
+    // reader opens them (translateArticles). Bounding the window keeps
+    // the per-refresh scan and the translation writes small — the
+    // unbounded version pre-translated the whole backlog on every
+    // refresh, which helped burn the monthly Turso quota in Dec 2026.
     const rows = await db
       .select()
       .from(schema.articles)
       .where(
         and(
           eq(schema.articles.language, from),
+          gte(
+            schema.articles.publishedAt,
+            new Date(Date.now() - 7 * 24 * 60 * 60 * 1000),
+          ),
           sql`${schema.articles.id} NOT IN (SELECT article_id FROM article_translations WHERE lang = ${to})`,
         ),
       )

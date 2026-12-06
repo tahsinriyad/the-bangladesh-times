@@ -3974,12 +3974,13 @@ function PushSubscribeButton() {
 // footer at the bottom of its own scroll area instead, so every footer
 // link, the source logos and the developer credit are reachable from
 // inside a story too.
-// Official Facebook Page of The Bangladesh Times. The footer button
-// always links here unless the admin set a different Facebook URL in
-// Admin → Settings — that field is currently empty, so without this
-// fallback the button would never render at all.
+// Official Facebook Page of The Bangladesh Times (recreated Dec 2026
+// as thebangladeshtimesglobal after the original Page vanished). The
+// footer button always links here unless the admin set a different
+// Facebook URL in Admin → Settings — that field is currently empty,
+// so without this fallback the button would never render at all.
 const FACEBOOK_PAGE_URL =
-  "https://www.facebook.com/TheBangladeshTimesOfficial";
+  "https://www.facebook.com/thebangladeshtimesglobal";
 
 // The official Facebook "f" logo mark (Meta's f glyph, simple-icons
 // path), drawn white on Facebook blue inside the footer button.
