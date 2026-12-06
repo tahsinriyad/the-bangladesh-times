@@ -10,7 +10,7 @@
 // Articles are published immediately, bylined to The Bangladesh Times
 // newsroom, dated at seed time (5 December 2026 for this batch).
 
-import { createClient } from "@libsql/client";
+import { createDbClient } from "./db-client.mjs";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,13 +30,11 @@ if (!Array.isArray(articles) || articles.length === 0) {
   process.exit(0);
 }
 
-const url = process.env.TURSO_DATABASE_URL ?? process.env.DATABASE_URL;
-if (!url) {
-  console.log("seed-originals: no database URL, skipping.");
+const client = createDbClient();
+if (!client) {
+  console.log("seed-originals: no database configured, skipping.");
   process.exit(0);
 }
-
-const client = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN });
 const now = Date.now();
 let inserted = 0;
 let skipped = 0;

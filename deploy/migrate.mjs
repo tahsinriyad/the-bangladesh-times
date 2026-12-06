@@ -12,20 +12,18 @@
 // Safe to re-run: a _portal_migrations ledger table records which
 // files have been applied, and applied files are skipped.
 
-import { createClient } from "@libsql/client";
+import { createDbClient } from "./db-client.mjs";
 import { readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const url = process.env.TURSO_DATABASE_URL ?? process.env.DATABASE_URL;
-if (!url) {
+const client = createDbClient();
+if (!client) {
   console.error(
-    "Set TURSO_DATABASE_URL (and TURSO_AUTH_TOKEN) or DATABASE_URL first — see DEPLOY-VERCEL.md.",
+    "Set D1_PROXY_URL (and D1_PROXY_SECRET) or TURSO_DATABASE_URL first — see DEPLOY-VERCEL.md.",
   );
   process.exit(1);
 }
-
-const client = createClient({ url, authToken: process.env.TURSO_AUTH_TOKEN });
 const drizzleDir = join(dirname(fileURLToPath(import.meta.url)), "..", "drizzle");
 
 // Read-first ledger check: CREATE TABLE IF NOT EXISTS is still a write,
@@ -44,7 +42,7 @@ if (ledger.rows.length === 0) {
   );
 }
 const done = await client.execute("SELECT name FROM _portal_migrations");
-const applied = new Set(done.rows.map((r) => String(r.name)));
+const applied = new Set(done.rows.map((r) => String(r[0])));
 
 const files = (await readdir(drizzleDir))
   .filter((f) => f.endsWith(".sql"))
@@ -59,7 +57,13 @@ for (const file of files) {
   const sql = await readFile(join(drizzleDir, file), "utf8");
   const statements = sql
     .split("--> statement-breakpoint")
-    .map((s) => s.trim())
+    .map((s) =>
+      s
+        .split("\n")
+        .filter((line) => !line.trim().startsWith("--"))
+        .join("\n")
+        .trim(),
+    )
     .filter((s) => s.length > 0);
   // Batch C: a chunk with two statements used to reach Turso as one
   // string and fail the whole Vercel build with a cryptic
