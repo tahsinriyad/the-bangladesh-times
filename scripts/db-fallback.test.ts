@@ -93,6 +93,7 @@ let prerender: typeof import("../api/prerender.js").default;
 let sitemapNews: typeof import("../api/sitemap-news.js").default;
 let health: typeof import("../api/health.js").default;
 let runBackup: typeof import("../deploy/backup.js").runBackup;
+let clearReadCache: typeof import("../server/src/read-cache.js").clearReadCache;
 
 beforeAll(async () => {
   await applyMigrations(primaryClient);
@@ -155,6 +156,7 @@ beforeAll(async () => {
   sitemapNews = (await import("../api/sitemap-news.js")).default;
   health = (await import("../api/health.js")).default;
   runBackup = (await import("../deploy/backup.js")).runBackup;
+  clearReadCache = (await import("../server/src/read-cache.js")).clearReadCache;
 });
 
 afterAll(() => {
@@ -334,6 +336,57 @@ describe("sitemap-news includes own originals", () => {
     expect(sm.body).toContain("Story from primary");
     expect(sm.body).toContain("<news:name>The Bangladesh Times</news:name>");
     expect(sm.headers["cache-control"]).toContain("stale-if-error=86400");
+  });
+});
+
+describe("sitemap-news never empty while articles exist (frozen news)", () => {
+  test("48h window empty: latest stories served regardless of age, shorter cache", async () => {
+    reset("ok");
+    const frozen = Date.now() - 10 * 24 * 60 * 60 * 1000;
+    await primaryClient.execute({
+      sql: "UPDATE articles SET published_at = ? WHERE id = 1",
+      args: [frozen],
+    });
+    await primaryClient.execute({
+      sql: "UPDATE original_articles SET published_at = ?, created_at = ? WHERE id = 7",
+      args: [frozen, frozen],
+    });
+    try {
+      clearReadCache();
+      const sm = fakeRes();
+      await sitemapNews({ method: "GET", url: "/sitemap-news.xml", headers: {} }, sm as never);
+      expect(sm.statusCode).toBe(200);
+      expect(sm.body).toContain("Story from primary");
+      expect(sm.body).toContain("Own Original Headline");
+      expect((sm.body.match(/<url>/g) ?? []).length).toBe(2);
+      // Honest dates: the frozen publication date, not "now".
+      expect(sm.body).toContain(new Date(frozen).toISOString());
+      // Fallback TTL is shorter than the normal 900s.
+      expect(sm.headers["cache-control"]).toContain("max-age=300");
+      expect(sm.headers["cache-control"]).not.toContain("max-age=900");
+    } finally {
+      await seed(primaryClient, "primary");
+      clearReadCache();
+    }
+  });
+
+  test("truly empty (no articles at all): empty file is not long-cached", async () => {
+    reset("ok");
+    await primaryClient.execute("DELETE FROM article_bodies");
+    await primaryClient.execute("DELETE FROM articles");
+    await primaryClient.execute("DELETE FROM original_articles");
+    try {
+      clearReadCache();
+      const sm = fakeRes();
+      await sitemapNews({ method: "GET", url: "/sitemap-news.xml", headers: {} }, sm as never);
+      expect(sm.statusCode).toBe(200);
+      expect((sm.body.match(/<url>/g) ?? []).length).toBe(0);
+      expect(sm.headers["cache-control"]).toContain("max-age=60");
+      expect(sm.headers["cache-control"]).not.toContain("max-age=900");
+    } finally {
+      await seed(primaryClient, "primary");
+      clearReadCache();
+    }
   });
 });
 

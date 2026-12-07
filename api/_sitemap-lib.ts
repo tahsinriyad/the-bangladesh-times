@@ -42,6 +42,19 @@ export const SITEMAP_CACHE_CONTROL =
  *  it reads one row per URL by construction. It changes slowly
  *  (stories leaving the 48h news window), so it gets a longer edge
  *  TTL than the news file: fresh 1h, stale-while-revalidate 1 day. */
+/** Frozen-news fallback (48h window empty, latest stories served
+ *  instead): shorter fresh TTL so real fresh news replaces the
+ *  fallback within minutes once publishing resumes. */
+export const SITEMAP_NEWS_FALLBACK_CACHE_CONTROL =
+  "public, max-age=300, s-maxage=300, stale-while-revalidate=3600, stale-if-error=86400";
+
+/** Truly empty sitemap (no articles exist at all): never
+ *  long-cached — an empty file cached 15 min tells Google the
+ *  stories are gone and delays recovery (2026-12-08: news frozen
+ *  Dec 5, 48h window emptied, empty file served max-age=900). */
+export const SITEMAP_EMPTY_CACHE_CONTROL =
+  "public, max-age=60, s-maxage=60, stale-while-revalidate=300, stale-if-error=86400";
+
 export const SITEMAP_STORIES_CACHE_CONTROL =
   "public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400, stale-if-error=86400";
 
@@ -173,7 +186,13 @@ export type OriginalRow = Pick<
 export type SitemapData = {
   rows: FeedRow[];
   originals: OriginalRow[];
-  lastmod: string;
+  /** Honest lastmod: feed_state timestamp, or null when unknown.
+   *  Never fabricated as "now". */
+  lastmod: string | null;
+  /** News mode only: the 48h window was empty (publishing frozen)
+   *  and rows/originals are the latest stories regardless of age,
+   *  so sitemap-news.xml is never empty while articles exist. */
+  newsFallback?: boolean;
 };
 
 /**
@@ -260,7 +279,7 @@ export async function fetchSitemapData(
     );
   } catch (err) {
     if (required) throw err;
-    return { rows: [], originals: [], lastmod: new Date().toISOString() };
+    return { rows: [], originals: [], lastmod: null };
   }
 }
 
@@ -346,9 +365,46 @@ async function fetchSitemapDataUncached(
       .orderBy(desc(schema.originalArticles.publishedAt))
       .limit(5000);
   }
-  const lastmod = (await fetchSitemapLastmod()) ?? now.toISOString();
   rows = rows.filter((r) => !isJunkStory(r) && r.publishedAt <= now);
-  return { rows, originals, lastmod };
+  let newsFallback = false;
+  if (mode === "news" && rows.length === 0 && originals.length === 0) {
+    // Frozen publishing (e.g. write-blocked DB): the 48h window
+    // empties and an empty news sitemap tells Google the stories
+    // are gone. Fall back to the latest stories regardless of
+    // age (still capped at NEWS_LIMIT, still column-limited,
+    // hidden ids still excluded) — never empty while articles
+    // exist. Publication dates stay honest in the XML.
+    newsFallback = true;
+    rows = (
+      await db
+        .select(articleCols)
+        .from(schema.articles)
+        .where(
+          and(
+            lte(schema.articles.publishedAt, now),
+            ...(hiddenExcl ? [hiddenExcl] : []),
+          ),
+        )
+        .orderBy(desc(schema.articles.publishedAt))
+        .limit(NEWS_LIMIT)
+    ).filter((r) => !isJunkStory(r) && r.publishedAt <= now);
+    originals = await db
+      .select(originalCols)
+      .from(schema.originalArticles)
+      .where(
+        and(
+          eq(schema.originalArticles.status, "published"),
+          or(
+            isNull(schema.originalArticles.scheduledAt),
+            lte(schema.originalArticles.scheduledAt, now),
+          ),
+        ),
+      )
+      .orderBy(desc(schema.originalArticles.publishedAt))
+      .limit(NEWS_LIMIT);
+  }
+  const lastmod = await fetchSitemapLastmod();
+  return { rows, originals, lastmod, newsFallback };
 }
 
 /** Stories eligible for <news:news>: published within the last 48h. */
@@ -395,4 +451,29 @@ export function newsOriginals(
         (b.publishedAt ?? b.createdAt).getTime() -
         (a.publishedAt ?? a.createdAt).getTime(),
     );
+}
+
+/** Latest wire stories regardless of age (frozen-news fallback),
+ *  newest first, capped at the Google News limit. */
+export function latestRows(rows: FeedRow[], now: Date): FeedRow[] {
+  return rows.filter((r) => r.publishedAt <= now).slice(0, NEWS_LIMIT);
+}
+
+/** Latest published originals regardless of age (frozen-news
+ *  fallback); future-scheduled / future-dated ones never enter. */
+export function latestOriginals(
+  originals: OriginalRow[],
+  now: Date,
+): OriginalRow[] {
+  return originals
+    .filter((o) => {
+      if (o.scheduledAt && o.scheduledAt > now) return false;
+      return (o.publishedAt ?? o.createdAt) <= now;
+    })
+    .sort(
+      (a, b) =>
+        (b.publishedAt ?? b.createdAt).getTime() -
+        (a.publishedAt ?? a.createdAt).getTime(),
+    )
+    .slice(0, NEWS_LIMIT);
 }

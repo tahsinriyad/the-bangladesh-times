@@ -12,13 +12,25 @@
 // Database failure answers 503 (never an empty 200): the CDN then
 // serves its stale copy via stale-if-error, and Google retries
 // instead of concluding the stories are gone.
+//
+// Frozen publishing (48h window empty while articles exist, e.g.
+// a write-blocked database): the latest stories are served
+// regardless of age with their honest publication dates and a
+// shorter cache TTL — this file is never empty while articles
+// exist (2026-12-08: it emptied and the empty file was cached
+// max-age=900). A truly empty file (no articles at all) is
+// cached only 60s.
 
 import type { VercelReq, VercelRes } from "./_lib.js";
 import {
   NEWS_LIMIT,
   SITEMAP_CACHE_CONTROL,
+  SITEMAP_EMPTY_CACHE_CONTROL,
+  SITEMAP_NEWS_FALLBACK_CACHE_CONTROL,
   fetchSitemapData,
   imageBlock,
+  latestOriginals,
+  latestRows,
   localizedUrl,
   newsOriginals,
   newsRows,
@@ -40,10 +52,16 @@ type NewsEntry = {
 export default async function handler(_req: VercelReq, res: VercelRes) {
   const now = new Date();
   let entries: NewsEntry[];
+  let cacheControl = SITEMAP_CACHE_CONTROL;
   try {
-    const { rows, originals } = await fetchSitemapData(true, "news");
+    const { rows, originals, newsFallback } = await fetchSitemapData(true, "news");
+    if (newsFallback) cacheControl = SITEMAP_NEWS_FALLBACK_CACHE_CONTROL;
+    const wireRows = newsFallback ? latestRows(rows, now) : newsRows(rows, now);
+    const ownOriginals = newsFallback
+      ? latestOriginals(originals, now)
+      : newsOriginals(originals, now);
     entries = [
-      ...newsRows(rows, now).map((row) => ({
+      ...wireRows.map((row) => ({
         loc: storyLoc(row),
         published: row.publishedAt,
         title: row.title,
@@ -51,7 +69,7 @@ export default async function handler(_req: VercelReq, res: VercelRes) {
         language: row.language,
         imageUrl: row.imageUrl,
       })),
-      ...newsOriginals(originals, now).map((orig) => ({
+      ...ownOriginals.map((orig) => ({
         loc: originalLoc(orig),
         published: orig.publishedAt ?? orig.createdAt,
         title: orig.seoTitle ?? orig.title,
@@ -95,7 +113,8 @@ export default async function handler(_req: VercelReq, res: VercelRes) {
   }
   out.push("</urlset>");
 
+  if (entries.length === 0) cacheControl = SITEMAP_EMPTY_CACHE_CONTROL;
   res.setHeader("content-type", "application/xml; charset=utf-8");
-  res.setHeader("cache-control", SITEMAP_CACHE_CONTROL);
+  res.setHeader("cache-control", cacheControl);
   res.status(200).send(out.join("\n"));
 }
