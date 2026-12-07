@@ -7,7 +7,8 @@
 //   /sitemap-stories.xml — every other story as a plain URL, no news tags
 
 import type { VercelReq, VercelRes } from "./_lib.js";
-import { fetchSitemapData, origin, xmlEscape } from "./_sitemap-lib.js";
+import { SITEMAP_CACHE_CONTROL,
+  fetchSitemapData, origin, xmlEscape } from "./_sitemap-lib.js";
 
 export default async function handler(_req: VercelReq, res: VercelRes) {
   const base = origin();
@@ -25,6 +26,6 @@ export default async function handler(_req: VercelReq, res: VercelRes) {
   out.push("</sitemapindex>");
 
   res.setHeader("content-type", "application/xml; charset=utf-8");
-  res.setHeader("cache-control", "public, max-age=900, s-maxage=900");
+  res.setHeader("cache-control", SITEMAP_CACHE_CONTROL);
   res.status(200).send(out.join("\n"));
 }

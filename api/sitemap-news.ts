@@ -4,50 +4,98 @@
 // from the last 48 hours, each with <news:news> (+ image when
 // present). Older stories live in /sitemap-stories.xml as plain
 // URLs with no news tags. Part of the /sitemap.xml index.
+//
+// The portal's OWN original articles inside the 48h window are
+// included alongside the wire stories (merged, newest first,
+// 1,000 cap across both) — own news belongs in every sitemap.
+//
+// Database failure answers 503 (never an empty 200): the CDN then
+// serves its stale copy via stale-if-error, and Google retries
+// instead of concluding the stories are gone.
 
 import type { VercelReq, VercelRes } from "./_lib.js";
 import {
+  NEWS_LIMIT,
+  SITEMAP_CACHE_CONTROL,
   fetchSitemapData,
   imageBlock,
   localizedUrl,
+  newsOriginals,
   newsRows,
+  originalLoc,
+  sendSitemapUnavailable,
   storyLoc,
   xmlEscape,
 } from "./_sitemap-lib.js";
 
+type NewsEntry = {
+  loc: string;
+  published: Date;
+  title: string;
+  source: string;
+  language: string;
+  imageUrl: string | null;
+};
+
 export default async function handler(_req: VercelReq, res: VercelRes) {
   const now = new Date();
-  const { rows } = await fetchSitemapData();
-  const news = newsRows(rows, now);
+  let entries: NewsEntry[];
+  try {
+    const { rows, originals } = await fetchSitemapData(true);
+    entries = [
+      ...newsRows(rows, now).map((row) => ({
+        loc: storyLoc(row),
+        published: row.publishedAt,
+        title: row.title,
+        source: row.source,
+        language: row.language,
+        imageUrl: row.imageUrl,
+      })),
+      ...newsOriginals(originals, now).map((orig) => ({
+        loc: originalLoc(orig),
+        published: orig.publishedAt ?? orig.createdAt,
+        title: orig.seoTitle ?? orig.title,
+        source: "The Bangladesh Times",
+        language: orig.language,
+        imageUrl: orig.imageUrl,
+      })),
+    ]
+      .sort((a, b) => b.published.getTime() - a.published.getTime())
+      .slice(0, NEWS_LIMIT);
+  } catch {
+    sendSitemapUnavailable(res);
+    return;
+  }
   const out: string[] = [];
   out.push('<?xml version="1.0" encoding="UTF-8"?>');
   out.push(
     '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:news="http://www.google.com/schemas/sitemap-news/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">',
   );
-  for (const row of news) {
-    const path = storyLoc(row);
-    const published = row.publishedAt.toISOString();
+  for (const entry of entries) {
+    const published = entry.published.toISOString();
     out.push("  <url>");
-    out.push(`    <loc>${xmlEscape(localizedUrl(path, "en"))}</loc>`);
+    out.push(`    <loc>${xmlEscape(localizedUrl(entry.loc, "en"))}</loc>`);
     out.push(`    <lastmod>${published}</lastmod>`);
     out.push("    <changefreq>never</changefreq>");
     out.push("    <priority>0.6</priority>");
     out.push("    <news:news>");
     out.push("      <news:publication>");
-    out.push(`        <news:name>${xmlEscape(row.source)}</news:name>`);
     out.push(
-      `        <news:language>${xmlEscape(row.language)}</news:language>`,
+      `        <news:name>${xmlEscape(entry.source)}</news:name>`,
+    );
+    out.push(
+      `        <news:language>${xmlEscape(entry.language)}</news:language>`,
     );
     out.push("      </news:publication>");
     out.push(`      <news:publication_date>${published}</news:publication_date>`);
-    out.push(`      <news:title>${xmlEscape(row.title)}</news:title>`);
+    out.push(`      <news:title>${xmlEscape(entry.title)}</news:title>`);
     out.push("    </news:news>");
-    out.push(...imageBlock(row.imageUrl, row.title));
+    out.push(...imageBlock(entry.imageUrl, entry.title));
     out.push("  </url>");
   }
   out.push("</urlset>");
 
   res.setHeader("content-type", "application/xml; charset=utf-8");
-  res.setHeader("cache-control", "public, max-age=900, s-maxage=900");
+  res.setHeader("cache-control", SITEMAP_CACHE_CONTROL);
   res.status(200).send(out.join("\n"));
 }

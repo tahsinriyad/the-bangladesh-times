@@ -33,9 +33,31 @@ const drizzleDir = join(dirname(fileURLToPath(import.meta.url)), "..", "drizzle"
 // pending, this script must perform zero writes so deploys still work
 // while the database is write-blocked. (Pending migrations against a
 // blocked DB still fail loudly at the apply step, as they should.)
-const ledger = await client.execute(
-  "SELECT name FROM sqlite_master WHERE type='table' AND name='_portal_migrations'",
-);
+// Bulletproof builds: a quota-blocked database (Turso writes
+// forbidden until the billing reset, D1 daily quota exhausted)
+// must not fail the deploy — the site keeps serving on the
+// existing schema and the pending migration is retried on the
+// next build after unblock (the ledger is only written after a
+// migration fully applies). Non-quota errors still fail loudly.
+const QUOTA_BLOCKED = /blocked|quota|forbidden|exceeded|rate.?limit/i;
+function deferOnQuota(err, what) {
+  const message = String(err?.message ?? err);
+  if (!QUOTA_BLOCKED.test(message)) throw err;
+  console.error(
+    `WARNING: ${what} deferred — database write-blocked/quota: ${message.slice(0, 200)}. ` +
+      "Deploy continues on the existing schema; this will retry on the next build.",
+  );
+  process.exit(0);
+}
+
+let ledger;
+try {
+  ledger = await client.execute(
+    "SELECT name FROM sqlite_master WHERE type='table' AND name='_portal_migrations'",
+  );
+} catch (err) {
+  deferOnQuota(err, "migration check");
+}
 if (ledger.rows.length === 0) {
   await client.execute(
     "CREATE TABLE IF NOT EXISTS _portal_migrations (name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)",
@@ -83,13 +105,17 @@ for (const file of files) {
       );
     }
   }
-  for (const statement of statements) {
-    await client.execute(statement);
+  try {
+    for (const statement of statements) {
+      await client.execute(statement);
+    }
+    await client.execute({
+      sql: "INSERT INTO _portal_migrations (name, applied_at) VALUES (?, ?)",
+      args: [file, Date.now()],
+    });
+  } catch (err) {
+    deferOnQuota(err, `migration ${file}`);
   }
-  await client.execute({
-    sql: "INSERT INTO _portal_migrations (name, applied_at) VALUES (?, ?)",
-    args: [file, Date.now()],
-  });
   count++;
   console.log(`apply ${file} (${statements.length} statements)`);
 }
