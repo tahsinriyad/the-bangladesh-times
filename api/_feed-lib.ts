@@ -1,4 +1,8 @@
-// GET /feed.xml — RSS 2.0 feed (F10): the latest ~50 stories,
+// RSS 2.0 feed handler for GET /feed.xml (F10), served by the
+// existing api/sitemap.ts function via a ?feed=1 rewrite — a
+// separate api/feed.ts would be the 13th serverless function and
+// the Hobby plan caps deployments at 12 (phase-2 deploy failure,
+// 2026-12-08). Underscore files are not functions. the latest ~50 stories,
 // portal originals merged with wire stories newest-first. Helps
 // feed readers, news directories and Google News discovery.
 // Column-limited + windowed queries only; edge-cached like the
@@ -27,7 +31,7 @@ type FeedItem = {
   source: string;
 };
 
-export default async function handler(req: VercelReq, res: VercelRes) {
+export async function feedHandler(req: VercelReq, res: VercelRes) {
   if (req.method !== "GET" && req.method !== "HEAD") {
     res.setHeader("allow", "GET, HEAD");
     res.status(405).send("Method not allowed.");

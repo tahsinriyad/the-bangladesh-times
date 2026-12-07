@@ -7,10 +7,16 @@
 //   /sitemap-stories.xml — every other story as a plain URL, no news tags
 
 import type { VercelReq, VercelRes } from "./_lib.js";
+import { feedHandler } from "./_feed-lib.js";
 import { SITEMAP_CACHE_CONTROL,
   fetchSitemapLastmod, origin, xmlEscape } from "./_sitemap-lib.js";
 
-export default async function handler(_req: VercelReq, res: VercelRes) {
+export default async function handler(req: VercelReq, res: VercelRes) {
+  // /feed.xml + /rss.xml rewrite here with ?feed=1 (12-function
+  // Hobby limit — see api/_feed-lib.ts).
+  if (new URL(req.url ?? "/", "http://localhost").searchParams.has("feed")) {
+    return feedHandler(req, res);
+  }
   const base = origin();
   const lastmod = await fetchSitemapLastmod();
   const children = ["sitemap-pages.xml", "sitemap-news.xml", "sitemap-stories.xml"];
