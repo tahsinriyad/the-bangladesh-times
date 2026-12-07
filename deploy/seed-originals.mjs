@@ -37,20 +37,27 @@ if (!client) {
 }
 // A write-blocked/quota-exhausted database must not fail the
 // deploy: seeding is idempotent and retries on the next build.
-process.on("unhandledRejection", (err) => {
+// NOTE: this must be a try/catch around the awaits below — an
+// unhandledRejection handler does NOT catch a top-level await
+// rejection (that is an uncaught exception), which is exactly how
+// the phase-2 deploy failed when 52 new originals met write-blocked
+// Turso (2026-12-08). Already-present slugs never attempted an
+// insert, so the bug stayed hidden until new originals arrived.
+function deferOnQuota(err) {
   const message = String(err?.message ?? err);
-  if (/blocked|quota|forbidden|exceeded|rate.?limit/i.test(message)) {
-    console.error(
-      `seed-originals: deferred — database write-blocked/quota: ${message.slice(0, 200)}. Deploy continues.`,
-    );
-    process.exit(0);
+  if (!/blocked|quota|forbidden|exceeded|rate.?limit/i.test(message)) {
+    throw err;
   }
-  throw err;
-});
+  console.error(
+    `seed-originals: deferred — database write-blocked/quota: ${message.slice(0, 200)}. Deploy continues; originals publish on the next writable build.`,
+  );
+  process.exit(0);
+}
 const now = Date.now();
 let inserted = 0;
 let skipped = 0;
 
+try {
 for (const a of articles) {
   if (!a.title || !a.slug || !a.body || !a.section) {
     console.log(`seed-originals: skipping invalid entry (slug=${a.slug ?? "?"})`);
@@ -87,6 +94,10 @@ for (const a of articles) {
     ],
   });
   inserted++;
+}
+
+} catch (err) {
+  deferOnQuota(err);
 }
 
 console.log(
