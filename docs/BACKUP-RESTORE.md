@@ -115,3 +115,59 @@ automatic. Restore is for losing a database entirely.
 - Snapshot export needs the `R2_*` vars in the Vercel project;
   until then only the Turso warm standby + edge cache protect
   the site (verify in `/api/cron/backup` report / Vercel env).
+
+## Read budget — why Dec 7 cannot recur (phase 2, 2026-12-08)
+
+Root cause was query shape, not capacity: `count(*)` full scans on
+homepage polls, sitemap handlers selecting every article, and
+uncached POST polls per visitor burned D1's 5M rows-read/day.
+Permanent guards now in code:
+
+- **In-process TTL cache** (`server/src/read-cache.ts`, single-flight):
+  article/translation counts, feed status, section/filter totals,
+  filter-option aggregates, published originals, public overrides,
+  newsletter status. Headlines themselves are never cached here;
+  totals may lag a refresh by the TTL (30s–10min).
+- **Windowed, column-limited sitemaps**: index/pages read one
+  `feed_state` row for lastmod; news file is a 48h SQL window with
+  `LIMIT 1000`; stories file is column-limited with a 1h edge TTL.
+  No sitemap handler selects all columns or (except the stories
+  file, which lists every URL by construction) all rows.
+- **Edge-cached public reads**: allowlisted read actions are served
+  as GET with `s-maxage` + `stale-while-revalidate=300` +
+  `stale-if-error=86400` (`api/actions.ts` PUBLIC_READ_CACHE; client
+  in `client/src/api.ts`). Personalized args are stripped from GETs;
+  bookmark flags are overlaid client-side. Writes/admin/newsletter/
+  comments stay POST-only, `no-store`. Bare `GET /actions` is 405 —
+  it no longer lists action names.
+- **Indexes** (migration 0029, `IF NOT EXISTS`, BLOCKED-deferring):
+  translations/bodies `(lang, article_id)`, articles
+  `(source|topic, published_at)`, `(views, published_at)`,
+  originals `(status[, section], published_at)`, comments
+  `(article_id, status, created_at)`.
+- **Regression tests**: `bun test scripts/read-budget.test.ts` pins
+  the cache, the sitemap windows, the GET allowlist and the indexes.
+
+### Monitoring / alert threshold
+- Check D1 rows-read daily (Cloudflare dashboard → D1 → metrics).
+  **Alert threshold: 60% of quota (3M rows-read/day) on a normal
+  day** — investigate before it reaches 100%; expected steady state
+  after phase 2 is ~1.3–1.9M/day at ~1k pageviews/day, flattening
+  further as edge-cache hit rate rises.
+- `/api/health?deep=1` after every deploy and whenever story pages
+  look wrong; `degraded:true` means the backup is serving.
+- Worker proxy requests (100k/day free) are the next wall at high
+  traffic; edge-cached GETs are what keep polls off the Worker/DB.
+
+### Known limits (phase 2, honest)
+- The admin path is present in the public JS bundle (it must be, for
+  the SPA to route to it) — treat the path as public; protection is
+  login + TOTP + lockout, not obscurity. Rotating the path is a
+  code change and the new path leaks the same way.
+- Newsletter subscribe/unsubscribe/preferences remain
+  unauthenticated email-only (signup-box UX); phase 2 adds a
+  per-IP+email rate limit (20/hour, per instance). Full fix =
+  signed-token / double-opt-in flow (needs email template + UX).
+- In-process caches are per serverless instance; a cold instance
+  pays one scan per cache key. The CDN edge cache is the primary
+  shield; the in-process cache bounds origin revalidations.

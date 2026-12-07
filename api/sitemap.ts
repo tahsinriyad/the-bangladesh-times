@@ -8,11 +8,11 @@
 
 import type { VercelReq, VercelRes } from "./_lib.js";
 import { SITEMAP_CACHE_CONTROL,
-  fetchSitemapData, origin, xmlEscape } from "./_sitemap-lib.js";
+  fetchSitemapLastmod, origin, xmlEscape } from "./_sitemap-lib.js";
 
 export default async function handler(_req: VercelReq, res: VercelRes) {
   const base = origin();
-  const { lastmod } = await fetchSitemapData();
+  const lastmod = await fetchSitemapLastmod();
   const children = ["sitemap-pages.xml", "sitemap-news.xml", "sitemap-stories.xml"];
   const out: string[] = [];
   out.push('<?xml version="1.0" encoding="UTF-8"?>');
@@ -20,7 +20,7 @@ export default async function handler(_req: VercelReq, res: VercelRes) {
   for (const child of children) {
     out.push("  <sitemap>");
     out.push(`    <loc>${xmlEscape(`${base}/${child}`)}</loc>`);
-    out.push(`    <lastmod>${lastmod}</lastmod>`);
+    if (lastmod) out.push(`    <lastmod>${lastmod}</lastmod>`);
     out.push("  </sitemap>");
   }
   out.push("</sitemapindex>");

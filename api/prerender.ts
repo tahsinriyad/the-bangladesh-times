@@ -539,6 +539,9 @@ async function loadShell(): Promise<string> {
     '            "@id": "https://thebangladeshtimes.asf.run/#organization",',
     '            "name": "The Bangladesh Times",',
     '            "url": "https://thebangladeshtimes.asf.run/",',
+    '            "email": "info@thebangladeshtimes.asf.run",',
+    '            "founder": { "@type": "Person", "name": "Tahsinullah Riyad", "jobTitle": "Founder & Editor" },',
+    '            "sameAs": ["https://www.facebook.com/thebangladeshtimesglobal"],',
     '            "logo": {',
     '              "@type": "ImageObject",',
     '              "url": "https://thebangladeshtimes.asf.run/favicon.png",',
@@ -598,8 +601,18 @@ function setMeta(
   return html.replace("</head>", tag);
 }
 
+/** Title with the site-name suffix, unless the title already ends
+ *  with the site name (FAQ "... | The Bangladesh Times", Contact /
+ *  About "... The Bangladesh Times") — appending again produced
+ *  "... | The Bangladesh Times — The Bangladesh Times" (F12). */
+function fullTitle(title: string): string {
+  if (title === VIEWS.front!.title) return title;
+  if (/The Bangladesh Times\s*$/.test(title)) return title;
+  return `${title} — The Bangladesh Times`;
+}
+
 function setTitle(html: string, title: string): string {
-  const full = `${title} — The Bangladesh Times`;
+  const full = fullTitle(title);
   if (/<title>[^<]*<\/title>/i.test(html)) {
     return html.replace(/<title>[^<]*<\/title>/i, `<title>${escapeHtml(full)}</title>`);
   }
@@ -677,6 +690,7 @@ export function storyJsonLd(story: Story, paragraphs: string[] = []): string {
       "@id": `${ORIGIN}/#organization`,
       name: "The Bangladesh Times",
       url: `${ORIGIN}/`,
+      sameAs: ["https://www.facebook.com/thebangladeshtimesglobal"],
       logo: {
         "@type": "ImageObject",
         url: `${ORIGIN}/favicon.png`,
@@ -871,13 +885,23 @@ function trustPageJsonLd(
       "@type": "NewsMediaOrganization",
       name: "The Bangladesh Times",
       url: `${ORIGIN}/`,
+      sameAs: ["https://www.facebook.com/thebangladeshtimesglobal"],
     },
   };
   return `<script type="application/ld+json">\n${JSON.stringify(data)}\n    </script>\n  </head>`;
 }
 
+const KNOWN_SECTIONS = new Set([
+  "front", "live", "world", "bangladesh", "opinion", "business",
+  "technology", "sports", "entertainment", "health", "science",
+  "bangla", "photos", "archive", "saved", "history",
+]);
+
 export default async function handler(req: VercelReq, res: VercelRes) {
-  if (req.method !== "GET") {
+  // F11: HEAD is answered like GET with an empty body (link
+  // checkers / uptime monitors use it; it used to 405).
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    res.setHeader("allow", "GET, HEAD");
     res.status(405).json({ ok: false, error: "Method not allowed." });
     return;
   }
@@ -992,6 +1016,23 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     canonical = `${ORIGIN}/${pageParam}`;
     jsonLd = trustPageJsonLd(pageParam, title, description, canonical);
     body = trustPageHtml(pageParam);
+  } else if (
+    (pageParam !== null && pageParam !== "seo") ||
+    (sectionParam !== null && !KNOWN_SECTIONS.has(sectionParam))
+  ) {
+    // F13: unknown ?section=/?page= used to render the front page
+    // 200 with a bogus canonical (soft-duplicate). Answer a real
+    // 404 with the front-page canonical instead. Known personal
+    // sections (saved/history) and the client ?page=seo view stay
+    // valid below.
+    status = 404;
+    body = [
+      '      <main id="prerendered">',
+      "        <h1>The Bangladesh Times</h1>",
+      "        <p>This page could not be found.</p>",
+      `        <p><a href="${ORIGIN}/">Read the latest news</a></p>`,
+      "      </main>",
+    ].join("\n");
   } else {
     const key = pageParam ?? sectionParam ?? "front";
     const view = VIEWS[key] ?? VIEWS.front!;
@@ -1050,7 +1091,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   shell = setCanonical(shell, canonical);
   shell = setHreflangs(shell, canonical);
   shell = setMeta(shell, "property", "og:type", ogType);
-  shell = setMeta(shell, "property", "og:title", title === VIEWS.front!.title ? title : `${title} — The Bangladesh Times`);
+  shell = setMeta(shell, "property", "og:title", fullTitle(title));
   shell = setMeta(shell, "property", "og:description", description);
   shell = setMeta(shell, "property", "og:url", canonical);
   shell = setMeta(
@@ -1060,7 +1101,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     image ?? `${ORIGIN}/og-image.png`,
   );
   shell = setMeta(shell, "name", "twitter:card", "summary_large_image");
-  shell = setMeta(shell, "name", "twitter:title", title === VIEWS.front!.title ? title : `${title} — The Bangladesh Times`);
+  shell = setMeta(shell, "name", "twitter:title", fullTitle(title));
   shell = setMeta(shell, "name", "twitter:description", description);
   shell = setMeta(
     shell,
@@ -1108,5 +1149,5 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     );
   }
   res.setHeader("Vary", "User-Agent");
-  res.status(status).send(shell);
+  res.status(status).send(req.method === "HEAD" ? "" : shell);
 }

@@ -27,7 +27,8 @@
     "build:client:vercel": "node client/build-vercel.mjs",
     "build:server": "cd server && bun build ./src/actions.muse.ts --target=bun --outfile=./dist/actions.js",
     "migrate": "node deploy/migrate.mjs",
-    "typecheck": "bun x tsc --noEmit -p client/tsconfig.json && bun x tsc --noEmit -p server/tsconfig.json"
+    "typecheck": "bun x tsc --noEmit -p client/tsconfig.json && bun x tsc --noEmit -p server/tsconfig.json",
+    "test": "bun test scripts/read-budget.test.ts scripts/db-fallback.test.ts"
   },
   "type": "module"
 }

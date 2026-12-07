@@ -7,7 +7,7 @@
 
 import type { VercelReq, VercelRes } from "./_lib.js";
 import {
-  SITEMAP_CACHE_CONTROL,
+  SITEMAP_STORIES_CACHE_CONTROL,
   fetchSitemapData,
   imageBlock,
   localizedUrl,
@@ -22,7 +22,7 @@ export default async function handler(_req: VercelReq, res: VercelRes) {
   const now = new Date();
   let rows, originals;
   try {
-    ({ rows, originals } = await fetchSitemapData(true));
+    ({ rows, originals } = await fetchSitemapData(true, "stories"));
   } catch {
     // 503, never an empty 200: CDN serves the last good file.
     sendSitemapUnavailable(res);
@@ -61,6 +61,6 @@ export default async function handler(_req: VercelReq, res: VercelRes) {
   out.push("</urlset>");
 
   res.setHeader("content-type", "application/xml; charset=utf-8");
-  res.setHeader("cache-control", SITEMAP_CACHE_CONTROL);
+  res.setHeader("cache-control", SITEMAP_STORIES_CACHE_CONTROL);
   res.status(200).send(out.join("\n"));
 }

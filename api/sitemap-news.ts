@@ -41,7 +41,7 @@ export default async function handler(_req: VercelReq, res: VercelRes) {
   const now = new Date();
   let entries: NewsEntry[];
   try {
-    const { rows, originals } = await fetchSitemapData(true);
+    const { rows, originals } = await fetchSitemapData(true, "news");
     entries = [
       ...newsRows(rows, now).map((row) => ({
         loc: storyLoc(row),

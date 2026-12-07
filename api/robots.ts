@@ -52,8 +52,20 @@ export default function handler(_req: VercelReq, res: VercelRes) {
     "# Plain-text facts about this site for AI assistants: /llms.txt",
     "",
   ];
+  // F15: named AI-crawler groups must repeat the disallows — a
+  // group with only Allow:/ overrides the * group for those bots,
+  // which previously let them crawl /api/, saved/history and the
+  // legacy ?page=/?story= forms.
+  const disallows = [
+    "Disallow: /?section=saved",
+    "Disallow: /?section=history",
+    "Disallow: /?page=",
+    "Disallow: /?story=",
+    "Disallow: /api/",
+    "Disallow: /actions",
+  ];
   for (const bot of AI_CRAWLERS) {
-    lines.push(`User-agent: ${bot}`, "Allow: /", "");
+    lines.push(`User-agent: ${bot}`, "Allow: /", ...disallows, "");
   }
   lines.push(
     "User-agent: *",
@@ -63,6 +75,7 @@ export default function handler(_req: VercelReq, res: VercelRes) {
     "Disallow: /?page=",
     "Disallow: /?story=",
     "Disallow: /api/",
+    "Disallow: /actions",
     "",
     `Sitemap: ${siteOrigin()}/sitemap.xml`,
     "",
