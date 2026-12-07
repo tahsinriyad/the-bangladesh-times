@@ -19,7 +19,7 @@
 // Run: bun test scripts/read-budget.test.ts
 
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
   cachedRead,
@@ -176,6 +176,21 @@ describe("indexes + bug fixes stay fixed", () => {
     expect(seed).toContain("deferOnQuota");
     expect(seed).toContain("} catch (err) {");
     expect(seed).not.toContain('process.on("unhandledRejection"');
+  });
+
+  test("serverless function count stays within Hobby 12 limit", () => {
+    const count = (dir: string): number =>
+      readdirSync(join(root, dir), { withFileTypes: true }).reduce(
+        (n, e) =>
+          n +
+          (e.isDirectory()
+            ? count(join(dir, e.name))
+            : e.name.endsWith(".ts") && !e.name.startsWith("_")
+              ? 1
+              : 0),
+        0,
+      );
+    expect(count("api")).toBeLessThanOrEqual(12);
   });
 
   test("feed.xml route + autodiscovery + sameAs", () => {

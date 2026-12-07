@@ -57,11 +57,11 @@
  "outputDirectory": "client/dist",
  "rewrites": [
   {
-   "destination": "/api/feed",
+   "destination": "/api/sitemap?feed=1",
    "source": "/feed.xml"
   },
   {
-   "destination": "/api/feed",
+   "destination": "/api/sitemap?feed=1",
    "source": "/rss.xml"
   },
   {
