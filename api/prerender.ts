@@ -933,6 +933,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
 
   let status = 200;
   let degraded = false;
+  let emptyHeadlines = false;
   if (storyParam) {
     let story: Story | null = null;
     try {
@@ -1063,6 +1064,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       degraded = true;
       status = 503;
     }
+    if (headlines.length === 0 && !degraded) emptyHeadlines = true;
     body = [
       '      <main id="prerendered">',
       `        <h1>${escapeHtml(title)}</h1>`,
@@ -1129,7 +1131,12 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   }
 
   res.setHeader("content-type", "text/html; charset=utf-8");
-  if (degraded) {
+  if (emptyHeadlines) {
+    // An empty front/section page must NEVER be cached (the Dec 7
+    // empty homepage must not pin itself on phones/CDN): no-store,
+    // so the next fetch re-renders with real headlines.
+    res.setHeader("Cache-Control", "no-store");
+  } else if (degraded) {
     // Never cache the degraded page; Retry-After tells crawlers
     // this is temporary. The CDN answers from its stale copy of
     // the last good response for this URL when it has one.

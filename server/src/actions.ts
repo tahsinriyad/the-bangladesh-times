@@ -35,7 +35,7 @@ import { adminActions } from "./admin-actions.js";
 import { auditLog, getSetting, getSiteMode, requireAdmin, type SiteMode } from "./admin-auth.js";
 import { sanitizeAdHtml, safeAdUrl } from "./ad-sanitize.js";
 import { storyPathFor, storyUrlFor } from "./story-url.js";
-import { cachedRead } from "./read-cache.js";
+import { cachedRead, clearReadCache } from "./read-cache.js";
 import {
   issueBotChallenge,
   verifyBotChallenge,
@@ -711,21 +711,39 @@ function hiddenExclusion(hiddenIds: Set<number>): SQL | undefined {
  *  time arrives during Freeze, Maintenance or Under Attack stays
  *  scheduled until the site is Normal again — otherwise the modes
  *  would not actually freeze the edition. */
-let lastPublishDueCheckAt = 0;
+let nextPublishDueCheckAt = 0;
 async function publishDueOriginals(ctx: Ctx): Promise<number> {
-  // This ran a site-mode read + an UPDATE scan on EVERY public list
-  // read. Scheduled originals are rare; checking once per 30s per
-  // warm instance still publishes within half a minute of the
-  // scheduled time and removes a write-shaped query from the poll
-  // path (write-blocked backup DBs also stop erroring per poll).
+  // URGENT FIX (2026-12-08, user phone showed "No stories"): this
+  // sweep is a WRITE hiding inside every public READ. On a
+  // write-blocked database (Turso quota freeze) the UPDATE threw,
+  // the whole article list 500'd, and the front page emptied —
+  // intermittently, because only the first call per cold instance
+  // hit it. Rules now:
+  //  1. Read first: only UPDATE when a due scheduled original
+  //     actually exists (normal case = zero writes on reads).
+  //  2. NEVER throw: any failure (blocked/quota/missing table/…)
+  //     logs and returns 0; readers still get their articles.
+  //  3. Backoff: success/no-op rechecks in 30s, failure in 5 min,
+  //     so a blocked DB is not hammered per poll.
   const nowMs = Date.now();
-  if (nowMs - lastPublishDueCheckAt < 30_000) return 0;
-  lastPublishDueCheckAt = nowMs;
-  const mode = await getSiteMode(ctx);
-  if (mode !== "normal") return 0;
-  const db = ctx.db();
-  const now = new Date();
+  if (nowMs < nextPublishDueCheckAt) return 0;
+  nextPublishDueCheckAt = nowMs + 30_000;
   try {
+    const mode = await getSiteMode(ctx);
+    if (mode !== "normal") return 0;
+    const db = ctx.db();
+    const now = new Date();
+    const due = await db
+      .select({ id: schema.originalArticles.id })
+      .from(schema.originalArticles)
+      .where(
+        and(
+          eq(schema.originalArticles.status, "scheduled"),
+          lte(schema.originalArticles.scheduledAt, now),
+        ),
+      )
+      .limit(1);
+    if (due.length === 0) return 0;
     const updated = await db
       .update(schema.originalArticles)
       .set({
@@ -740,12 +758,19 @@ async function publishDueOriginals(ctx: Ctx): Promise<number> {
         ),
       )
       .returning({ id: schema.originalArticles.id });
+    if (updated.length > 0) {
+      // Newly published originals must appear promptly, not after
+      // the published-originals cache TTL.
+      clearReadCache();
+    }
     return updated.length;
   } catch (err) {
-    // The admin tables do not exist yet (migration 0014 not
-    // applied): nothing scheduled, so nothing to publish.
-    if (err instanceof Error && /no such table/i.test(err.message)) return 0;
-    throw err;
+    nextPublishDueCheckAt = Date.now() + 5 * 60_000;
+    console.error(
+      "publishDueOriginals skipped (read path must not fail):",
+      err instanceof Error ? err.message.slice(0, 200) : err,
+    );
+    return 0;
   }
 }
 
@@ -1512,7 +1537,19 @@ async function translateAndCache(
     );
   }
   const [firstInsert, ...restInserts] = inserts;
-  if (firstInsert) await db.batch([firstInsert, ...restInserts]);
+  if (firstInsert) {
+    try {
+      await db.batch([firstInsert, ...restInserts]);
+    } catch (err) {
+      // Caching translations is a write inside a read: on a
+      // write-blocked DB the reader still gets the fresh
+      // translation, it just is not cached for next time.
+      console.error(
+        "translation cache write skipped:",
+        err instanceof Error ? err.message.slice(0, 200) : err,
+      );
+    }
+  }
   return fresh;
 }
 
@@ -2142,17 +2179,26 @@ async function storeBodyRow(
     status,
     fetchedAt: new Date(),
   };
-  await db
-    .insert(schema.articleBodies)
-    .values(values)
-    .onConflictDoUpdate({
-      target: [schema.articleBodies.articleId, schema.articleBodies.lang],
-      set: {
-        paragraphs: values.paragraphs,
-        status: values.status,
-        fetchedAt: values.fetchedAt,
-      },
-    });
+  try {
+    await db
+      .insert(schema.articleBodies)
+      .values(values)
+      .onConflictDoUpdate({
+        target: [schema.articleBodies.articleId, schema.articleBodies.lang],
+        set: {
+          paragraphs: values.paragraphs,
+          status: values.status,
+          fetchedAt: values.fetchedAt,
+        },
+      });
+  } catch (err) {
+    // Body-cache write inside a read: never fail the reader on a
+    // write-blocked DB; the fetched paragraphs are still returned.
+    console.error(
+      "article body cache write skipped:",
+      err instanceof Error ? err.message.slice(0, 200) : err,
+    );
+  }
 }
 
 // Concurrent opens of the same story share one fetch / translation
@@ -3011,6 +3057,48 @@ async function refreshFeedCore(
   };
 }
 
+/** Latest stories regardless of any time window — the fallback for
+ *  windowed homepage lists (Top/Trending/Photos/Live) when the
+ *  window is empty because news is frozen (e.g. DB write-blocked
+ *  for days). The homepage must never look empty while the cache
+ *  holds articles. */
+async function latestFallback(
+  ctx: Ctx,
+  limit: number,
+  hiddenIds: Set<number>,
+  bookmarkedIds: Set<number>,
+  opts: { byViews?: boolean; imageOnly?: boolean } = {},
+): Promise<ArticleOut[]> {
+  const db = ctx.db();
+  const hidden = hiddenExclusion(hiddenIds);
+  const conds = [
+    ...(opts.imageOnly
+      ? [sql`${schema.articles.imageUrl} IS NOT NULL`]
+      : []),
+    ...(hidden ? [hidden] : []),
+  ];
+  const rows = await db
+    .select()
+    .from(schema.articles)
+    .where(conds.length > 0 ? and(...conds) : undefined)
+    .orderBy(
+      ...(opts.byViews
+        ? [desc(schema.articles.views), desc(schema.articles.publishedAt)]
+        : [desc(schema.articles.publishedAt)]),
+    )
+    .limit(limit);
+  const { rows: origRows } = await originalsInWindow(ctx, {
+    limit,
+    byViews: opts.byViews,
+    imageOnly: opts.imageOnly,
+  });
+  const rss = rows.map((r) => toArticle(r, bookmarkedIds));
+  const orig = origRows.map((r) => toOriginalPublic(r));
+  return opts.byViews
+    ? mergeByViews(rss, orig, limit)
+    : mergeByRecency(rss, orig, limit);
+}
+
 export const Actions = {
   siteBotChallenge: defineAction({
     description:
@@ -3038,7 +3126,23 @@ export const Actions = {
       failedFeeds: z.array(z.string()),
     }),
     async handler(ctx, args) {
-      return refreshFeedCore(ctx, args.force);
+      try {
+        return await refreshFeedCore(ctx, args.force);
+      } catch (err) {
+        // Public on-open refresh against a write-blocked DB must
+        // report "not refreshed", never error the front page.
+        console.error(
+          "refreshFeed skipped:",
+          err instanceof Error ? err.message.slice(0, 200) : err,
+        );
+        return {
+          refreshed: false,
+          added: 0,
+          total: await articleCount(ctx).catch(() => 0),
+          lastUpdated: await lastUpdatedIso(ctx).catch(() => null),
+          failedFeeds: [],
+        };
+      }
     },
   }),
 
@@ -3750,22 +3854,31 @@ export const Actions = {
     async handler(ctx, args): Promise<{ ok: true }> {
       // A view is a write (read_history + view count): frozen and
       // maintenance editions do not record it, even by direct call.
-      await requireWritableSite(ctx);
+      // Counting must never break reading: degrade silently.
+      try {
+        await requireWritableSite(ctx);
+      } catch {
+        return { ok: true };
+      }
       const db = ctx.db();
       // C6: an original article's view counts on its own row (its
       // public id is offset by ORIGINAL_ID_OFFSET); read history is
       // RSS-only, so an original view is counted but not historied.
       const origId = originalIdFromPublicId(args.articleId);
       if (origId !== null) {
-        await db
-          .update(schema.originalArticles)
-          .set({ views: sql`${schema.originalArticles.views} + 1` })
-          .where(
-            and(
-              eq(schema.originalArticles.id, origId),
-              eq(schema.originalArticles.status, "published"),
-            ),
-          );
+        try {
+          await db
+            .update(schema.originalArticles)
+            .set({ views: sql`${schema.originalArticles.views} + 1` })
+            .where(
+              and(
+                eq(schema.originalArticles.id, origId),
+                eq(schema.originalArticles.status, "published"),
+              ),
+            );
+        } catch {
+          // Write-blocked DB: view simply not counted.
+        }
         return { ok: true };
       }
       // A story can age out of the cache between the reader seeing it
@@ -3804,7 +3917,11 @@ export const Actions = {
           }),
       ];
       const [first, ...rest] = statements;
-      if (first) await db.batch([first, ...rest]);
+      try {
+        if (first) await db.batch([first, ...rest]);
+      } catch {
+        // Write-blocked DB: view/history simply not recorded.
+      }
       return { ok: true };
     },
   }),
@@ -3897,11 +4014,20 @@ export const Actions = {
         }),
         lastUpdatedIso(ctx),
       ]);
-      const articles = mergeByViews(
+      let articles = mergeByViews(
         rows.map((row) => toArticle(row, bookmarkedIds)),
         origRows.map((row) => toOriginalPublic(row)),
         args.limit,
       );
+      if (articles.length === 0) {
+        articles = await latestFallback(
+          ctx,
+          args.limit,
+          hiddenIds,
+          bookmarkedIds,
+          { byViews: true },
+        );
+      }
       return {
         articles,
         lastUpdated,
@@ -3948,11 +4074,20 @@ export const Actions = {
         }),
         lastUpdatedIso(ctx),
       ]);
-      const articles = mergeByViews(
+      let articles = mergeByViews(
         rows.map((row) => toArticle(row, bookmarkedIds)),
         origRows.map((row) => toOriginalPublic(row)),
         args.limit,
       );
+      if (articles.length === 0) {
+        articles = await latestFallback(
+          ctx,
+          args.limit,
+          hiddenIds,
+          bookmarkedIds,
+          { byViews: true },
+        );
+      }
       return {
         articles,
         lastUpdated,
@@ -4061,11 +4196,20 @@ export const Actions = {
         byViews: true,
         imageOnly: true,
       });
-      const articles = mergeByViews(
+      let articles = mergeByViews(
         rows.map((row) => toArticle(row, bookmarkedIds)),
         origRows.map((row) => toOriginalPublic(row)),
         args.limit,
       );
+      if (articles.length === 0) {
+        articles = await latestFallback(
+          ctx,
+          args.limit,
+          hiddenIds,
+          bookmarkedIds,
+          { byViews: true, imageOnly: true },
+        );
+      }
       return {
         articles,
         lastUpdated: await lastUpdatedIso(ctx),
@@ -4189,15 +4333,27 @@ export const Actions = {
         ctx,
         { since, limit: args.limit },
       );
-      const articles = mergeByRecency(
+      let articles = mergeByRecency(
         rows.map((row) => toArticle(row, bookmarkedIds)),
         origRows.map((row) => toOriginalPublic(row)),
         args.limit,
       );
+      let total = (countRows[0]?.n ?? 0) + origTotal;
+      if (articles.length === 0) {
+        // Frozen news (no stories in 12h): show the latest cached
+        // stories instead of an empty live blog.
+        articles = await latestFallback(
+          ctx,
+          args.limit,
+          hiddenIds,
+          bookmarkedIds,
+        );
+        total = articles.length;
+      }
       return {
         articles,
         lastUpdated: await lastUpdatedIso(ctx),
-        total: (countRows[0]?.n ?? 0) + origTotal,
+        total,
       };
     },
   }),
@@ -5008,11 +5164,15 @@ export const Actions = {
     request: z.object({ adId: z.number().int().positive() }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
-      const db = ctx.db();
-      await db
-        .update(schema.ads)
-        .set({ impressions: sql`${schema.ads.impressions} + 1` })
-        .where(eq(schema.ads.id, args.adId));
+      try {
+        const db = ctx.db();
+        await db
+          .update(schema.ads)
+          .set({ impressions: sql`${schema.ads.impressions} + 1` })
+          .where(eq(schema.ads.id, args.adId));
+      } catch {
+        // Counter write must never error the reader's page.
+      }
       return { ok: true };
     },
   }),
@@ -5023,11 +5183,15 @@ export const Actions = {
     request: z.object({ adId: z.number().int().positive() }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
-      const db = ctx.db();
-      await db
-        .update(schema.ads)
-        .set({ clicks: sql`${schema.ads.clicks} + 1` })
-        .where(eq(schema.ads.id, args.adId));
+      try {
+        const db = ctx.db();
+        await db
+          .update(schema.ads)
+          .set({ clicks: sql`${schema.ads.clicks} + 1` })
+          .where(eq(schema.ads.id, args.adId));
+      } catch {
+        // Counter write must never error the reader's page.
+      }
       return { ok: true };
     },
   }),
