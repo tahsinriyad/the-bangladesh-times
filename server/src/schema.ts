@@ -278,6 +278,7 @@ export const articleBodies = sqliteTable(
       table.articleId,
       table.lang,
     ),
+    index("article_bodies_lang_article_idx").on(table.lang, table.articleId),
   ],
 );
 
@@ -300,6 +301,11 @@ export const articleTranslations = sqliteTable(
     uniqueIndex("article_translations_article_lang_unique").on(
       table.articleId,
       table.lang,
+    ),
+    // getFeedStatus counts translations per language (migration 0029).
+    index("article_translations_lang_article_idx").on(
+      table.lang,
+      table.articleId,
     ),
   ],
 );

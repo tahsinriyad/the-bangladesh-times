@@ -206,7 +206,7 @@ export async function ensurePendingTotpColumn(ctx: PortalCtx): Promise<void> {
       sql`PRAGMA table_info(admin_users)`,
     );
     const has = info.rows.some(
-      (row) => String((row as Record<string, unknown>)["name"] ?? (row as unknown[])[1] ?? "") === "pending_totp_secret",
+      (row) => String((row as Record<string, unknown>)["name"] ?? (row as unknown as unknown[])[1] ?? "") === "pending_totp_secret",
     );
     if (!has) {
       await db.run(

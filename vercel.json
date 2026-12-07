@@ -57,6 +57,14 @@
  "outputDirectory": "client/dist",
  "rewrites": [
   {
+   "destination": "/api/feed",
+   "source": "/feed.xml"
+  },
+  {
+   "destination": "/api/feed",
+   "source": "/rss.xml"
+  },
+  {
    "destination": "/api/prerender?page=about",
    "source": "/about"
   },

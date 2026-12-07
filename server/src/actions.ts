@@ -35,6 +35,7 @@ import { adminActions } from "./admin-actions.js";
 import { auditLog, getSetting, getSiteMode, requireAdmin, type SiteMode } from "./admin-auth.js";
 import { sanitizeAdHtml, safeAdUrl } from "./ad-sanitize.js";
 import { storyPathFor, storyUrlFor } from "./story-url.js";
+import { cachedRead } from "./read-cache.js";
 import {
   issueBotChallenge,
   verifyBotChallenge,
@@ -55,6 +56,29 @@ import {
 //                  comments, reactions, newsletter signups or contact
 //                  messages; cached news stays readable, frozen.
 const SITE_PAUSED = "The site is paused right now — please try again later.";
+
+// F7 (partial, low-risk): newsletter subscribe / unsubscribe /
+// update-topics / get-preferences are unauthenticated and email-only
+// (the signup box UX has no account or token). A signed-token /
+// double-opt-in flow is the full fix and needs an email-template +
+// UX change; until then, rate-limit per IP+email in-process so one
+// caller cannot mass-subscribe, mass-unsubscribe or enumerate
+// addresses. 20/hour is far above any real reader's use. Per-instance
+// only (serverless), so this bounds abuse, it does not eliminate it.
+const newsletterHits = new Map<string, number[]>();
+function checkNewsletterRate(ctx: Ctx, email: string): void {
+  const key = `${ctx.clientIp ?? "unknown"}|${email.toLowerCase()}`;
+  const now = Date.now();
+  const recent = (newsletterHits.get(key) ?? []).filter(
+    (t) => now - t < 60 * 60 * 1000,
+  );
+  if (recent.length >= 20) {
+    throw new Error("Too many newsletter requests — please try again later.");
+  }
+  recent.push(now);
+  if (newsletterHits.size > 4096) newsletterHits.clear();
+  newsletterHits.set(key, recent);
+}
 
 async function requireWritableSite(ctx: Ctx): Promise<SiteMode> {
   const mode = await getSiteMode(ctx);
@@ -626,6 +650,20 @@ async function loadPublicOverrides(ctx: Ctx): Promise<{
   featuredIds: Set<number>;
   breakingIds: Set<number>;
 }> {
+  // Every public list reads the overrides table; it is small but the
+  // poll path should not pay a query per visitor. 30s TTL: an admin
+  // hide/feature takes effect within half a minute on warm instances
+  // (edge-cached lists already lag by their s-maxage).
+  return cachedRead("public-overrides", 30_000, () =>
+    loadPublicOverridesUncached(ctx),
+  );
+}
+
+async function loadPublicOverridesUncached(ctx: Ctx): Promise<{
+  hiddenIds: Set<number>;
+  featuredIds: Set<number>;
+  breakingIds: Set<number>;
+}> {
   const db = ctx.db();
   let rows: (typeof schema.articleOverrides.$inferSelect)[];
   try {
@@ -673,7 +711,16 @@ function hiddenExclusion(hiddenIds: Set<number>): SQL | undefined {
  *  time arrives during Freeze, Maintenance or Under Attack stays
  *  scheduled until the site is Normal again — otherwise the modes
  *  would not actually freeze the edition. */
+let lastPublishDueCheckAt = 0;
 async function publishDueOriginals(ctx: Ctx): Promise<number> {
+  // This ran a site-mode read + an UPDATE scan on EVERY public list
+  // read. Scheduled originals are rare; checking once per 30s per
+  // warm instance still publishes within half a minute of the
+  // scheduled time and removes a write-shaped query from the poll
+  // path (write-blocked backup DBs also stop erroring per poll).
+  const nowMs = Date.now();
+  if (nowMs - lastPublishDueCheckAt < 30_000) return 0;
+  lastPublishDueCheckAt = nowMs;
   const mode = await getSiteMode(ctx);
   if (mode !== "normal") return 0;
   const db = ctx.db();
@@ -747,6 +794,17 @@ function originalDueCondition(): SQL | undefined {
  *  not exist yet (migration 0014 not applied) so the public site
  *  keeps serving RSS instead of failing. */
 async function publishedOriginals(
+  ctx: Ctx,
+  section: string,
+): Promise<typeof schema.originalArticles.$inferSelect[]> {
+  // All published originals (full bodies included) were re-read on
+  // every list poll. They change only on publish/edit; 2-minute TTL.
+  return cachedRead(`published-originals:${section}`, 120_000, () =>
+    publishedOriginalsUncached(ctx, section),
+  );
+}
+
+async function publishedOriginalsUncached(
   ctx: Ctx,
   section: string,
 ): Promise<typeof schema.originalArticles.$inferSelect[]> {
@@ -927,11 +985,16 @@ async function lastUpdatedIso(ctx: Ctx): Promise<string | null> {
 }
 
 async function articleCount(ctx: Ctx): Promise<number> {
-  const db = ctx.db();
-  const rows = await db
-    .select({ n: sql<number>`count(*)` })
-    .from(schema.articles);
-  return rows[0]?.n ?? 0;
+  // count(*) over all articles is a full index scan in rows-read
+  // terms — the Dec 7 quota burn. The total changes only on the
+  // 15-minute refresh; cache it for 10 minutes.
+  return cachedRead("article-count", 600_000, async () => {
+    const db = ctx.db();
+    const rows = await db
+      .select({ n: sql<number>`count(*)` })
+      .from(schema.articles);
+    return rows[0]?.n ?? 0;
+  });
 }
 
 /* ------------------------------ SEO files ------------------------------- */
@@ -3028,22 +3091,34 @@ export const Actions = {
     async handler(ctx) {
       const db = ctx.db();
       const totalArticles = await articleCount(ctx);
-      const enRows = await db
-        .select({ n: sql<number>`count(*)` })
-        .from(schema.articleTranslations)
-        .where(eq(schema.articleTranslations.lang, "en"));
-      const bnRows = await db
-        .select({ n: sql<number>`count(*)` })
-        .from(schema.articleTranslations)
-        .where(eq(schema.articleTranslations.lang, "bn"));
-      const statusRows = await db
-        .select()
-        .from(schema.feedStatus)
-        .orderBy(schema.feedStatus.source);
+      // Translation counts are count(*) scans over the translations
+      // table (lang,article_id index added in migration 0029) and
+      // this action is polled by the homepage + admin health page:
+      // cache counts + feed rows for 5 minutes.
+      const feedStatusData = await cachedRead("feed-status", 300_000, async () => {
+        const enRows = await db
+          .select({ n: sql<number>`count(*)` })
+          .from(schema.articleTranslations)
+          .where(eq(schema.articleTranslations.lang, "en"));
+        const bnRows = await db
+          .select({ n: sql<number>`count(*)` })
+          .from(schema.articleTranslations)
+          .where(eq(schema.articleTranslations.lang, "bn"));
+        const statusRows = await db
+          .select()
+          .from(schema.feedStatus)
+          .orderBy(schema.feedStatus.source);
+        return {
+          translatedEn: enRows[0]?.n ?? 0,
+          translatedBn: bnRows[0]?.n ?? 0,
+          statusRows,
+        };
+      });
+      const { statusRows } = feedStatusData;
       return {
         totalArticles,
-        translatedEn: enRows[0]?.n ?? 0,
-        translatedBn: bnRows[0]?.n ?? 0,
+        translatedEn: feedStatusData.translatedEn,
+        translatedBn: feedStatusData.translatedBn,
         translationConfigured: ctx.inference.configured,
         translationStatus: ctx.inference.configured
           ? ("configured" as const)
@@ -3148,10 +3223,22 @@ export const Actions = {
       const db = ctx.db();
       const lastUpdated = await lastUpdatedIso(ctx);
       const viewLastmod = lastUpdated ?? new Date().toISOString();
-      const rows = await db
-        .select()
-        .from(schema.articles)
-        .orderBy(desc(schema.articles.publishedAt));
+      // Column-limited (only what the XML emits) and cached 15 min:
+      // this action used to select every column of every article.
+      const rows = await cachedRead("sitemap-action-articles", 900_000, () =>
+        db
+          .select({
+            id: schema.articles.id,
+            title: schema.articles.title,
+            source: schema.articles.source,
+            language: schema.articles.language,
+            imageUrl: schema.articles.imageUrl,
+            publishedAt: schema.articles.publishedAt,
+          })
+          .from(schema.articles)
+          .orderBy(desc(schema.articles.publishedAt))
+          .limit(50000),
+      );
 
       // Admin-hidden/archived stories leave the sitemap too.
       const { hiddenIds } = await loadPublicOverrides(ctx);
@@ -3214,11 +3301,25 @@ export const Actions = {
         // so it enters the sitemap at/after its scheduled time.
         await publishDueOriginals(ctx);
         const now = new Date();
-        const originals = await db
-          .select()
-          .from(schema.originalArticles)
-          .where(eq(schema.originalArticles.status, "published"))
-          .orderBy(desc(schema.originalArticles.publishedAt));
+        const originals = await cachedRead(
+          "sitemap-action-originals",
+          900_000,
+          () =>
+            db
+              .select({
+                id: schema.originalArticles.id,
+                slug: schema.originalArticles.slug,
+                title: schema.originalArticles.title,
+                seoTitle: schema.originalArticles.seoTitle,
+                imageUrl: schema.originalArticles.imageUrl,
+                scheduledAt: schema.originalArticles.scheduledAt,
+                publishedAt: schema.originalArticles.publishedAt,
+                createdAt: schema.originalArticles.createdAt,
+              })
+              .from(schema.originalArticles)
+              .where(eq(schema.originalArticles.status, "published"))
+              .orderBy(desc(schema.originalArticles.publishedAt)),
+        );
         for (const orig of originals) {
           if (orig.scheduledAt && orig.scheduledAt > now) continue;
           originalCount += 1;
@@ -3302,7 +3403,19 @@ export const Actions = {
         "# Plain-text facts about this site for AI assistants: /llms.txt",
         "",
       ];
-      for (const bot of aiBots) lines.push(`User-agent: ${bot}`, "Allow: /", "");
+      // F15: AI-crawler groups repeat the same disallows as the *
+      // group — a named Allow:/ group otherwise overrides * and
+      // lets those bots crawl /api/, saved/history and legacy URLs.
+      const disallows = [
+        "Disallow: /?section=saved",
+        "Disallow: /?section=history",
+        "Disallow: /?page=",
+        "Disallow: /?story=",
+        "Disallow: /api/",
+        "Disallow: /actions",
+      ];
+      for (const bot of aiBots)
+        lines.push(`User-agent: ${bot}`, "Allow: /", ...disallows, "");
       lines.push(
         "User-agent: *",
         "Allow: /",
@@ -3311,6 +3424,7 @@ export const Actions = {
         "Disallow: /?page=",
         "Disallow: /?story=",
         "Disallow: /api/",
+        "Disallow: /actions",
         "",
         `Sitemap: ${SITE_ORIGIN}/sitemap.xml`,
         "",
@@ -3386,14 +3500,23 @@ export const Actions = {
           .where(conditions.length > 0 ? and(...conditions) : undefined)
           .orderBy(desc(schema.articles.publishedAt))
           .limit(args.limit),
-        db
-          .select({ n: sql<number>`count(*)` })
-          .from(schema.articles)
-          .where(
-            countConditions.length > 0
-              ? and(...countConditions)
-              : undefined,
-          ),
+        // Section/filter total: count(*) scan, cached 5 min (the
+        // headline rows above stay live; only the total may lag a
+        // refresh). Key includes the hidden set so an admin hide
+        // is reflected once the overrides cache rolls.
+        cachedRead(
+          `list-count:${args.section}:${args.source ?? ""}:${args.topic ?? ""}:${[...hiddenIds].sort((a, b) => a - b).join(",")}`,
+          300_000,
+          () =>
+            db
+              .select({ n: sql<number>`count(*)` })
+              .from(schema.articles)
+              .where(
+                countConditions.length > 0
+                  ? and(...countConditions)
+                  : undefined,
+              ),
+        ),
         !args.source && !args.topic
           ? publishedOriginals(ctx, args.section)
           : Promise.resolve([] as (typeof schema.originalArticles.$inferSelect)[]),
@@ -3488,10 +3611,15 @@ export const Actions = {
         .limit(args.limit);
       // The true match count, not the page size: a search with more
       // matches than the page holds used to report the page size.
-      const countRows = await db
-        .select({ n: sql<number>`count(*)` })
-        .from(schema.articles)
-        .where(conditions.length > 0 ? and(...conditions) : undefined);
+      const countRows = await cachedRead(
+        `search-count:${args.query.toLowerCase()}:${args.source ?? ""}:${args.topic ?? ""}:${hiddenIds.size}`,
+        120_000,
+        () =>
+          db
+            .select({ n: sql<number>`count(*)` })
+            .from(schema.articles)
+            .where(conditions.length > 0 ? and(...conditions) : undefined),
+      );
       const rssTotal = countRows[0]?.n ?? 0;
       // Portal originals match on title, summary and body, and rank
       // in with the wire stories by recency — the same ranking as
@@ -3995,10 +4123,15 @@ export const Actions = {
       // The true count for the day, not the page size: the archive's
       // intro line reads "{count} stories published", and on a busy
       // day the page cap used to make it understate the day.
-      const countRows = await db
-        .select({ n: sql<number>`count(*)` })
-        .from(schema.articles)
-        .where(dayWindow);
+      const countRows = await cachedRead(
+        `archive-count:${args.date}:${hiddenIds.size}`,
+        600_000,
+        () =>
+          db
+            .select({ n: sql<number>`count(*)` })
+            .from(schema.articles)
+            .where(dayWindow),
+      );
       // Originals published that Dhaka day belong in the archive
       // too, newest first with the wire stories.
       const { rows: origRows, total: origTotal } = await originalsInWindow(
@@ -4035,10 +4168,15 @@ export const Actions = {
       const windowCond = hidden
         ? and(gte(schema.articles.publishedAt, since), hidden)
         : gte(schema.articles.publishedAt, since);
-      const countRows = await db
-        .select({ n: sql<number>`count(*)` })
-        .from(schema.articles)
-        .where(windowCond);
+      const countRows = await cachedRead(
+        `live-count:${hiddenIds.size}`,
+        60_000,
+        () =>
+          db
+            .select({ n: sql<number>`count(*)` })
+            .from(schema.articles)
+            .where(windowCond),
+      );
       const rows = await db
         .select()
         .from(schema.articles)
@@ -4123,14 +4261,23 @@ export const Actions = {
       // Each dimension's counts are computed after the OTHER filter is
       // applied, so the chips and the dropdown describe the result set
       // the reader is actually looking at.
-      const sourceAgg = await countsFor(
-        schema.articles.source,
-        args.topic ? [eq(schema.articles.topic, args.topic)] : [],
+      // Both aggregates group-by scan the whole (section) set —
+      // the single most expensive public read. Cache 10 minutes;
+      // filter chips may lag a refresh, headlines never do.
+      const { sourceAgg, topicAgg } = await cachedRead(
+        `filter-options:${args.section}:${args.query ?? ""}:${args.source ?? ""}:${args.topic ?? ""}:${hiddenIds.size}`,
+        600_000,
+        async () => ({
+          sourceAgg: await countsFor(
+            schema.articles.source,
+            args.topic ? [eq(schema.articles.topic, args.topic)] : [],
+          ),
+          topicAgg: await countsFor(schema.articles.topic, [
+            ...(args.source ? [sourceMatches(args.source)] : []),
+            sql`${schema.articles.topic} IS NOT NULL`,
+          ]),
+        }),
       );
-      const topicAgg = await countsFor(schema.articles.topic, [
-        ...(args.source ? [sourceMatches(args.source)] : []),
-        sql`${schema.articles.topic} IS NOT NULL`,
-      ]);
       // Merge casing variants of one publisher ("SAMAKAL" / "Samakal")
       // into a single filter entry: counts summed, the most common
       // casing kept as the label. Without this the filter listed the
@@ -4274,14 +4421,20 @@ export const Actions = {
     }),
     async handler(ctx) {
       const db = ctx.db();
-      const countRows = await db
-        .select({ n: sql<number>`count(*)` })
-        .from(schema.newsletterSubscribers);
-      const sends = await db
-        .select()
-        .from(schema.briefingSends)
-        .orderBy(desc(schema.briefingSends.sentAt))
-        .limit(1);
+      const { countRows, sends } = await cachedRead(
+        "newsletter-status",
+        300_000,
+        async () => ({
+          countRows: await db
+            .select({ n: sql<number>`count(*)` })
+            .from(schema.newsletterSubscribers),
+          sends: await db
+            .select()
+            .from(schema.briefingSends)
+            .orderBy(desc(schema.briefingSends.sentAt))
+            .limit(1),
+        }),
+      );
       const last = sends[0];
       return {
         subscriberCount: countRows[0]?.n ?? 0,
@@ -4540,6 +4693,7 @@ export const Actions = {
       args,
     ): Promise<{ ok: true; alreadySubscribed: boolean; topics: string[] }> {
       await requireWritableSite(ctx);
+      checkNewsletterRate(ctx, args.email);
       const db = ctx.db();
       const email = args.email.toLowerCase();
       const topics = normalizeTopics(args.topics);
@@ -4592,6 +4746,7 @@ export const Actions = {
       topics: z.array(z.string()),
     }),
     async handler(ctx, args) {
+      checkNewsletterRate(ctx, args.email);
       const db = ctx.db();
       const email = args.email.toLowerCase();
       const rows = await db
@@ -4629,6 +4784,7 @@ export const Actions = {
       args,
     ): Promise<{ ok: true; updated: boolean; topics: string[] }> {
       await requireWritableSite(ctx);
+      checkNewsletterRate(ctx, args.email);
       const db = ctx.db();
       const email = args.email.toLowerCase();
       const topics = normalizeTopics(args.topics);
@@ -4660,6 +4816,7 @@ export const Actions = {
     }),
     response: z.object({ ok: z.literal(true), removed: z.boolean() }),
     async handler(ctx, args): Promise<{ ok: true; removed: boolean }> {
+      checkNewsletterRate(ctx, args.email);
       const db = ctx.db();
       const email = args.email.toLowerCase();
       const existing = await db

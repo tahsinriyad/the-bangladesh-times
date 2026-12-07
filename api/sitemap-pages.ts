@@ -6,14 +6,14 @@ import type { VercelReq, VercelRes } from "./_lib.js";
 import {
   VIEWS,
   SITEMAP_CACHE_CONTROL,
-  fetchSitemapData,
+  fetchSitemapLastmod,
   hreflangLinks,
   localizedUrl,
   xmlEscape,
 } from "./_sitemap-lib.js";
 
 export default async function handler(_req: VercelReq, res: VercelRes) {
-  const { lastmod } = await fetchSitemapData();
+  const lastmod = await fetchSitemapLastmod();
   const out: string[] = [];
   out.push('<?xml version="1.0" encoding="UTF-8"?>');
   out.push(
@@ -23,7 +23,7 @@ export default async function handler(_req: VercelReq, res: VercelRes) {
     out.push("  <url>");
     out.push(`    <loc>${xmlEscape(localizedUrl(view.path, "en"))}</loc>`);
     out.push(hreflangLinks(view.path));
-    out.push(`    <lastmod>${lastmod}</lastmod>`);
+    if (lastmod) out.push(`    <lastmod>${lastmod}</lastmod>`);
     out.push(`    <changefreq>${view.changefreq}</changefreq>`);
     out.push(`    <priority>${view.priority}</priority>`);
     out.push("  </url>");

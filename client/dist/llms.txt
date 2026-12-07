@@ -3,9 +3,11 @@
 > The Bangladesh Times is an online news portal that gathers the day's
 > reporting from 24 named publishers (50 configured feeds) on one front page, with full
 > attribution and a link to the full report at each publisher. News is
-> refreshed every 15 minutes and the live blog updates every minute.
+> refreshed every 15 minutes; the live blog shows the last 12 hours of news.
 
 - Website: https://thebangladeshtimes.asf.run/
+- Facebook: https://www.facebook.com/thebangladeshtimesglobal
+- RSS feed: https://thebangladeshtimes.asf.run/feed.xml
 - About: https://thebangladeshtimes.asf.run/about
 - FAQ: https://thebangladeshtimes.asf.run/faq
 - Privacy Policy: https://thebangladeshtimes.asf.run/privacy
@@ -34,7 +36,7 @@ wire copy or present other newsrooms' reporting as its own.
 ## How often news arrives
 
 - News feed: refreshed every 15 minutes, automatically.
-- Live blog: updated every minute, covering the last 12 hours of news.
+- Live blog: the last 12 hours of news, refreshed as new stories arrive.
 - The Morning Briefing: emailed daily at 07:00 Asia/Dhaka (7:00 AM
   Dhaka time) to subscribers.
 
@@ -78,8 +80,8 @@ tahsinullahriyad@gmail.com.
 - What is The Bangladesh Times? An online news portal gathering
   reporting from 24 named publishers (50 configured feeds) on one front page.
 - Who runs it? Tahsinullah Riyad, Founder & Editor and full-stack developer (MERN).
-- How often is news updated? Every 15 minutes; the live blog every
-  minute; the briefing daily at 07:00 Dhaka time.
+- How often is news updated? Every 15 minutes; the live blog covers
+  the last 12 hours; the briefing daily at 07:00 Dhaka time.
 - Which languages? English, Bangla, Hindi, Urdu, Arabic, Spanish,
   French, German, Russian and Chinese.
 - How do I subscribe to the briefing? Enter your email address in

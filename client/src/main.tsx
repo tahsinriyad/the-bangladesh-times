@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { lazy, StrictMode, Suspense } from "react";
+import { Component, lazy, StrictMode, Suspense, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import "./theme.css";
@@ -35,6 +35,33 @@ document.getElementById("prerendered")?.remove();
 // either breaks layout silently.
 const queryClient = new QueryClient();
 
+// F9: no ErrorBoundary existed — any render throw white-screened
+// the whole portal. This catches it and offers a reload instead.
+class ErrorBoundary extends Component<
+  { children: ReactNode },
+  { failed: boolean }
+> {
+  override state = { failed: false };
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true };
+  }
+  override componentDidCatch(error: unknown): void {
+    console.error("The Bangladesh Times render error:", error);
+  }
+  override render(): ReactNode {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div style={{ padding: "2rem", fontFamily: "system-ui, sans-serif" }}>
+        <h1>The Bangladesh Times</h1>
+        <p>Something went wrong loading this page.</p>
+        <button type="button" onClick={() => window.location.reload()}>
+          Reload
+        </button>
+      </div>
+    );
+  }
+}
+
 // Routing for the management console (ADMIN-PLAN.md): the console
 // renders ONLY at one fixed path on the main domain — the exact
 // pathname checked below — and nowhere else. It is never served at
@@ -56,6 +83,7 @@ createRoot(rootEl).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <div className="hatch-space-root" data-hatch-space-root>
+        <ErrorBoundary>
         {isAdminHost() ? (
           <Suspense fallback={null}>
             <AdminApp />
@@ -63,6 +91,7 @@ createRoot(rootEl).render(
         ) : (
           <App />
         )}
+        </ErrorBoundary>
       </div>
     </QueryClientProvider>
   </StrictMode>,

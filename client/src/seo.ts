@@ -442,6 +442,7 @@ export function articleJsonLd(article: SeoArticle): Record<string, unknown> {
       "@id": `${SITE_ORIGIN}/#organization`,
       name: SITE_NAME,
       url: `${SITE_ORIGIN}/`,
+      sameAs: ["https://www.facebook.com/thebangladeshtimesglobal"],
       logo: {
         "@type": "ImageObject",
         url: `${SITE_ORIGIN}/favicon.png`,
