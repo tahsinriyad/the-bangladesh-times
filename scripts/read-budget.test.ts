@@ -171,6 +171,13 @@ describe("indexes + bug fixes stay fixed", () => {
     expect(robots).toContain('Disallow: /actions');
   });
 
+  test("seed defers on write-blocked DB via try/catch, not unhandledRejection", () => {
+    const seed = read("deploy/seed-originals.mjs");
+    expect(seed).toContain("deferOnQuota");
+    expect(seed).toContain("} catch (err) {");
+    expect(seed).not.toContain('process.on("unhandledRejection"');
+  });
+
   test("feed.xml route + autodiscovery + sameAs", () => {
     expect(read("vercel.json")).toContain('"/feed.xml"');
     const index = read("client/index.html");
