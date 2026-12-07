@@ -1,8 +1,18 @@
 // Service worker for The Bangladesh Times push notifications.
+// Version: 2026-12-08.2 (bumped so phones drop any stale shell;
+// this worker still does NO caching and NO fetching).
 // Kept at the site root (client/public/sw.js) so its scope is the
 // whole site. It does no caching and no fetching — it only shows a
 // notification when the push service delivers one, and opens the
 // linked story when the reader taps it.
+
+self.addEventListener("install", () => {
+  self.skipWaiting();
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(self.clients.claim());
+});
 
 self.addEventListener("push", (event) => {
   let data = { title: "The Bangladesh Times", body: "", url: "/" };
