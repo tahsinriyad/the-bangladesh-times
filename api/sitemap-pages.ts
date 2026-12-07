@@ -5,6 +5,7 @@
 import type { VercelReq, VercelRes } from "./_lib.js";
 import {
   VIEWS,
+  SITEMAP_CACHE_CONTROL,
   fetchSitemapData,
   hreflangLinks,
   localizedUrl,
@@ -30,6 +31,6 @@ export default async function handler(_req: VercelReq, res: VercelRes) {
   out.push("</urlset>");
 
   res.setHeader("content-type", "application/xml; charset=utf-8");
-  res.setHeader("cache-control", "public, max-age=900, s-maxage=900");
+  res.setHeader("cache-control", SITEMAP_CACHE_CONTROL);
   res.status(200).send(out.join("\n"));
 }

@@ -18,7 +18,7 @@
 import { getDb } from "../deploy/db.js";
 import * as schema from "../server/src/schema.js";
 import { desc, eq } from "drizzle-orm";
-import { siteOrigin } from "./_lib.js";
+import { siteOrigin, type VercelRes } from "./_lib.js";
 import {
   ORIGINAL_ID_OFFSET,
   storyPathFor,
@@ -28,6 +28,24 @@ import {
 export const NEWS_WINDOW_MS = 48 * 60 * 60 * 1000;
 /** Google News sitemaps accept at most 1,000 URLs. */
 export const NEWS_LIMIT = 1000;
+
+/** Edge cache for every sitemap file: fresh 15 min, stale-while-
+ *  revalidate 1h, and stale-if-error a full day — a database
+ *  outage must serve the last good sitemap, never an empty one
+ *  (2026-12-07: sitemap-news.xml went empty during the D1 quota
+ *  outage, which tells Google the stories are gone). */
+export const SITEMAP_CACHE_CONTROL =
+  "public, max-age=900, s-maxage=900, stale-while-revalidate=3600, stale-if-error=86400";
+
+/** Graceful sitemap failure: 503 + Retry-After, never cached, so
+ *  the CDN serves its stale copy (stale-if-error) and crawlers
+ *  retry later instead of indexing an empty file. */
+export function sendSitemapUnavailable(res: VercelRes): void {
+  res.setHeader("content-type", "text/plain; charset=utf-8");
+  res.setHeader("cache-control", "no-store");
+  res.setHeader("retry-after", "300");
+  res.status(503).send("Sitemap temporarily unavailable. Please retry later.");
+}
 
 export const VIEWS: { path: string; changefreq: string; priority: string }[] = [
   { path: "", changefreq: "hourly", priority: "1.0" },
@@ -146,7 +164,16 @@ export function isJunkStory(row: FeedRow): boolean {
   return false;
 }
 
-export async function fetchSitemapData(): Promise<SitemapData> {
+/**
+ * Story data for the sitemaps. With `required` (news/stories
+ * files) a database failure throws, so the handler answers 503
+ * and the CDN serves the last good file. Without it (index/pages,
+ * which only need lastmod) a failure degrades to empty data and
+ * the static file still serves.
+ */
+export async function fetchSitemapData(
+  required = false,
+): Promise<SitemapData> {
   const now = new Date();
   let rows: FeedRow[] = [];
   let originals: OriginalRow[] = [];
@@ -178,7 +205,8 @@ export async function fetchSitemapData(): Promise<SitemapData> {
     const state = await db.select().from(schema.feedState);
     const last = state[0]?.lastFetchedAt;
     if (last) lastmod = last.toISOString();
-  } catch {
+  } catch (err) {
+    if (required) throw err;
     // Database not configured yet: the files still list every view,
     // so the deployment is crawlable from the first minute.
     rows = [];
@@ -211,4 +239,26 @@ export function imageBlock(imageUrl: string | null, caption: string): string[] {
     `      <image:caption>${xmlEscape(caption)}</image:caption>`,
     "    </image:image>",
   ];
+}
+
+/** Published originals inside the Google News 48h window, newest
+ *  first — the portal's own news belongs in sitemap-news.xml too,
+ *  not only in sitemap-stories.xml. Scheduled originals enter
+ *  only once their scheduled time passes. */
+export function newsOriginals(
+  originals: OriginalRow[],
+  now: Date,
+): OriginalRow[] {
+  const cutoff = new Date(now.getTime() - NEWS_WINDOW_MS);
+  return originals
+    .filter((o) => {
+      if (o.scheduledAt && o.scheduledAt > now) return false;
+      const published = o.publishedAt ?? o.createdAt;
+      return published >= cutoff && published <= now;
+    })
+    .sort(
+      (a, b) =>
+        (b.publishedAt ?? b.createdAt).getTime() -
+        (a.publishedAt ?? a.createdAt).getTime(),
+    );
 }

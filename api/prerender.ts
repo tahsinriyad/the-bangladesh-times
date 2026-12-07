@@ -21,9 +21,10 @@
 // admin, GTM, ads or the refresh schedule. All text comes from the
 // story cache (the publishers' own headlines and summaries); nothing
 // is invented, and a story the admin hid or archived is never
-// rendered. When the database or the shell fetch fails, the endpoint
-// still answers 200 with the generic front-page shell — a crawler
-// gets something readable instead of an error.
+// rendered. When BOTH databases fail, a story/front request
+// answers a graceful 503 (never a 404 for an existing story) and
+// the CDN serves its stale copy via stale-if-error; trust pages
+// are static and always answer 200.
 
 import { getDb } from "../deploy/db.js";
 import * as schema from "../server/src/schema.js";
@@ -331,8 +332,11 @@ async function loadStory(
       portalUrl: storyUrlFor(storedSlug(row), row.title, row.id),
       body: null,
     };
-  } catch {
-    return null;
+  } catch (err) {
+    // A database failure is NOT "story gone": rethrow so the handler
+    // answers a graceful 503 (and the CDN serves its stale copy via
+    // stale-if-error) instead of 404ing an existing story.
+    throw err;
   }
 }
 
@@ -481,8 +485,8 @@ async function loadHeadlines(
         portalUrl: storyUrlFor(storedSlug(row), row.title, row.id),
         body: null,
       }));
-  } catch {
-    return [];
+  } catch (err) {
+    throw err;
   }
 }
 
@@ -904,9 +908,30 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   let jsonLd = "";
 
   let status = 200;
+  let degraded = false;
   if (storyParam) {
-    const story = await loadStory(storyParam);
-    if (story) {
+    let story: Story | null = null;
+    try {
+      story = await loadStory(storyParam);
+    } catch {
+      // Both databases unreachable: an existing story must NEVER
+      // 404 because of a database failure (2026-12-07 D1 quota
+      // outage). Answer 503 + Retry-After with a graceful page;
+      // the CDN serves its stale copy of this URL instead when it
+      // has one (stale-if-error on the success response below).
+      degraded = true;
+      status = 503;
+      body = [
+        '      <main id="prerendered">',
+        "        <h1>The Bangladesh Times</h1>",
+        "        <p>This story is temporarily unavailable. Please try again in a few minutes.</p>",
+        `        <p><a href="${ORIGIN}/">Read the latest news</a></p>`,
+        "      </main>",
+      ].join("\n");
+    }
+    if (degraded) {
+      // body/status set above; skip story rendering.
+    } else if (story) {
       title = story.title;
       description = clamp(story.description || story.title, 300);
       canonical = story.portalUrl;
@@ -918,7 +943,9 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       // itself — not just its headline and summary — in raw HTML.
       const paragraphs = await loadBodyParagraphs(story);
       jsonLd = storyJsonLd(story, paragraphs);
-      const related = await loadHeadlines(story.section, 5);
+      const related = await loadHeadlines(story.section, 5).catch(
+        () => [] as Story[],
+      );
       const others = related.filter(
         (r) => String(r.id) !== String(story.id),
       );
@@ -983,15 +1010,26 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       const query = qs.toString();
       canonical = query ? `${ORIGIN}/?${query}` : `${ORIGIN}/`;
     }
-    const headlines = await loadHeadlines(
-      sectionParam && !pageParam ? sectionParam : null,
-      20,
-    );
+    let headlines: Story[] = [];
+    try {
+      headlines = await loadHeadlines(
+        sectionParam && !pageParam ? sectionParam : null,
+        20,
+      );
+    } catch {
+      // Database outage: 503 so the CDN serves its stale front
+      // page (stale-if-error) instead of caching an empty one.
+      degraded = true;
+      status = 503;
+    }
     body = [
       '      <main id="prerendered">',
       `        <h1>${escapeHtml(title)}</h1>`,
       `        <p>${escapeHtml(description)}</p>`,
       headlines.length > 0 ? headlineListHtml(headlines) : "",
+      degraded
+        ? "        <p>Headlines are temporarily unavailable. Please try again in a few minutes.</p>"
+        : "",
       "      </main>",
     ]
       .filter(Boolean)
@@ -1050,10 +1088,25 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   }
 
   res.setHeader("content-type", "text/html; charset=utf-8");
-  // News moves fast: crawlers may cache this for five minutes, no
-  // longer. Vary on User-Agent so a cache never serves the
-  // crawler page to a human reader (or the reverse).
-  res.setHeader("Cache-Control", "public, max-age=300");
+  if (degraded) {
+    // Never cache the degraded page; Retry-After tells crawlers
+    // this is temporary. The CDN answers from its stale copy of
+    // the last good response for this URL when it has one.
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Retry-After", "300");
+  } else if (status === 404) {
+    res.setHeader("Cache-Control", "public, max-age=60, s-maxage=60");
+  } else {
+    // Edge-cache the good page: fresh for 5 minutes, then served
+    // stale while revalidating for an hour, and — the bulletproof
+    // part — served stale for up to a day if revalidation hits a
+    // database outage (stale-if-error). Vary on User-Agent so a
+    // cache never serves the crawler page to a human reader.
+    res.setHeader(
+      "Cache-Control",
+      "public, max-age=300, s-maxage=300, stale-while-revalidate=3600, stale-if-error=86400",
+    );
+  }
   res.setHeader("Vary", "User-Agent");
   res.status(status).send(shell);
 }

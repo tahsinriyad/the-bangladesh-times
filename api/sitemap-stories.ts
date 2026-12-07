@@ -7,18 +7,27 @@
 
 import type { VercelReq, VercelRes } from "./_lib.js";
 import {
+  SITEMAP_CACHE_CONTROL,
   fetchSitemapData,
   imageBlock,
   localizedUrl,
   originalLoc,
   plainRows,
+  sendSitemapUnavailable,
   storyLoc,
   xmlEscape,
 } from "./_sitemap-lib.js";
 
 export default async function handler(_req: VercelReq, res: VercelRes) {
   const now = new Date();
-  const { rows, originals } = await fetchSitemapData();
+  let rows, originals;
+  try {
+    ({ rows, originals } = await fetchSitemapData(true));
+  } catch {
+    // 503, never an empty 200: CDN serves the last good file.
+    sendSitemapUnavailable(res);
+    return;
+  }
   const plain = plainRows(rows, now);
   const out: string[] = [];
   out.push('<?xml version="1.0" encoding="UTF-8"?>');
@@ -52,6 +61,6 @@ export default async function handler(_req: VercelReq, res: VercelRes) {
   out.push("</urlset>");
 
   res.setHeader("content-type", "application/xml; charset=utf-8");
-  res.setHeader("cache-control", "public, max-age=900, s-maxage=900");
+  res.setHeader("cache-control", SITEMAP_CACHE_CONTROL);
   res.status(200).send(out.join("\n"));
 }

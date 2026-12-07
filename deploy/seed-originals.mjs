@@ -35,6 +35,18 @@ if (!client) {
   console.log("seed-originals: no database configured, skipping.");
   process.exit(0);
 }
+// A write-blocked/quota-exhausted database must not fail the
+// deploy: seeding is idempotent and retries on the next build.
+process.on("unhandledRejection", (err) => {
+  const message = String(err?.message ?? err);
+  if (/blocked|quota|forbidden|exceeded|rate.?limit/i.test(message)) {
+    console.error(
+      `seed-originals: deferred — database write-blocked/quota: ${message.slice(0, 200)}. Deploy continues.`,
+    );
+    process.exit(0);
+  }
+  throw err;
+});
 const now = Date.now();
 let inserted = 0;
 let skipped = 0;
