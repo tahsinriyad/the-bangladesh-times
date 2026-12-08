@@ -227,8 +227,46 @@ function isEdgeCacheable(response: Response): boolean {
   );
 }
 
+/** Static-asset serving with the vercel.json header rules and the
+ *  SPA fallback (story/admin/trust paths serve the shell). In
+ *  Pages Functions mode context.next() does this; in advanced
+ *  _worker.js mode the ASSETS binding does. */
+async function serveStatic(context: PagesContext): Promise<Response> {
+  const { request, env } = context;
+  const assets = env.ASSETS as
+    | { fetch: (req: Request) => Promise<Response> }
+    | undefined;
+  let response = assets
+    ? await assets.fetch(request)
+    : await context.next();
+  const url = new URL(request.url);
+  const lastSegment = url.pathname.split("/").pop() ?? "";
+  if (response.status === 404 && !lastSegment.includes(".")) {
+    const shellUrl = new URL("/index.html", url.origin);
+    response = assets
+      ? await assets.fetch(new Request(shellUrl, request))
+      : await context.next();
+  }
+  const headers = new Headers(response.headers);
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("referrer-policy", "strict-origin-when-cross-origin");
+  headers.set("x-frame-options", "SAMEORIGIN");
+  if (url.pathname.startsWith("/assets/")) {
+    headers.set("cache-control", "public, max-age=31536000, immutable");
+  } else if (url.pathname === "/" || url.pathname === "/index.html") {
+    headers.set("cache-control", "no-store");
+  } else if (url.pathname === "/sw.js") {
+    headers.set("cache-control", "no-cache");
+  }
+  return new Response(response.body, {
+    status: response.status,
+    headers,
+  });
+}
+
 export async function onRequest(context: PagesContext): Promise<Response> {
-  const { request, env, next, waitUntil } = context;
+  const { request, env } = context;
+  const next = () => serveStatic(context);
   const url = new URL(request.url);
   const path = url.pathname;
   applyEnv(env, url.origin);
@@ -326,3 +364,21 @@ async function cached(
   }
   return response;
 }
+
+/** Advanced-mode entry (_worker.js direct upload): same handler,
+ *  static assets come from the ASSETS binding. */
+export default {
+  async fetch(
+    request: Request,
+    env: Record<string, unknown>,
+    ctx: { waitUntil: (promise: Promise<unknown>) => void },
+  ): Promise<Response> {
+    return onRequest({
+      request,
+      env,
+      next: async () =>
+        new Response("not found", { status: 404 }),
+      waitUntil: ctx.waitUntil.bind(ctx),
+    });
+  },
+};
