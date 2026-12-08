@@ -180,6 +180,64 @@ function makeD1Backend(name: BackendName, url: string, secret: string): Backend 
   };
 }
 
+type D1Binding = {
+  prepare: (sql: string) => {
+    bind: (...params: unknown[]) => {
+      raw: () => Promise<unknown[][]>;
+      all: () => Promise<{ results: Record<string, unknown>[] }>;
+    };
+  };
+  batch: (
+    statements: unknown[],
+  ) => Promise<{ results: Record<string, unknown>[] }[]>;
+};
+
+/** Cloudflare Pages/Workers: the D1 binding itself is the
+ *  credential, so no proxy secret is needed. The Pages adapter
+ *  (functions/[[path]].ts) publishes env.DB here per request. */
+function makeD1BindingBackend(name: BackendName, db: D1Binding): Backend {
+  return {
+    name,
+    kind: "d1",
+    lastOkAt: null,
+    lastError: null,
+    lastErrorAt: null,
+    async run(queries, batch) {
+      if (process.env.DB_SIMULATE_PRIMARY_FAILURE === "1" && name === "primary") {
+        throw new Error(
+          "D1 binding query failed: simulated primary failure " +
+            "(DB_SIMULATE_PRIMARY_FAILURE=1) — daily rows-read quota exceeded",
+        );
+      }
+      const out: { rows: unknown[][] }[] = [];
+      const chunkSize = batch ? 400 : queries.length;
+      for (let i = 0; i < queries.length; i += chunkSize) {
+        const slice = queries.slice(i, i + chunkSize);
+        if (batch) {
+          const stmts = slice.map((q) =>
+            db.prepare(q.sql).bind(...normalizeParams(q.params)),
+          );
+          const results = await db.batch(stmts);
+          out.push(
+            ...results.map((r) => ({
+              rows: r.results.map((row) => Object.values(row)),
+            })),
+          );
+        } else {
+          for (const q of slice) {
+            const rows = await db
+              .prepare(q.sql)
+              .bind(...normalizeParams(q.params))
+              .raw();
+            out.push({ rows });
+          }
+        }
+      }
+      return out;
+    },
+  };
+}
+
 function makeLibsqlBackend(
   name: BackendName,
   url: string,
@@ -226,7 +284,15 @@ function buildBackends(): { primary: Backend | null; backup: Backend | null } {
   const tursoUrl = process.env.TURSO_DATABASE_URL ?? process.env.DATABASE_URL;
   let primary: Backend | null = null;
   let backup: Backend | null = null;
-  if (d1Url && d1Secret) {
+  const d1Binding = (
+    globalThis as { __TBT_D1_BINDING?: D1Binding }
+  ).__TBT_D1_BINDING;
+  if (d1Binding) {
+    primary = makeD1BindingBackend("primary", d1Binding);
+    if (tursoUrl) {
+      backup = makeLibsqlBackend("backup", tursoUrl, process.env.TURSO_AUTH_TOKEN);
+    }
+  } else if (d1Url && d1Secret) {
     primary = makeD1Backend("primary", d1Url, d1Secret);
     if (tursoUrl) {
       backup = makeLibsqlBackend("backup", tursoUrl, process.env.TURSO_AUTH_TOKEN);

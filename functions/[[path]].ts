@@ -92,6 +92,12 @@ function applyEnv(env: Record<string, unknown>, origin: string): void {
   // never the paused Vercel deployment.
   proc.env.SHELL_ORIGIN = origin;
   proc.env.ACTIONS_ENDPOINT = `${origin}/api/actions`;
+  // Direct D1 binding: deploy/db.ts prefers it over the proxy, so
+  // no D1_PROXY_SECRET is needed on Cloudflare.
+  if (env.DB) {
+    (globalThis as { __TBT_D1_BINDING?: unknown }).__TBT_D1_BINDING =
+      env.DB;
+  }
 }
 
 async function runHandler(

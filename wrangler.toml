@@ -5,3 +5,8 @@ name = "the-bangladesh-times"
 pages_build_output_dir = "client/dist"
 compatibility_date = "2025-01-01"
 compatibility_flags = ["nodejs_compat"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "the-bangladesh-times"
+database_id = "66b117b7-8cf4-4b52-9685-2d1c28eee8bf"
