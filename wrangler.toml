@@ -1,0 +1,7 @@
+# Cloudflare Pages configuration (Dec 2026 migration from Vercel).
+# Build command (Pages project setting):
+#   npm install --no-audit --no-fund && node client/build-vercel.mjs
+name = "the-bangladesh-times"
+pages_build_output_dir = "client/dist"
+compatibility_date = "2025-01-01"
+compatibility_flags = ["nodejs_compat"]
