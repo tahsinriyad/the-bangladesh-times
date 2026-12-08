@@ -66,6 +66,7 @@ const EDGE_CACHED_READS = new Set([
   "getArticleById",
   "getSitemap",
   "getRobotsTxt",
+  "getSiteSettings",
 ]);
 
 let bookmarkIdsCache: { at: number; ids: Promise<Set<number>> } | null = null;

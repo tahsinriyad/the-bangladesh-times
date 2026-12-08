@@ -40,12 +40,17 @@ import { isAuthorizedCron, type VercelReq, type VercelRes } from "./_lib.js";
  *  stays POST-only and uncached. Keep in sync with the client list
  *  in client/src/api.ts. */
 export const PUBLIC_READ_CACHE: Record<string, number> = {
-  listArticles: 60,
-  listLiveUpdates: 30,
-  listTopStories: 60,
-  listTrending: 60,
-  listPhotos: 60,
+  listArticles: 120,
+  listLiveUpdates: 60,
+  listTopStories: 120,
+  listTrending: 120,
+  listPhotos: 120,
   listBreaking: 60,
+  // Public site-mode/settings read, polled every 30s by every open
+  // tab — as an uncached POST that was one D1 read per tab per
+  // poll (Dec 8 rows_read exhaustion). 60s shared cache keeps the
+  // mode switch visible within about a minute.
+  getSiteSettings: 60,
   listArticlesByDate: 300,
   listFilterOptions: 300,
   getFeedStatus: 300,

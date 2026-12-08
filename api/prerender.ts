@@ -498,7 +498,12 @@ async function loadHeadlines(
  *  gets title, meta and the rendered headlines. */
 async function loadShell(): Promise<string> {
   try {
-    const res = await fetch(`${ORIGIN}/index.html`, {
+    // The shell is fetched from the deployment serving this
+    // request (SHELL_ORIGIN, set by the Cloudflare adapter) so
+    // pages.dev verification works before DNS moves; canonical
+    // URLs in the page still use ORIGIN.
+    const shellOrigin = process.env.SHELL_ORIGIN ?? ORIGIN;
+    const res = await fetch(`${shellOrigin}/index.html`, {
       headers: {
         "user-agent": "TBT-Prerender/1.0",
         accept: "text/html",
